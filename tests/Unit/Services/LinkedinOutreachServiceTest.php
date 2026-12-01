@@ -1044,3 +1044,110 @@ test('syncInboxEvents ignores outbound echo snippets in replies while recording 
             ->where('direction', LinkedinOutreachMessage::DIRECTION_INBOUND)
             ->count())->toBe(0);
 });
+
+test('claimNextTask does not let >50 quota-blocked DM recipients starve queued connect tasks', function () {
+    $now = Carbon::parse('2026-12-01 12:00:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    $service = new LinkedinOutreachService;
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'DM Quota Overflow Campaign',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'daily_connect_limit' => 10,
+        'daily_dm_limit' => 1,
+        'min_delay_seconds' => 0,
+        'max_delay_seconds' => 0,
+        'active_days' => [1, 2, 3, 4, 5, 6, 7],
+        'active_start_hour' => 0,
+        'active_end_hour' => 24,
+        'timezone' => 'UTC',
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'body' => 'Connect'],
+            ['step' => 2, 'action' => 'dm', 'body' => 'DM 1', 'delay_hours' => 0],
+        ],
+    ]);
+
+    // Exhaust daily_dm_limit = 1
+    LinkedinOutreachEvent::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'action' => LinkedinOutreachEvent::ACTION_DM_SENT,
+        'step' => 2,
+        'occurred_at' => $now->copy()->subMinutes(5),
+    ]);
+
+    // Create 55 due DM recipients (exceeding the 50-row candidate window)
+    for ($i = 1; $i <= 55; $i++) {
+        LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'linkedin_url' => "https://www.linkedin.com/in/dm-blocked-{$i}/",
+            'status' => LinkedinCampaignRecipient::STATUS_CONNECTED,
+            'current_step' => 1,
+            'next_action_at' => $now->copy()->subMinutes(10),
+        ]);
+    }
+
+    $queued = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/queued-connect-ready/',
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+        'current_step' => 0,
+        'next_action_at' => $now->copy()->subMinute(),
+    ]);
+
+    $claimed = $service->claimNextTask(1, 'worker-1');
+    expect($claimed)->not->toBeNull()
+        ->and($claimed['recipient_external_id'])->toBe($queued->external_id)
+        ->and($claimed['action'])->toBe('connect');
+});
+
+test('failTask pending_invite and syncInboxEvents accepted reset stale attempt_count and error fields', function () {
+    $now = Carbon::parse('2026-12-01 12:00:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    $service = new LinkedinOutreachService;
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Reset Attempt Campaign',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'min_delay_seconds' => 0,
+        'max_delay_seconds' => 0,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'body' => 'Connect'],
+            ['step' => 2, 'action' => 'dm', 'body' => 'DM 1', 'delay_hours' => 0],
+        ],
+    ]);
+
+    $recipient = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/stale-attempt-user/',
+        'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+        'current_step' => 0,
+        'attempt_count' => 2,
+        'last_error_code' => 'transient_dom_error',
+        'last_error_message' => 'Timed out previously',
+        'lease_token' => 'tok-pending',
+        'lease_expires_at' => $now->copy()->addMinutes(5),
+    ]);
+
+    $service->failTask($recipient, 'tok-pending', 'pending_invite', 'Connection invitation is already pending.');
+
+    $recipient->refresh();
+    expect($recipient->status)->toBe(LinkedinCampaignRecipient::STATUS_CONNECT_SENT)
+        ->and($recipient->attempt_count)->toBe(0)
+        ->and($recipient->last_error_code)->toBe('pending_invite');
+
+    $service->syncInboxEvents(1, ['stale-attempt-user'], []);
+
+    $recipient->refresh();
+    expect($recipient->status)->toBe(LinkedinCampaignRecipient::STATUS_CONNECTED)
+        ->and($recipient->attempt_count)->toBe(0)
+        ->and($recipient->last_error_code)->toBeNull()
+        ->and($recipient->last_error_message)->toBeNull();
+});

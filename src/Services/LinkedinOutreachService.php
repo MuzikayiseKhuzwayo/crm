@@ -189,18 +189,58 @@ class LinkedinOutreachService
                 return null;
             }
 
-            $candidatesQuery = $this->teamRecipientsQuery($teamId)
-                ->whereIn('linkedin_campaign_id', $activeCampaigns->keys())
-                ->dueForAction($now);
+            $safetyCache = [];
+            $allowedCampaignStatuses = [];
 
-            if ($normalizedFilter === 'connect') {
-                $candidatesQuery->where('status', LinkedinCampaignRecipient::STATUS_QUEUED);
-            } elseif ($normalizedFilter === 'dm') {
-                $candidatesQuery->whereIn('status', [
-                    LinkedinCampaignRecipient::STATUS_CONNECTED,
-                    LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
-                ]);
+            foreach ($activeCampaigns as $campaign) {
+                $firstStep = $this->getNextStep($campaign, 0);
+                $firstRawAction = strtolower((string) ($firstStep['action'] ?? 'connect'));
+                $queuedAction = in_array($firstRawAction, ['dm', 'follow_up', 'message'], true) ? 'dm' : 'connect';
+
+                $connectAllowed = false;
+                if ($normalizedFilter === null || $normalizedFilter === 'connect') {
+                    $safetyCache[$campaign->id.':connect'] = $this->safetyGovernor->evaluate($campaign, 'connect', $now);
+                    $connectAllowed = (bool) $safetyCache[$campaign->id.':connect']['allowed'];
+                }
+
+                $dmAllowed = false;
+                if ($normalizedFilter === null || $normalizedFilter === 'dm') {
+                    $safetyCache[$campaign->id.':dm'] = $this->safetyGovernor->evaluate($campaign, 'dm', $now);
+                    $dmAllowed = (bool) $safetyCache[$campaign->id.':dm']['allowed'];
+                }
+
+                $statuses = [];
+                if (
+                    ($normalizedFilter === null || $normalizedFilter === $queuedAction)
+                    && ($queuedAction === 'dm' ? $dmAllowed : $connectAllowed)
+                ) {
+                    $statuses[] = LinkedinCampaignRecipient::STATUS_QUEUED;
+                }
+
+                if (($normalizedFilter === null || $normalizedFilter === 'dm') && $dmAllowed) {
+                    $statuses[] = LinkedinCampaignRecipient::STATUS_CONNECTED;
+                    $statuses[] = LinkedinCampaignRecipient::STATUS_IN_SEQUENCE;
+                }
+
+                if (! empty($statuses)) {
+                    $allowedCampaignStatuses[$campaign->id] = $statuses;
+                }
             }
+
+            if (empty($allowedCampaignStatuses)) {
+                return null;
+            }
+
+            $candidatesQuery = $this->teamRecipientsQuery($teamId)
+                ->dueForAction($now)
+                ->where(function (Builder $q) use ($allowedCampaignStatuses): void {
+                    foreach ($allowedCampaignStatuses as $campaignId => $statuses) {
+                        $q->orWhere(function (Builder $sub) use ($campaignId, $statuses): void {
+                            $sub->where('linkedin_campaign_id', $campaignId)
+                                ->whereIn('status', $statuses);
+                        });
+                    }
+                });
 
             $candidatesQuery
                 ->orderByRaw('CASE WHEN attempt_count = 0 THEN 0 ELSE 1 END')
@@ -218,8 +258,6 @@ class LinkedinOutreachService
             }
 
             $candidates = $candidatesQuery->get();
-
-            $safetyCache = [];
 
             foreach ($candidates as $recipient) {
                 /** @var LinkedinCampaign|null $campaign */
@@ -639,6 +677,7 @@ class LinkedinOutreachService
                     'connect_sent_at' => $recipient->connect_sent_at ?? $now,
                     'current_step' => max((int) $recipient->current_step, 1),
                     'next_action_at' => null,
+                    'attempt_count' => 0,
                     'last_error_code' => $code,
                     'last_error_message' => $errorMessage,
                 ]));
@@ -722,6 +761,7 @@ class LinkedinOutreachService
                 $recipient->update(array_merge($clearLease, [
                     'status' => LinkedinCampaignRecipient::STATUS_SKIPPED,
                     'next_action_at' => null,
+                    'attempt_count' => 0,
                     'last_error_code' => $code,
                     'last_error_message' => $errorMessage,
                 ]));
@@ -851,6 +891,9 @@ class LinkedinOutreachService
                             'status' => LinkedinCampaignRecipient::STATUS_CONNECTED,
                             'connected_at' => $now,
                             'next_action_at' => $now->copy()->addHours($delayHours)->addSeconds($jitterSeconds),
+                            'attempt_count' => 0,
+                            'last_error_code' => null,
+                            'last_error_message' => null,
                         ]);
                     } else {
                         $recipient->update([
@@ -858,6 +901,9 @@ class LinkedinOutreachService
                             'connected_at' => $now,
                             'completed_at' => $now,
                             'next_action_at' => null,
+                            'attempt_count' => 0,
+                            'last_error_code' => null,
+                            'last_error_message' => null,
                         ]);
                     }
 
