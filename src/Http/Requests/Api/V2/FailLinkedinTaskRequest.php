@@ -11,6 +11,7 @@ class FailLinkedinTaskRequest extends FormRequest
         'already_connected',
         'pending_invite',
         'step_already_sent',
+        'operator_skipped',
         'reply_detected',
         'email_required',
         'profile_unavailable',

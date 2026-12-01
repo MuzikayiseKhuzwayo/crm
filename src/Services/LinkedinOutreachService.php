@@ -39,6 +39,7 @@ class LinkedinOutreachService
     ];
 
     public const SKIP_ERROR_CODES = [
+        'operator_skipped',
         'email_required',
         'profile_unavailable',
         'cannot_message',
@@ -189,6 +190,7 @@ class LinkedinOutreachService
             $candidatesQuery = $this->teamRecipientsQuery($teamId)
                 ->whereIn('linkedin_campaign_id', $activeCampaigns->keys())
                 ->dueForAction($now)
+                ->orderByRaw('CASE WHEN attempt_count = 0 THEN 0 ELSE 1 END')
                 ->orderByRaw("CASE status WHEN 'connected' THEN 1 WHEN 'in_sequence' THEN 2 WHEN 'queued' THEN 3 ELSE 4 END")
                 ->orderByRaw('CASE WHEN next_action_at IS NULL THEN 1 ELSE 0 END')
                 ->orderBy('next_action_at', 'asc')
@@ -232,7 +234,8 @@ class LinkedinOutreachService
                     continue;
                 }
 
-                $action = (string) ($nextStep['action'] ?? 'connect');
+                $rawAction = strtolower((string) ($nextStep['action'] ?? 'connect'));
+                $action = in_array($rawAction, ['dm', 'follow_up', 'message'], true) ? 'dm' : $rawAction;
                 $cacheKey = $campaign->id.':'.$action;
 
                 if (! array_key_exists($cacheKey, $safetyCache)) {
@@ -303,11 +306,18 @@ class LinkedinOutreachService
             if ($isConnect) {
                 $stepNumber = isset($result['completed_step']) ? (int) $result['completed_step'] : $taskStep;
             } else {
-                $completedStep = isset($result['completed_step']) ? (int) $result['completed_step'] : $taskStep;
-                $fromPriorCount = isset($result['prior_outbound_count'])
-                    ? $this->resolveStepForDmCount($campaign, ((int) $result['prior_outbound_count']) + 1)
-                    : $taskStep;
-                $stepNumber = max($completedStep, $fromPriorCount);
+                if (isset($result['completed_step'])) {
+                    $stepNumber = (int) $result['completed_step'];
+                } elseif (isset($result['prior_outbound_count'])) {
+                    // LinkedIn displays a Step 1 connect note as an outbound message in the thread.
+                    $priorDmCount = (int) $result['prior_outbound_count'];
+                    if ($recipient->connect_sent_at !== null && $priorDmCount > 0) {
+                        $priorDmCount--;
+                    }
+                    $stepNumber = max($taskStep, $this->resolveStepForDmCount($campaign, $priorDmCount + 1));
+                } else {
+                    $stepNumber = $taskStep;
+                }
                 $maxStep = $this->getMaxStep($campaign);
                 if ($maxStep > 0) {
                     $stepNumber = min($stepNumber, $maxStep);

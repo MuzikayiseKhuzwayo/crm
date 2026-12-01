@@ -749,3 +749,138 @@ test('claimNextTask prioritizes DMs over connects, skips stop-outreach stages, a
     // Next claim should return null (qualified lead skipped, cold connect blocked by connect quota)
     expect($service->claimNextTask(1, 'worker-priority'))->toBeNull();
 });
+
+test('failTask marks operator_skipped as skipped without requeuing', function () {
+    $now = Carbon::parse('2026-12-01 10:00:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    $service = new LinkedinOutreachService;
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Operator Skip Campaign',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'body' => 'Hi'],
+            ['step' => 2, 'action' => 'dm', 'body' => 'DM 1', 'delay_hours' => 0],
+        ],
+    ]);
+
+    $recipient = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/operator-skip-user/',
+        'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+        'current_step' => 1,
+        'lease_token' => 'tok-skip',
+        'lease_expires_at' => $now->copy()->addMinutes(5),
+    ]);
+
+    $service->failTask($recipient, 'tok-skip', 'operator_skipped', 'Skipped by operator in Co-Pilot mode.');
+
+    $recipient->refresh();
+    expect($recipient->status)->toBe(LinkedinCampaignRecipient::STATUS_SKIPPED)
+        ->and($recipient->next_action_at)->toBeNull()
+        ->and($recipient->last_error_code)->toBe('operator_skipped');
+});
+
+test('claimNextTask normalizes follow_up to dm and prioritizes fresh tasks ahead of retries', function () {
+    $now = Carbon::parse('2026-12-01 10:00:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    $service = new LinkedinOutreachService;
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Retry Anti-Starvation Campaign',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'min_delay_seconds' => 0,
+        'max_delay_seconds' => 0,
+        'active_days' => [1, 2, 3, 4, 5, 6, 7],
+        'active_start_hour' => 0,
+        'active_end_hour' => 24,
+        'timezone' => 'UTC',
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'body' => 'Hi'],
+            ['step' => 2, 'action' => 'dm', 'body' => 'DM 1', 'delay_hours' => 0],
+            ['step' => 3, 'action' => 'follow_up', 'body' => 'Follow up 1', 'delay_hours' => 72],
+        ],
+    ]);
+
+    $retrying = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/retrying-user/',
+        'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+        'current_step' => 2,
+        'attempt_count' => 2,
+        'next_action_at' => $now->copy()->subMinutes(10),
+    ]);
+
+    $freshQueued = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/fresh-queued-user/',
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+        'current_step' => 0,
+        'attempt_count' => 0,
+        'next_action_at' => $now->copy()->subMinute(),
+    ]);
+
+    // Fresh queued task must not be starved by retrying in_sequence task
+    $first = $service->claimNextTask(1, 'worker-1');
+    expect($first)->not->toBeNull()
+        ->and($first['recipient_external_id'])->toBe($freshQueued->external_id)
+        ->and($first['action'])->toBe('connect');
+
+    // Retrying follow_up task is claimed next and normalized to action=dm
+    $second = $service->claimNextTask(1, 'worker-1');
+    expect($second)->not->toBeNull()
+        ->and($second['recipient_external_id'])->toBe($retrying->external_id)
+        ->and($second['action'])->toBe('dm')
+        ->and($second['step'])->toBe(3);
+});
+
+test('completeTask does not skip step 3 when connect note appears as prior_outbound_count=1', function () {
+    $now = Carbon::parse('2026-12-01 10:00:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    $service = new LinkedinOutreachService;
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Step Accuracy Campaign',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'min_delay_seconds' => 0,
+        'max_delay_seconds' => 0,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'body' => 'Connect note'],
+            ['step' => 2, 'action' => 'dm', 'body' => 'DM 1', 'delay_hours' => 4],
+            ['step' => 3, 'action' => 'follow_up', 'body' => 'DM 2', 'delay_hours' => 72],
+            ['step' => 4, 'action' => 'follow_up', 'body' => 'DM 3', 'delay_hours' => 96],
+        ],
+    ]);
+
+    $recipient = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/step-accuracy-user/',
+        'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+        'current_step' => 1,
+        'connect_sent_at' => $now->copy()->subDay(),
+        'connected_at' => $now->copy()->subHours(4),
+        'lease_token' => 'tok-step2',
+        'lease_expires_at' => $now->copy()->addMinutes(5),
+    ]);
+
+    $service->completeTask($recipient, 'tok-step2', [
+        'sent_text' => 'Thanks for connecting!',
+        'completed_step' => 2,
+        'prior_outbound_count' => 1,
+    ]);
+
+    $recipient->refresh();
+    expect($recipient->current_step)->toBe(2)
+        ->and($recipient->status)->toBe(LinkedinCampaignRecipient::STATUS_IN_SEQUENCE)
+        ->and($recipient->next_action_at->equalTo($now->copy()->addHours(72)))->toBeTrue();
+});
