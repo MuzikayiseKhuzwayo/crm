@@ -534,3 +534,26 @@ test('API v2 supports step_messages on claim, completed_step on complete, step_a
 
     expect($sync2['outbound_synced'])->toBe(0);
 });
+
+test('GET linkedin/status reclaims expired leases so stale leased recipients return to due_tasks_count', function () {
+    $user = linkedinApiUser();
+    $campaign = makeActiveCampaign(['total_recipients' => 1]);
+    $recipient = makeDueRecipient($campaign, [
+        'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+        'lease_token' => 'expired-tok',
+        'leased_at' => now()->subMinutes(10),
+        'lease_expires_at' => now()->subMinutes(5),
+        'worker_id' => 'ext-stalled',
+    ]);
+
+    $response = $this->withHeaders(linkedinApiHeaders($user))
+        ->getJson('/crm/api/v2/linkedin/status?worker_id=ext-recovered');
+
+    $response->assertOk();
+    expect($response->json('data.due_tasks_count'))->toBe(1);
+
+    $recipient->refresh();
+    expect($recipient->status)->toBe(LinkedinCampaignRecipient::STATUS_QUEUED)
+        ->and($recipient->lease_token)->toBeNull()
+        ->and($recipient->lease_expires_at)->toBeNull();
+});

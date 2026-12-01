@@ -1058,6 +1058,17 @@ class LinkedinOutreachService
         });
     }
 
+    public function reclaimTeamExpiredLeases(?int $teamId, ?Carbon $now = null): int
+    {
+        $at = $now ?? now();
+
+        if (! $this->teamRecipientsQuery($teamId)->expiredLeases($at)->exists()) {
+            return 0;
+        }
+
+        return DB::transaction(fn (): int => $this->reclaimExpiredLeases($teamId, $at));
+    }
+
     protected function assertValidLease(LinkedinCampaignRecipient $recipient, string $leaseToken): void
     {
         if (

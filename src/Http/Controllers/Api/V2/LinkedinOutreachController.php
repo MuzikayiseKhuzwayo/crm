@@ -54,6 +54,8 @@ class LinkedinOutreachController extends ApiController
             ->orderByDesc('circuit_broken_at')
             ->first();
 
+        $this->outreachService->reclaimTeamExpiredLeases($teamId, $now);
+
         $dueTasksCount = $activeCampaigns->isEmpty()
             ? 0
             : $this->teamRecipientsQuery($teamId)
