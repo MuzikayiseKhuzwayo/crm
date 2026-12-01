@@ -16,6 +16,7 @@ class ClaimLinkedinTaskRequest extends FormRequest
         return [
             'worker_id' => ['required', 'string', 'max:255'],
             'lease_seconds' => ['nullable', 'integer', 'min:60', 'max:600'],
+            'action_filter' => ['nullable', 'string', 'in:all,connect,dm'],
         ];
     }
 }

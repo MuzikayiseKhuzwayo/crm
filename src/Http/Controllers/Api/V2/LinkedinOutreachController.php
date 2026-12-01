@@ -54,18 +54,25 @@ class LinkedinOutreachController extends ApiController
             ->orderByDesc('circuit_broken_at')
             ->first();
 
+        $actionFilter = $this->normalizeActionFilter($request->query('action_filter'));
+
         $this->outreachService->reclaimTeamExpiredLeases($teamId, $now);
 
-        $dueTasksCount = $activeCampaigns->isEmpty()
-            ? 0
-            : $this->teamRecipientsQuery($teamId)
+        if ($activeCampaigns->isEmpty()) {
+            $dueTasksCount = 0;
+        } else {
+            $dueQuery = $this->teamRecipientsQuery($teamId)
                 ->whereIn('linkedin_campaign_id', $activeCampaigns->pluck('id'))
-                ->dueForAction($now)
-                ->count();
+                ->dueForAction($now);
+
+            $this->applyActionFilterToRecipientsQuery($dueQuery, $actionFilter);
+            $dueTasksCount = $dueQuery->count();
+        }
 
         $remainingToday = ['connect' => 0, 'dm' => 0];
         $anyAllowed = false;
         $earliestNextEligible = null;
+        $evaluatedActions = $actionFilter !== null ? [$actionFilter] : ['connect', 'dm'];
 
         foreach ($activeCampaigns as $campaign) {
             $connectEval = $this->safetyGovernor->evaluate($campaign, 'connect', $now);
@@ -74,11 +81,14 @@ class LinkedinOutreachController extends ApiController
             $remainingToday['connect'] = max($remainingToday['connect'], $connectEval['remaining_today']['connect']);
             $remainingToday['dm'] = max($remainingToday['dm'], $dmEval['remaining_today']['dm']);
 
-            if ($connectEval['allowed'] || $dmEval['allowed']) {
-                $anyAllowed = true;
-            }
+            $evalsByAction = ['connect' => $connectEval, 'dm' => $dmEval];
+            foreach ($evaluatedActions as $action) {
+                $eval = $evalsByAction[$action];
+                if ($eval['allowed']) {
+                    $anyAllowed = true;
+                }
 
-            foreach ([$connectEval['next_eligible_at'], $dmEval['next_eligible_at']] as $candidate) {
+                $candidate = $eval['next_eligible_at'];
                 if ($candidate instanceof Carbon && ($earliestNextEligible === null || $candidate->lt($earliestNextEligible))) {
                     $earliestNextEligible = $candidate;
                 }
@@ -121,11 +131,13 @@ class LinkedinOutreachController extends ApiController
     {
         $teamId = $this->resolveTeamId($request);
         $validated = $request->validated();
+        $actionFilter = $this->normalizeActionFilter($validated['action_filter'] ?? null);
 
         $task = $this->outreachService->claimNextTask(
             $teamId,
             $validated['worker_id'],
-            (int) ($validated['lease_seconds'] ?? 300)
+            (int) ($validated['lease_seconds'] ?? 300),
+            $actionFilter
         );
 
         if ($task !== null) {
@@ -134,7 +146,7 @@ class LinkedinOutreachController extends ApiController
 
         return response()->json([
             'data' => null,
-            'meta' => $this->resolveIneligibleMeta($teamId),
+            'meta' => $this->resolveIneligibleMeta($teamId, $actionFilter),
         ]);
     }
 
@@ -358,7 +370,7 @@ class LinkedinOutreachController extends ApiController
     /**
      * @return array{reason: string, next_eligible_at: ?string}
      */
-    protected function resolveIneligibleMeta(?int $teamId): array
+    protected function resolveIneligibleMeta(?int $teamId, ?string $actionFilter = null): array
     {
         $now = now();
 
@@ -377,18 +389,20 @@ class LinkedinOutreachController extends ApiController
             ];
         }
 
-        $hasDueRecipients = $this->teamRecipientsQuery($teamId)
+        $dueQuery = $this->teamRecipientsQuery($teamId)
             ->whereIn('linkedin_campaign_id', $activeCampaigns->pluck('id'))
-            ->dueForAction($now)
-            ->exists();
+            ->dueForAction($now);
+        $this->applyActionFilterToRecipientsQuery($dueQuery, $actionFilter);
+        $hasDueRecipients = $dueQuery->exists();
 
         if (! $hasDueRecipients) {
-            $nextActionAt = $this->teamRecipientsQuery($teamId)
+            $upcomingQuery = $this->teamRecipientsQuery($teamId)
                 ->whereIn('linkedin_campaign_id', $activeCampaigns->pluck('id'))
                 ->whereIn('status', LinkedinCampaignRecipient::ACTIONABLE_STATUSES)
                 ->whereNotNull('next_action_at')
-                ->where('next_action_at', '>', $now)
-                ->min('next_action_at');
+                ->where('next_action_at', '>', $now);
+            $this->applyActionFilterToRecipientsQuery($upcomingQuery, $actionFilter);
+            $nextActionAt = $upcomingQuery->min('next_action_at');
 
             return [
                 'reason' => 'no_due_tasks',
@@ -398,9 +412,10 @@ class LinkedinOutreachController extends ApiController
 
         $reason = null;
         $earliestNextEligible = null;
+        $evaluatedActions = $actionFilter !== null ? [$actionFilter] : ['connect', 'dm'];
 
         foreach ($activeCampaigns as $campaign) {
-            foreach (['connect', 'dm'] as $action) {
+            foreach ($evaluatedActions as $action) {
                 $eval = $this->safetyGovernor->evaluate($campaign, $action, $now);
 
                 if (! $eval['allowed'] && $eval['reason'] !== null && $reason === null) {
@@ -418,6 +433,32 @@ class LinkedinOutreachController extends ApiController
             'reason' => $reason ?? 'no_due_tasks',
             'next_eligible_at' => $earliestNextEligible?->toIso8601String(),
         ];
+    }
+
+    protected function normalizeActionFilter(mixed $value): ?string
+    {
+        if (! is_string($value)) {
+            return null;
+        }
+
+        $normalized = strtolower(trim($value));
+
+        return in_array($normalized, ['connect', 'dm'], true) ? $normalized : null;
+    }
+
+    /**
+     * @param  Builder<LinkedinCampaignRecipient>  $query
+     */
+    protected function applyActionFilterToRecipientsQuery(Builder $query, ?string $actionFilter): void
+    {
+        if ($actionFilter === 'connect') {
+            $query->where('status', LinkedinCampaignRecipient::STATUS_QUEUED);
+        } elseif ($actionFilter === 'dm') {
+            $query->whereIn('status', [
+                LinkedinCampaignRecipient::STATUS_CONNECTED,
+                LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+            ]);
+        }
     }
 
     /**

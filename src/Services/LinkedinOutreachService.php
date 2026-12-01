@@ -171,9 +171,11 @@ class LinkedinOutreachService
      *     company_name: string
      * }|null
      */
-    public function claimNextTask(?int $teamId, string $workerId, int $leaseSeconds = 300): ?array
+    public function claimNextTask(?int $teamId, string $workerId, int $leaseSeconds = 300, ?string $actionFilter = null): ?array
     {
-        return DB::transaction(function () use ($teamId, $workerId, $leaseSeconds): ?array {
+        $normalizedFilter = in_array($actionFilter, ['connect', 'dm'], true) ? $actionFilter : null;
+
+        return DB::transaction(function () use ($teamId, $workerId, $leaseSeconds, $normalizedFilter): ?array {
             $now = now();
 
             $this->reclaimExpiredLeases($teamId, $now);
@@ -189,7 +191,18 @@ class LinkedinOutreachService
 
             $candidatesQuery = $this->teamRecipientsQuery($teamId)
                 ->whereIn('linkedin_campaign_id', $activeCampaigns->keys())
-                ->dueForAction($now)
+                ->dueForAction($now);
+
+            if ($normalizedFilter === 'connect') {
+                $candidatesQuery->where('status', LinkedinCampaignRecipient::STATUS_QUEUED);
+            } elseif ($normalizedFilter === 'dm') {
+                $candidatesQuery->whereIn('status', [
+                    LinkedinCampaignRecipient::STATUS_CONNECTED,
+                    LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+                ]);
+            }
+
+            $candidatesQuery
                 ->orderByRaw('CASE WHEN attempt_count = 0 THEN 0 ELSE 1 END')
                 ->orderByRaw("CASE status WHEN 'connected' THEN 1 WHEN 'in_sequence' THEN 2 WHEN 'queued' THEN 3 ELSE 4 END")
                 ->orderByRaw('CASE WHEN next_action_at IS NULL THEN 1 ELSE 0 END')
@@ -236,6 +249,11 @@ class LinkedinOutreachService
 
                 $rawAction = strtolower((string) ($nextStep['action'] ?? 'connect'));
                 $action = in_array($rawAction, ['dm', 'follow_up', 'message'], true) ? 'dm' : $rawAction;
+
+                if ($normalizedFilter !== null && $action !== $normalizedFilter) {
+                    continue;
+                }
+
                 $cacheKey = $campaign->id.':'.$action;
 
                 if (! array_key_exists($cacheKey, $safetyCache)) {

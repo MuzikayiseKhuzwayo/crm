@@ -557,3 +557,60 @@ test('GET linkedin/status reclaims expired leases so stale leased recipients ret
         ->and($recipient->lease_token)->toBeNull()
         ->and($recipient->lease_expires_at)->toBeNull();
 });
+
+test('status and claim support action_filter for connect-only and dm-only outreach modes', function () {
+    $user = linkedinApiUser();
+    $headers = linkedinApiHeaders($user);
+    $campaign = makeActiveCampaign(['total_recipients' => 2]);
+
+    $queuedConnect = makeDueRecipient($campaign, [
+        'normalized_linkedin_slug' => 'connect-only-prospect',
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+        'current_step' => 0,
+    ]);
+    $readyDm = makeDueRecipient($campaign, [
+        'normalized_linkedin_slug' => 'dm-only-prospect',
+        'status' => LinkedinCampaignRecipient::STATUS_CONNECTED,
+        'current_step' => 1,
+        'connected_at' => now()->subHour(),
+    ]);
+
+    // Status due_tasks_count respects action_filter
+    expect($this->withHeaders($headers)->getJson('/crm/api/v2/linkedin/status')->json('data.due_tasks_count'))->toBe(2);
+    expect($this->withHeaders($headers)->getJson('/crm/api/v2/linkedin/status?action_filter=connect')->json('data.due_tasks_count'))->toBe(1);
+    expect($this->withHeaders($headers)->getJson('/crm/api/v2/linkedin/status?action_filter=dm')->json('data.due_tasks_count'))->toBe(1);
+
+    // Connect-only claim skips ready DM and claims queued connect
+    $connectClaim = $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/linkedin/tasks/claim', [
+            'worker_id' => 'ext-connect-mode',
+            'action_filter' => 'connect',
+        ])
+        ->assertOk()
+        ->json('data');
+
+    expect($connectClaim['recipient_external_id'])->toBe($queuedConnect->external_id)
+        ->and($connectClaim['action'])->toBe('connect');
+
+    // Second connect-only claim returns null even though a DM is still due
+    $emptyConnect = $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/linkedin/tasks/claim', [
+            'worker_id' => 'ext-connect-mode',
+            'action_filter' => 'connect',
+        ])
+        ->assertOk();
+    expect($emptyConnect->json('data'))->toBeNull()
+        ->and($emptyConnect->json('meta.reason'))->toBe('no_due_tasks');
+
+    // DM-only claim claims the connected recipient
+    $dmClaim = $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/linkedin/tasks/claim', [
+            'worker_id' => 'ext-dm-mode',
+            'action_filter' => 'dm',
+        ])
+        ->assertOk()
+        ->json('data');
+
+    expect($dmClaim['recipient_external_id'])->toBe($readyDm->external_id)
+        ->and($dmClaim['action'])->toBe('dm');
+});
