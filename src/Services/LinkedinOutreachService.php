@@ -630,6 +630,76 @@ class LinkedinOutreachService
                 return;
             }
 
+            if ($code === 'closed_warm') {
+                $recipient->update(array_merge($clearLease, [
+                    'status' => LinkedinCampaignRecipient::STATUS_REPLIED,
+                    'replied_at' => $recipient->replied_at ?? $now,
+                    'next_action_at' => null,
+                    'attempt_count' => 0,
+                    'last_error_code' => $code,
+                    'last_error_message' => $errorMessage,
+                ]));
+
+                $campaign->increment('replied_count');
+
+                LinkedinOutreachEvent::create([
+                    'team_id' => $recipient->team_id ?? $campaign->team_id,
+                    'linkedin_campaign_id' => $campaign->id,
+                    'linkedin_campaign_recipient_id' => $recipient->id,
+                    'action' => LinkedinOutreachEvent::ACTION_REPLY_RECEIVED,
+                    'step' => (int) $recipient->current_step,
+                    'payload' => array_merge($metadata, [
+                        'error_code' => $code,
+                        'disposition' => 'closed_warm',
+                        'message' => $errorMessage,
+                    ]),
+                    'occurred_at' => $now,
+                ]);
+
+                $lead = $this->resolveLead($recipient);
+                if ($lead) {
+                    $lead->update(['relay_status' => 'engaged']);
+                }
+
+                $this->syncLeadStageForOutreachEvent($recipient, 'closed_warm');
+
+                $noteContent = "[{$campaign->name}] Marked Closed Warm in Co-Pilot (promised to get back; automated follow-ups stopped).";
+                $this->logCrmNoteAndActivity($recipient, $campaign, $noteContent, $now);
+
+                return;
+            }
+
+            if ($code === 'closed_cold') {
+                $recipient->update(array_merge($clearLease, [
+                    'status' => LinkedinCampaignRecipient::STATUS_SKIPPED,
+                    'next_action_at' => null,
+                    'attempt_count' => 0,
+                    'last_error_code' => $code,
+                    'last_error_message' => $errorMessage,
+                ]));
+
+                LinkedinOutreachEvent::create([
+                    'team_id' => $recipient->team_id ?? $campaign->team_id,
+                    'linkedin_campaign_id' => $campaign->id,
+                    'linkedin_campaign_recipient_id' => $recipient->id,
+                    'action' => LinkedinOutreachEvent::ACTION_SKIPPED,
+                    'step' => (int) $recipient->current_step,
+                    'payload' => array_merge($metadata, [
+                        'error_code' => $code,
+                        'disposition' => 'closed_cold',
+                        'message' => $errorMessage,
+                    ]),
+                    'occurred_at' => $now,
+                ]);
+
+                $this->syncLeadStageForOutreachEvent($recipient, 'closed_cold');
+
+                $noteContent = "[{$campaign->name}] Marked Closed Cold in Co-Pilot (not interested; automated outreach stopped).";
+                $this->logCrmNoteAndActivity($recipient, $campaign, $noteContent, $now);
+
+                return;
+            }
+
             if (in_array($code, self::SKIP_ERROR_CODES, true)) {
                 $recipient->update(array_merge($clearLease, [
                     'status' => LinkedinCampaignRecipient::STATUS_SKIPPED,
@@ -1263,14 +1333,17 @@ class LinkedinOutreachService
             ]),
             'sequence_complete' => ['sequence complete', 'connected / dm sent', 'dm sent'],
             'replied' => ['replied', 'engaged / qualified', 'engaged', 'qualified'],
+            'closed_warm' => ['closed warm', 'warm', 'engaged / qualified', 'engaged', 'qualified'],
+            'closed_cold' => ['closed cold', 'closed lost', 'lost', 'disqualified', 'do not contact'],
             default => [],
         };
 
         $targetStage = null;
         foreach ($keywords as $keyword) {
-            $match = $stages->first(
+            // Prefer the highest-order matching stage so legacy order=0 duplicates do not shadow active stages.
+            $match = $stages->last(
                 fn (PipelineStage $stage): bool => strtolower(trim((string) $stage->name)) === $keyword
-            ) ?? $stages->first(
+            ) ?? $stages->last(
                 fn (PipelineStage $stage): bool => str_contains(strtolower((string) $stage->name), $keyword)
             );
 

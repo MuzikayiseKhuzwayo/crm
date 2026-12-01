@@ -884,3 +884,84 @@ test('completeTask does not skip step 3 when connect note appears as prior_outbo
         ->and($recipient->status)->toBe(LinkedinCampaignRecipient::STATUS_IN_SEQUENCE)
         ->and($recipient->next_action_at->equalTo($now->copy()->addHours(72)))->toBeTrue();
 });
+
+test('failTask marks closed_warm as replied/engaged and closed_cold as skipped/closed lost', function () {
+    $now = Carbon::parse('2026-12-01 11:00:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    $service = new LinkedinOutreachService;
+
+    $pipeline = Pipeline::create([
+        'name' => 'Lead Funnel',
+        'model' => Lead::class,
+        'default' => true,
+        'order' => 1,
+    ]);
+    $legacyLost = PipelineStage::create(['pipeline_id' => $pipeline->id, 'name' => 'Closed Lost', 'order' => 0]);
+    $stageConnected = PipelineStage::create(['pipeline_id' => $pipeline->id, 'name' => 'Connected / DM Sent', 'order' => 3]);
+    $stageEngaged = PipelineStage::create(['pipeline_id' => $pipeline->id, 'name' => 'Engaged / Qualified', 'order' => 4]);
+    $stageLost = PipelineStage::create(['pipeline_id' => $pipeline->id, 'name' => 'Closed Lost', 'order' => 8]);
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Disposition Campaign',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'body' => 'Hi'],
+            ['step' => 2, 'action' => 'dm', 'body' => 'DM 1', 'delay_hours' => 0],
+        ],
+    ]);
+
+    $warmLead = Lead::create([
+        'team_id' => 1,
+        'title' => 'Warm Lead',
+        'pipeline_id' => $pipeline->id,
+        'pipeline_stage_id' => $stageConnected->id,
+        'pipeline_stage_order' => 3,
+    ]);
+    $warmRecipient = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $warmLead->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/warm-lead/',
+        'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+        'current_step' => 2,
+        'lease_token' => 'tok-warm',
+        'lease_expires_at' => $now->copy()->addMinutes(5),
+    ]);
+
+    $coldLead = Lead::create([
+        'team_id' => 1,
+        'title' => 'Cold Lead',
+        'pipeline_id' => $pipeline->id,
+        'pipeline_stage_id' => $stageConnected->id,
+        'pipeline_stage_order' => 3,
+    ]);
+    $coldRecipient = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $coldLead->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/cold-lead/',
+        'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+        'current_step' => 2,
+        'lease_token' => 'tok-cold',
+        'lease_expires_at' => $now->copy()->addMinutes(5),
+    ]);
+
+    $service->failTask($warmRecipient, 'tok-warm', 'closed_warm', 'Promised to get back next month.');
+    $service->failTask($coldRecipient, 'tok-cold', 'closed_cold', 'Not interested.');
+
+    $warmRecipient->refresh();
+    $coldRecipient->refresh();
+
+    expect($warmRecipient->status)->toBe(LinkedinCampaignRecipient::STATUS_REPLIED)
+        ->and($warmRecipient->next_action_at)->toBeNull()
+        ->and($warmRecipient->last_error_code)->toBe('closed_warm')
+        ->and($warmLead->fresh()->pipeline_stage_id)->toBe($stageEngaged->id)
+        ->and($warmLead->fresh()->relay_status)->toBe('engaged')
+        ->and($coldRecipient->status)->toBe(LinkedinCampaignRecipient::STATUS_SKIPPED)
+        ->and($coldRecipient->next_action_at)->toBeNull()
+        ->and($coldRecipient->last_error_code)->toBe('closed_cold')
+        ->and($coldLead->fresh()->pipeline_stage_id)->toBe($stageLost->id)
+        ->and($coldLead->fresh()->pipeline_stage_id)->not->toBe($legacyLost->id);
+});
