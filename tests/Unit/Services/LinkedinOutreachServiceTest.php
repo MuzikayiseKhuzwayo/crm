@@ -965,3 +965,82 @@ test('failTask marks closed_warm as replied/engaged and closed_cold as skipped/c
         ->and($coldLead->fresh()->pipeline_stage_id)->toBe($stageLost->id)
         ->and($coldLead->fresh()->pipeline_stage_id)->not->toBe($legacyLost->id);
 });
+
+test('syncInboxEvents ignores outbound echo snippets in replies while recording real prospect replies', function () {
+    $now = Carbon::parse('2026-12-01 12:00:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    $service = new LinkedinOutreachService;
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Echo Guard Campaign',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'body' => 'Hi {{first_name}} — saw your quant work at {{company|your desk}}. Glad to connect.'],
+            ['step' => 2, 'action' => 'dm', 'body' => 'Thanks for connecting, {{first_name}}. Checking in on systematic research.', 'delay_hours' => 4],
+        ],
+    ]);
+
+    $personEcho = Person::create(['team_id' => 1, 'first_name' => 'Parth', 'last_name' => 'Ojha']);
+    $echoRecipient = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'person_id' => $personEcho->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/parth-echo/',
+        'status' => LinkedinCampaignRecipient::STATUS_CONNECTED,
+        'current_step' => 1,
+        'connect_sent_at' => $now->copy()->subDay(),
+        'connected_at' => $now->copy()->subHour(),
+        'next_action_at' => $now,
+    ]);
+
+    LinkedinOutreachMessage::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'linkedin_campaign_recipient_id' => $echoRecipient->id,
+        'direction' => LinkedinOutreachMessage::DIRECTION_OUTBOUND,
+        'step' => 0,
+        'source' => LinkedinOutreachMessage::SOURCE_WORKER,
+        'body_snippet' => 'Hi Parth — saw your quant work at your desk. Glad to connect.',
+        'content_hash' => LinkedinOutreachMessage::computeContentHash('Hi Parth — saw your quant work at your desk. Glad to connect.'),
+        'occurred_at' => $now->copy()->subDay(),
+    ]);
+
+    $personReal = Person::create(['team_id' => 1, 'first_name' => 'Elena', 'last_name' => 'Vance']);
+    $realRecipient = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'person_id' => $personReal->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/elena-real/',
+        'status' => LinkedinCampaignRecipient::STATUS_CONNECTED,
+        'current_step' => 1,
+        'connect_sent_at' => $now->copy()->subDay(),
+        'connected_at' => $now->copy()->subHour(),
+        'next_action_at' => $now,
+    ]);
+
+    $counts = $service->syncInboxEvents(1, [], [
+        [
+            'slug' => 'parth-echo',
+            'snippet' => 'Muzikayise Khuzwayo: Hi Parth — saw your quant work at your desk...',
+            'replied_at' => $now->toIso8601String(),
+        ],
+        [
+            'slug' => 'elena-real',
+            'snippet' => 'Elena Vance: Sure, send over the 1-page PDF summary.',
+            'replied_at' => $now->toIso8601String(),
+        ],
+    ]);
+
+    $echoRecipient->refresh();
+    $realRecipient->refresh();
+
+    expect($counts['replied'])->toBe(1)
+        ->and($echoRecipient->status)->toBe(LinkedinCampaignRecipient::STATUS_CONNECTED)
+        ->and($echoRecipient->replied_at)->toBeNull()
+        ->and($realRecipient->status)->toBe(LinkedinCampaignRecipient::STATUS_REPLIED)
+        ->and(LinkedinOutreachMessage::where('linkedin_campaign_recipient_id', $echoRecipient->id)
+            ->where('direction', LinkedinOutreachMessage::DIRECTION_INBOUND)
+            ->count())->toBe(0);
+});
