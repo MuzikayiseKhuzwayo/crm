@@ -405,6 +405,7 @@ class LinkedinOutreachController extends ApiController
             }
         }
 
+        $nextActionAt = null;
         if (! empty($allowedCampaignStatuses)) {
             $upcomingQuery = $this->teamRecipientsQuery($teamId)
                 ->whereIn('status', LinkedinCampaignRecipient::ACTIONABLE_STATUSES)
@@ -418,25 +419,78 @@ class LinkedinOutreachController extends ApiController
                         });
                     }
                 });
-            $nextActionAt = $upcomingQuery->min('next_action_at');
+            $rawNextActionAt = $upcomingQuery->min('next_action_at');
+            if ($rawNextActionAt) {
+                $nextActionAt = Carbon::parse($rawNextActionAt)->utc();
+            }
+        }
+
+        $evaluatedActions = $actionFilter !== null ? [$actionFilter] : ['connect', 'dm'];
+        $blockedReason = null;
+        $earliestBlockedAt = null;
+
+        foreach ($activeCampaigns as $campaign) {
+            foreach ($evaluatedActions as $action) {
+                $eval = $safetyCache[$campaign->id.':'.$action] ?? null;
+                if (! $eval || $eval['allowed']) {
+                    continue;
+                }
+
+                $actionStatuses = $this->outreachService->resolveStatusesForAction($campaign, $action);
+                if (empty($actionStatuses)) {
+                    continue;
+                }
+
+                $hasDueForBlockedAction = $this->teamRecipientsQuery($teamId)
+                    ->where('linkedin_campaign_id', $campaign->id)
+                    ->whereIn('status', $actionStatuses)
+                    ->dueForAction($now)
+                    ->exists();
+
+                if (! $hasDueForBlockedAction) {
+                    continue;
+                }
+
+                $candidate = $eval['next_eligible_at'];
+                if ($candidate instanceof Carbon) {
+                    $candidateUtc = $candidate->copy()->utc();
+                    if ($earliestBlockedAt === null || $candidateUtc->lt($earliestBlockedAt)) {
+                        $earliestBlockedAt = $candidateUtc;
+                        $blockedReason = $eval['reason'];
+                    }
+                } elseif ($blockedReason === null && $eval['reason'] !== null) {
+                    $blockedReason = $eval['reason'];
+                }
+            }
+        }
+
+        if (! empty($allowedCampaignStatuses)) {
+            if ($earliestBlockedAt !== null && ($nextActionAt === null || $earliestBlockedAt->lte($nextActionAt))) {
+                return [
+                    'reason' => $blockedReason ?? 'no_due_tasks',
+                    'next_eligible_at' => $earliestBlockedAt->toIso8601String(),
+                ];
+            }
 
             return [
                 'reason' => 'no_due_tasks',
-                'next_eligible_at' => $nextActionAt ? Carbon::parse($nextActionAt)->utc()->toIso8601String() : null,
+                'next_eligible_at' => $nextActionAt?->toIso8601String(),
             ];
         }
 
-        $reason = null;
-        $earliestNextEligible = null;
+        $reason = $blockedReason;
+        $earliestNextEligible = $earliestBlockedAt;
 
-        foreach ($safetyCache as $eval) {
-            if (! $eval['allowed'] && $eval['reason'] !== null && $reason === null) {
-                $reason = $eval['reason'];
-            }
+        if ($earliestNextEligible === null) {
+            foreach ($safetyCache as $eval) {
+                if (! $eval['allowed'] && $eval['reason'] !== null && $reason === null) {
+                    $reason = $eval['reason'];
+                }
 
-            $candidate = $eval['next_eligible_at'];
-            if ($candidate instanceof Carbon && ($earliestNextEligible === null || $candidate->lt($earliestNextEligible))) {
-                $earliestNextEligible = $candidate;
+                $candidate = $eval['next_eligible_at'];
+                if ($candidate instanceof Carbon && ($earliestNextEligible === null || $candidate->lt($earliestNextEligible))) {
+                    $earliestNextEligible = $candidate->copy()->utc();
+                }
             }
         }
 

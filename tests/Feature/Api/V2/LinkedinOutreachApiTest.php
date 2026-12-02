@@ -670,3 +670,79 @@ test('POST linkedin/tasks/claim does not sleep until tomorrow when only connects
     expect($connectOnly->json('data'))->toBeNull()
         ->and($connectOnly->json('meta.reason'))->toBe('daily_connect_limit_reached');
 });
+
+test('POST linkedin/tasks/claim returns earlier blocked connect reset instead of far-future scheduled DM', function () {
+    $user = linkedinApiUser();
+    $headers = linkedinApiHeaders($user);
+
+    $campaign = makeActiveCampaign([
+        'daily_connect_limit' => 1,
+        'daily_dm_limit' => 10,
+        'active_start_hour' => 8,
+        'active_end_hour' => 18,
+        'timezone' => 'UTC',
+    ]);
+
+    // Exhaust daily connect limit (1/1), leaving DMs allowed (0/10).
+    LinkedinOutreachEvent::create([
+        'team_id' => $campaign->team_id,
+        'linkedin_campaign_id' => $campaign->id,
+        'action' => LinkedinOutreachEvent::ACTION_CONNECT_SENT,
+        'step' => 1,
+        'occurred_at' => now()->subMinutes(5),
+    ]);
+
+    // Due queued connect waiting right now + scheduled DM 72 hours from now.
+    makeDueRecipient($campaign, [
+        'normalized_linkedin_slug' => 'waiting-connect-user',
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+        'current_step' => 0,
+    ]);
+    makeDueRecipient($campaign, [
+        'normalized_linkedin_slug' => 'far-future-dm-user',
+        'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+        'current_step' => 2,
+        'connected_at' => now()->subDays(2),
+        'last_dm_sent_at' => now()->subHour(),
+        'next_action_at' => now()->addHours(72),
+    ]);
+
+    $response = $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/linkedin/tasks/claim', ['worker_id' => 'ext-mixed-sleep'])
+        ->assertOk();
+
+    // Next eligible time must be tomorrow 08:00 UTC (22h away), NOT +72h.
+    $expectedReset = Carbon::parse('2026-06-11 08:00:00', 'UTC')->toIso8601String();
+    expect($response->json('data'))->toBeNull()
+        ->and($response->json('meta.reason'))->toBe('daily_connect_limit_reached')
+        ->and($response->json('meta.next_eligible_at'))->toBe($expectedReset);
+});
+
+test('POST linkedin/tasks/{recipient}/fail with operator_cancelled releases lease cleanly without backoff', function () {
+    $user = linkedinApiUser();
+    $headers = linkedinApiHeaders($user);
+    $campaign = makeActiveCampaign();
+    $dueAt = now()->subMinutes(10);
+    $recipient = makeDueRecipient($campaign, ['next_action_at' => $dueAt]);
+
+    $claim = $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/linkedin/tasks/claim', ['worker_id' => 'ext-cancel'])
+        ->assertOk()
+        ->json('data');
+
+    $fail = $this->withHeaders($headers)
+        ->postJson("/crm/api/v2/linkedin/tasks/{$recipient->external_id}/fail", [
+            'lease_token' => $claim['lease_token'],
+            'error_code' => 'operator_cancelled',
+            'error_message' => 'Cancelled by operator in Co-Pilot mode.',
+        ])
+        ->assertOk()
+        ->json('data');
+
+    expect($fail['status'])->toBe(LinkedinCampaignRecipient::STATUS_QUEUED)
+        ->and($fail['attempt_count'])->toBe(0);
+
+    $fresh = $recipient->fresh();
+    expect($fresh->lease_token)->toBeNull()
+        ->and($fresh->next_action_at->equalTo($dueAt))->toBeTrue();
+});

@@ -204,112 +204,150 @@ class LinkedinOutreachService
                 return null;
             }
 
-            $candidatesQuery = $this->teamRecipientsQuery($teamId)
-                ->dueForAction($now)
-                ->where(function (Builder $q) use ($allowedCampaignStatuses): void {
-                    foreach ($allowedCampaignStatuses as $campaignId => $statuses) {
-                        $q->orWhere(function (Builder $sub) use ($campaignId, $statuses): void {
-                            $sub->where('linkedin_campaign_id', $campaignId)
-                                ->whereIn('status', $statuses);
-                        });
+            $excludedIds = [];
+
+            while (true) {
+                $candidatesQuery = $this->teamRecipientsQuery($teamId)
+                    ->dueForAction($now)
+                    ->when(! empty($excludedIds), fn (Builder $q) => $q->whereNotIn('id', $excludedIds))
+                    ->where(function (Builder $q) use ($allowedCampaignStatuses): void {
+                        foreach ($allowedCampaignStatuses as $campaignId => $statuses) {
+                            $q->orWhere(function (Builder $sub) use ($campaignId, $statuses): void {
+                                $sub->where('linkedin_campaign_id', $campaignId)
+                                    ->whereIn('status', $statuses);
+                            });
+                        }
+                    });
+
+                $candidatesQuery
+                    ->orderByRaw('CASE WHEN attempt_count = 0 THEN 0 ELSE 1 END')
+                    ->orderByRaw("CASE status WHEN 'connected' THEN 1 WHEN 'in_sequence' THEN 2 WHEN 'queued' THEN 3 ELSE 4 END")
+                    ->orderByRaw('CASE WHEN next_action_at IS NULL THEN 1 ELSE 0 END')
+                    ->orderBy('next_action_at', 'asc')
+                    ->orderBy('created_at', 'asc')
+                    ->orderBy('id', 'asc')
+                    ->limit(50);
+
+                if (DB::connection()->getDriverName() === 'sqlite') {
+                    $candidatesQuery->lockForUpdate();
+                } else {
+                    $candidatesQuery->lock('for update skip locked');
+                }
+
+                $candidates = $candidatesQuery->get();
+
+                if ($candidates->isEmpty()) {
+                    return null;
+                }
+
+                foreach ($candidates as $recipient) {
+                    $excludedIds[] = $recipient->id;
+
+                    /** @var LinkedinCampaign|null $campaign */
+                    $campaign = $activeCampaigns->get($recipient->linkedin_campaign_id);
+
+                    if (! $campaign) {
+                        continue;
                     }
-                });
 
-            $candidatesQuery
-                ->orderByRaw('CASE WHEN attempt_count = 0 THEN 0 ELSE 1 END')
-                ->orderByRaw("CASE status WHEN 'connected' THEN 1 WHEN 'in_sequence' THEN 2 WHEN 'queued' THEN 3 ELSE 4 END")
-                ->orderByRaw('CASE WHEN next_action_at IS NULL THEN 1 ELSE 0 END')
-                ->orderBy('next_action_at', 'asc')
-                ->orderBy('created_at', 'asc')
-                ->orderBy('id', 'asc')
-                ->limit(50);
+                    $lead = $this->resolveLead($recipient);
 
-            if (DB::connection()->getDriverName() === 'sqlite') {
-                $candidatesQuery->lockForUpdate();
-            } else {
-                $candidatesQuery->lock('for update skip locked');
-            }
+                    if ($lead && $this->isLeadInStopOutreachStage($lead)) {
+                        $stageLabel = $lead->converted_at !== null
+                            ? 'Converted'
+                            : trim((string) ($lead->pipelineStage?->name ?? 'Stop Stage'));
 
-            $candidates = $candidatesQuery->get();
+                        $recipient->update([
+                            'status' => LinkedinCampaignRecipient::STATUS_SKIPPED,
+                            'next_action_at' => null,
+                            'attempt_count' => 0,
+                            'last_error_code' => 'stop_stage_reached',
+                            'last_error_message' => "Lead reached stop-outreach stage ({$stageLabel}); outreach stopped.",
+                        ]);
 
-            foreach ($candidates as $recipient) {
-                /** @var LinkedinCampaign|null $campaign */
-                $campaign = $activeCampaigns->get($recipient->linkedin_campaign_id);
+                        LinkedinOutreachEvent::create([
+                            'team_id' => $recipient->team_id ?? $campaign->team_id,
+                            'linkedin_campaign_id' => $campaign->id,
+                            'linkedin_campaign_recipient_id' => $recipient->id,
+                            'action' => LinkedinOutreachEvent::ACTION_SKIPPED,
+                            'step' => (int) $recipient->current_step + 1,
+                            'payload' => [
+                                'error_code' => 'stop_stage_reached',
+                                'stage' => $stageLabel,
+                            ],
+                            'occurred_at' => $now,
+                        ]);
 
-                if (! $campaign) {
-                    continue;
-                }
+                        continue;
+                    }
 
-                $lead = $this->resolveLead($recipient);
+                    $nextStep = $this->getNextStep($campaign, (int) $recipient->current_step);
 
-                if ($lead && $this->isLeadInStopOutreachStage($lead)) {
-                    continue;
-                }
+                    if ($nextStep === null) {
+                        $recipient->update([
+                            'status' => LinkedinCampaignRecipient::STATUS_COMPLETED,
+                            'completed_at' => $now,
+                            'next_action_at' => null,
+                        ]);
 
-                $nextStep = $this->getNextStep($campaign, (int) $recipient->current_step);
+                        continue;
+                    }
 
-                if ($nextStep === null) {
+                    $rawAction = strtolower((string) ($nextStep['action'] ?? 'connect'));
+                    $action = in_array($rawAction, ['dm', 'follow_up', 'message'], true) ? 'dm' : $rawAction;
+
+                    if ($normalizedFilter !== null && $action !== $normalizedFilter) {
+                        continue;
+                    }
+
+                    $cacheKey = $campaign->id.':'.$action;
+
+                    if (! array_key_exists($cacheKey, $safetyCache)) {
+                        $safetyCache[$cacheKey] = $this->safetyGovernor->evaluate($campaign, $action, $now);
+                    }
+
+                    if (! $safetyCache[$cacheKey]['allowed']) {
+                        continue;
+                    }
+
+                    $leaseToken = (string) Str::uuid();
+
                     $recipient->update([
-                        'status' => LinkedinCampaignRecipient::STATUS_COMPLETED,
-                        'completed_at' => $now,
-                        'next_action_at' => null,
+                        'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+                        'lease_token' => $leaseToken,
+                        'leased_at' => $now,
+                        'lease_expires_at' => $now->copy()->addSeconds($leaseSeconds),
+                        'worker_id' => $workerId,
                     ]);
 
-                    continue;
+                    $campaign->last_worker_heartbeat_at = $now;
+                    $campaign->saveQuietly();
+
+                    $taskStep = (int) ($nextStep['step'] ?? ($recipient->current_step + 1));
+                    $messageBody = $this->renderStepMessage($nextStep, $recipient);
+                    [$personName, $companyName] = $this->resolveRecipientNames($recipient, $lead);
+                    $stepMessages = $this->buildStepMessages($campaign, $recipient, $action === 'connect' ? 0 : $taskStep);
+                    $outboundCount = $this->countOutboundMessages($recipient);
+
+                    return [
+                        'recipient_external_id' => $recipient->external_id,
+                        'lease_token' => $leaseToken,
+                        'action' => $action,
+                        'step' => $taskStep,
+                        'linkedin_url' => $recipient->linkedin_url,
+                        'message_body' => $messageBody,
+                        'person_name' => $personName,
+                        'company_name' => $companyName,
+                        'lead_stage' => $lead?->pipelineStage?->name,
+                        'outbound_messages_count' => $outboundCount,
+                        'step_messages' => $stepMessages,
+                    ];
                 }
 
-                $rawAction = strtolower((string) ($nextStep['action'] ?? 'connect'));
-                $action = in_array($rawAction, ['dm', 'follow_up', 'message'], true) ? 'dm' : $rawAction;
-
-                if ($normalizedFilter !== null && $action !== $normalizedFilter) {
-                    continue;
+                if ($candidates->count() < 50) {
+                    return null;
                 }
-
-                $cacheKey = $campaign->id.':'.$action;
-
-                if (! array_key_exists($cacheKey, $safetyCache)) {
-                    $safetyCache[$cacheKey] = $this->safetyGovernor->evaluate($campaign, $action, $now);
-                }
-
-                if (! $safetyCache[$cacheKey]['allowed']) {
-                    continue;
-                }
-
-                $leaseToken = (string) Str::uuid();
-
-                $recipient->update([
-                    'status' => LinkedinCampaignRecipient::STATUS_LEASED,
-                    'lease_token' => $leaseToken,
-                    'leased_at' => $now,
-                    'lease_expires_at' => $now->copy()->addSeconds($leaseSeconds),
-                    'worker_id' => $workerId,
-                ]);
-
-                $campaign->last_worker_heartbeat_at = $now;
-                $campaign->saveQuietly();
-
-                $taskStep = (int) ($nextStep['step'] ?? ($recipient->current_step + 1));
-                $messageBody = $this->renderStepMessage($nextStep, $recipient);
-                [$personName, $companyName] = $this->resolveRecipientNames($recipient, $lead);
-                $stepMessages = $this->buildStepMessages($campaign, $recipient, $action === 'connect' ? 0 : $taskStep);
-                $outboundCount = $this->countOutboundMessages($recipient);
-
-                return [
-                    'recipient_external_id' => $recipient->external_id,
-                    'lease_token' => $leaseToken,
-                    'action' => $action,
-                    'step' => $taskStep,
-                    'linkedin_url' => $recipient->linkedin_url,
-                    'message_body' => $messageBody,
-                    'person_name' => $personName,
-                    'company_name' => $companyName,
-                    'lead_stage' => $lead?->pipelineStage?->name,
-                    'outbound_messages_count' => $outboundCount,
-                    'step_messages' => $stepMessages,
-                ];
             }
-
-            return null;
         });
     }
 
@@ -740,6 +778,14 @@ class LinkedinOutreachService
                 return;
             }
 
+            if ($code === 'operator_cancelled') {
+                $recipient->update(array_merge($clearLease, [
+                    'status' => $this->resolveReclaimStatus($recipient),
+                ]));
+
+                return;
+            }
+
             if (in_array($code, self::SKIP_ERROR_CODES, true)) {
                 $recipient->update(array_merge($clearLease, [
                     'status' => LinkedinCampaignRecipient::STATUS_SKIPPED,
@@ -1122,6 +1168,31 @@ class LinkedinOutreachService
         }
 
         return DB::transaction(fn (): int => $this->reclaimExpiredLeases($teamId, $at));
+    }
+
+    /**
+     * Resolve recipient statuses mapped to a specific outreach action ('connect' or 'dm')
+     * for the given campaign.
+     *
+     * @return array<int, string>
+     */
+    public function resolveStatusesForAction(LinkedinCampaign $campaign, string $action): array
+    {
+        $firstStep = $this->getNextStep($campaign, 0);
+        $firstRawAction = strtolower((string) ($firstStep['action'] ?? 'connect'));
+        $queuedAction = in_array($firstRawAction, ['dm', 'follow_up', 'message'], true) ? 'dm' : 'connect';
+
+        $statuses = [];
+        if ($queuedAction === $action) {
+            $statuses[] = LinkedinCampaignRecipient::STATUS_QUEUED;
+        }
+
+        if ($action === 'dm') {
+            $statuses[] = LinkedinCampaignRecipient::STATUS_CONNECTED;
+            $statuses[] = LinkedinCampaignRecipient::STATUS_IN_SEQUENCE;
+        }
+
+        return $statuses;
     }
 
     /**

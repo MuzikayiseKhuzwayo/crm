@@ -1344,3 +1344,72 @@ test('syncInboxEvents ignores truncated outbound previews of recorded messages o
         ->and($dm2Recipient->last_error_code)->toBeNull()
         ->and($dm2Recipient->last_error_message)->toBeNull();
 });
+
+test('claimNextTask skips stop-outreach stage leads beyond 50 rows without starving fresh queued leads', function () {
+    $now = Carbon::parse('2026-12-02 10:00:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    $service = new LinkedinOutreachService;
+
+    $pipeline = Pipeline::create([
+        'name' => 'Lead Funnel',
+        'model' => Lead::class,
+        'default' => true,
+        'order' => 1,
+    ]);
+    $stageQualified = PipelineStage::create(['pipeline_id' => $pipeline->id, 'name' => 'Engaged / Qualified', 'order' => 4]);
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Stop Stage Anti-Starvation Campaign',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'daily_connect_limit' => 20,
+        'min_delay_seconds' => 0,
+        'max_delay_seconds' => 0,
+        'active_days' => [1, 2, 3, 4, 5, 6, 7],
+        'active_start_hour' => 0,
+        'active_end_hour' => 24,
+        'timezone' => 'UTC',
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'body' => 'Connect'],
+        ],
+    ]);
+
+    for ($i = 1; $i <= 55; $i++) {
+        $lead = Lead::create([
+            'team_id' => 1,
+            'title' => "Qualified Lead {$i}",
+            'pipeline_id' => $pipeline->id,
+            'pipeline_stage_id' => $stageQualified->id,
+            'pipeline_stage_order' => 4,
+        ]);
+
+        LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'lead_id' => $lead->id,
+            'linkedin_url' => "https://www.linkedin.com/in/stop-stage-{$i}/",
+            'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+            'current_step' => 0,
+            'next_action_at' => $now->copy()->subMinutes(10),
+        ]);
+    }
+
+    $eligible = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/eligible-after-55/',
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+        'current_step' => 0,
+        'next_action_at' => $now->copy()->subMinute(),
+    ]);
+
+    $claimed = $service->claimNextTask(1, 'worker-1');
+    expect($claimed)->not->toBeNull()
+        ->and($claimed['recipient_external_id'])->toBe($eligible->external_id);
+
+    expect(LinkedinCampaignRecipient::where('linkedin_campaign_id', $campaign->id)
+        ->where('status', LinkedinCampaignRecipient::STATUS_SKIPPED)
+        ->where('last_error_code', 'stop_stage_reached')
+        ->count())->toBe(55);
+});
