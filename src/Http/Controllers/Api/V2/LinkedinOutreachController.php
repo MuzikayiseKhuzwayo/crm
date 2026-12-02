@@ -60,13 +60,35 @@ class LinkedinOutreachController extends ApiController
 
         if ($activeCampaigns->isEmpty()) {
             $dueTasksCount = 0;
-        } else {
-            $dueQuery = $this->teamRecipientsQuery($teamId)
+        } elseif ($actionFilter === null) {
+            $dueTasksCount = $this->teamRecipientsQuery($teamId)
                 ->whereIn('linkedin_campaign_id', $activeCampaigns->pluck('id'))
-                ->dueForAction($now);
+                ->dueForAction($now)
+                ->count();
+        } else {
+            $filteredStatusesByCampaign = [];
+            foreach ($activeCampaigns as $campaign) {
+                $statuses = $this->outreachService->resolveStatusesForAction($campaign, $actionFilter);
+                if (! empty($statuses)) {
+                    $filteredStatusesByCampaign[$campaign->id] = $statuses;
+                }
+            }
 
-            $this->applyActionFilterToRecipientsQuery($dueQuery, $actionFilter);
-            $dueTasksCount = $dueQuery->count();
+            if (empty($filteredStatusesByCampaign)) {
+                $dueTasksCount = 0;
+            } else {
+                $dueTasksCount = $this->teamRecipientsQuery($teamId)
+                    ->dueForAction($now)
+                    ->where(function (Builder $q) use ($filteredStatusesByCampaign): void {
+                        foreach ($filteredStatusesByCampaign as $campaignId => $statuses) {
+                            $q->orWhere(function (Builder $sub) use ($campaignId, $statuses): void {
+                                $sub->where('linkedin_campaign_id', $campaignId)
+                                    ->whereIn('status', $statuses);
+                            });
+                        }
+                    })
+                    ->count();
+            }
         }
 
         $remainingToday = ['connect' => 0, 'dm' => 0];
@@ -509,21 +531,6 @@ class LinkedinOutreachController extends ApiController
         $normalized = strtolower(trim($value));
 
         return in_array($normalized, ['connect', 'dm'], true) ? $normalized : null;
-    }
-
-    /**
-     * @param  Builder<LinkedinCampaignRecipient>  $query
-     */
-    protected function applyActionFilterToRecipientsQuery(Builder $query, ?string $actionFilter): void
-    {
-        if ($actionFilter === 'connect') {
-            $query->where('status', LinkedinCampaignRecipient::STATUS_QUEUED);
-        } elseif ($actionFilter === 'dm') {
-            $query->whereIn('status', [
-                LinkedinCampaignRecipient::STATUS_CONNECTED,
-                LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
-            ]);
-        }
     }
 
     /**

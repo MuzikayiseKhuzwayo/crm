@@ -514,11 +514,14 @@ class LinkedinOutreachService
             if ($code === 'step_already_sent') {
                 $pendingStep = $this->getNextStep($campaign, (int) $recipient->current_step);
                 $taskStep = (int) ($pendingStep['step'] ?? ((int) $recipient->current_step + 1));
-                $priorCount = isset($metadata['prior_outbound_count']) && is_numeric($metadata['prior_outbound_count'])
+                $priorDmCount = isset($metadata['prior_outbound_count']) && is_numeric($metadata['prior_outbound_count'])
                     ? (int) $metadata['prior_outbound_count']
                     : null;
-                $stepFromPrior = ($priorCount !== null && $priorCount > 0)
-                    ? $this->resolveStepForDmCount($campaign, $priorCount)
+                if ($priorDmCount !== null && $recipient->connect_sent_at !== null && $priorDmCount > 0) {
+                    $priorDmCount--;
+                }
+                $stepFromPrior = ($priorDmCount !== null && $priorDmCount > 0)
+                    ? $this->resolveStepForDmCount($campaign, $priorDmCount)
                     : $taskStep;
 
                 $reconciledStep = max((int) $recipient->current_step, $taskStep, $stepFromPrior);
@@ -810,7 +813,7 @@ class LinkedinOutreachService
 
             if (in_array($code, self::CIRCUIT_BREAKER_ERROR_CODES, true)) {
                 $recipient->update(array_merge($clearLease, [
-                    'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+                    'status' => $this->resolveReclaimStatus($recipient),
                     'last_error_code' => $code,
                     'last_error_message' => $errorMessage,
                 ]));

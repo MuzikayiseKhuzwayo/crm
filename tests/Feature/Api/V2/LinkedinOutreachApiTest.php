@@ -746,3 +746,23 @@ test('POST linkedin/tasks/{recipient}/fail with operator_cancelled releases leas
     expect($fresh->lease_token)->toBeNull()
         ->and($fresh->next_action_at->equalTo($dueAt))->toBeTrue();
 });
+
+test('GET linkedin/status with action_filter counts queued recipients of DM-first campaigns under dm instead of connect', function () {
+    $user = linkedinApiUser();
+    $headers = linkedinApiHeaders($user);
+    $campaign = makeActiveCampaign([
+        'total_recipients' => 1,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'dm', 'delay_hours' => 0, 'body' => 'Direct DM for {{first_name}}'],
+        ],
+    ]);
+
+    makeDueRecipient($campaign, [
+        'normalized_linkedin_slug' => 'dm-first-queued-user',
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+        'current_step' => 0,
+    ]);
+
+    expect($this->withHeaders($headers)->getJson('/crm/api/v2/linkedin/status?action_filter=connect')->json('data.due_tasks_count'))->toBe(0)
+        ->and($this->withHeaders($headers)->getJson('/crm/api/v2/linkedin/status?action_filter=dm')->json('data.due_tasks_count'))->toBe(1);
+});

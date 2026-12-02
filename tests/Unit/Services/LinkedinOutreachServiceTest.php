@@ -1413,3 +1413,86 @@ test('claimNextTask skips stop-outreach stage leads beyond 50 rows without starv
         ->where('last_error_code', 'stop_stage_reached')
         ->count())->toBe(55);
 });
+
+test('failTask step_already_sent subtracts Step 1 connect note from prior_outbound_count so Step 3 is not skipped', function () {
+    $now = Carbon::parse('2026-12-02 10:00:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    $service = new LinkedinOutreachService;
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Step Already Sent Connect Note Campaign',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'min_delay_seconds' => 0,
+        'max_delay_seconds' => 0,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'body' => 'Hi {{first_name}}, glad to connect.'],
+            ['step' => 2, 'action' => 'dm', 'body' => 'DM 1', 'delay_hours' => 4],
+            ['step' => 3, 'action' => 'follow_up', 'body' => 'DM 2', 'delay_hours' => 72],
+        ],
+    ]);
+
+    $recipient = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/connect-note-plus-dm1/',
+        'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+        'current_step' => 1,
+        'connect_sent_at' => $now->copy()->subDays(2),
+        'connected_at' => $now->copy()->subDay(),
+        'lease_token' => 'tok-step-already',
+        'lease_expires_at' => $now->copy()->addMinutes(5),
+    ]);
+
+    // Thread has 2 outbound messages: Step 1 connect note + manually sent Step 2 DM 1.
+    $service->failTask($recipient, 'tok-step-already', 'step_already_sent', 'DM 1 already sent', [
+        'prior_outbound_count' => 2,
+        'last_outbound_snippet' => 'DM 1',
+    ]);
+
+    $recipient->refresh();
+    expect($recipient->current_step)->toBe(2)
+        ->and($recipient->status)->toBe(LinkedinCampaignRecipient::STATUS_IN_SEQUENCE)
+        ->and($recipient->completed_at)->toBeNull()
+        ->and($recipient->next_action_at)->not->toBeNull();
+});
+
+test('failTask circuit breaker preserves connected/in_sequence status via resolveReclaimStatus', function () {
+    $now = Carbon::parse('2026-12-02 10:00:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    $service = new LinkedinOutreachService;
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Circuit Breaker DM Status Campaign',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'body' => 'Connect'],
+            ['step' => 2, 'action' => 'dm', 'body' => 'DM 1', 'delay_hours' => 4],
+            ['step' => 3, 'action' => 'follow_up', 'body' => 'DM 2', 'delay_hours' => 72],
+        ],
+    ]);
+
+    $dmRecipient = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/cb-in-sequence/',
+        'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+        'current_step' => 2,
+        'connect_sent_at' => $now->copy()->subDays(3),
+        'connected_at' => $now->copy()->subDays(2),
+        'last_dm_sent_at' => $now->copy()->subDay(),
+        'lease_token' => 'tok-cb-dm',
+        'lease_expires_at' => $now->copy()->addMinutes(5),
+    ]);
+
+    $service->failTask($dmRecipient, 'tok-cb-dm', 'rate_limited', 'Rate limit warning detected.');
+
+    $dmRecipient->refresh();
+    expect($dmRecipient->status)->toBe(LinkedinCampaignRecipient::STATUS_IN_SEQUENCE)
+        ->and($dmRecipient->lease_token)->toBeNull()
+        ->and($dmRecipient->last_error_code)->toBe('rate_limited')
+        ->and($campaign->fresh()->status)->toBe(LinkedinCampaign::STATUS_CIRCUIT_BROKEN);
+});
