@@ -954,6 +954,9 @@ class LinkedinOutreachService
                         'leased_at' => null,
                         'lease_expires_at' => null,
                         'worker_id' => null,
+                        'attempt_count' => 0,
+                        'last_error_code' => null,
+                        'last_error_message' => null,
                     ]);
 
                     $campaign->increment('replied_count');
@@ -1015,6 +1018,11 @@ class LinkedinOutreachService
 
                 foreach ($matchingRecipients as $recipient) {
                     $campaign = $this->resolveCampaign($recipient);
+
+                    if ($this->isAlreadyRecordedOutboundSnippet($recipient, $campaign, $cleanSnippet)) {
+                        continue;
+                    }
+
                     $nextDmStep = $this->getNextDmStep($campaign, (int) $recipient->current_step);
                     $maxStep = $this->getMaxStep($campaign);
                     $newStep = $nextDmStep !== null
@@ -1394,6 +1402,60 @@ class LinkedinOutreachService
             $candidates[] = $withoutColonPrefix;
         }
 
+        $outboundBodies = $this->collectOutboundBodies($recipient, $campaign, includeFutureSteps: true);
+
+        return $this->matchesAnyNormalizedBody($candidates, $outboundBodies);
+    }
+
+    protected function isAlreadyRecordedOutboundSnippet(
+        LinkedinCampaignRecipient $recipient,
+        LinkedinCampaign $campaign,
+        string $cleanSnippet
+    ): bool {
+        $outboundBodies = $this->collectOutboundBodies($recipient, $campaign, includeFutureSteps: false);
+
+        return $this->matchesAnyNormalizedBody([$cleanSnippet], $outboundBodies);
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    protected function collectOutboundBodies(
+        LinkedinCampaignRecipient $recipient,
+        LinkedinCampaign $campaign,
+        bool $includeFutureSteps
+    ): array {
+        $outboundBodies = LinkedinOutreachMessage::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->where('linkedin_campaign_recipient_id', $recipient->id)
+            ->where('direction', LinkedinOutreachMessage::DIRECTION_OUTBOUND)
+            ->pluck('body_snippet')
+            ->all();
+
+        $currentStep = (int) $recipient->current_step;
+        foreach ($this->sortedSteps($campaign) as $step) {
+            $stepNumber = (int) ($step['step'] ?? 0);
+            $isSentStep = $stepNumber > 0 && (
+                $stepNumber <= $currentStep
+                || ($stepNumber === 1 && $recipient->connect_sent_at !== null)
+            );
+            if (! $includeFutureSteps && ! $isSentStep) {
+                continue;
+            }
+            $rendered = $this->renderStepMessage($step, $recipient);
+            if ($rendered !== '') {
+                $outboundBodies[] = $rendered;
+            }
+        }
+
+        return $outboundBodies;
+    }
+
+    /**
+     * @param  array<int, string>  $candidates
+     * @param  array<int, string>  $referenceBodies
+     */
+    protected function matchesAnyNormalizedBody(array $candidates, array $referenceBodies): bool
+    {
         $normalizedCandidates = [];
         foreach ($candidates as $candidate) {
             $norm = LinkedinOutreachMessage::normalizeForHash($candidate);
@@ -1406,30 +1468,17 @@ class LinkedinOutreachService
             return false;
         }
 
-        $outboundBodies = LinkedinOutreachMessage::withoutGlobalScope(BelongsToTeamsScope::class)
-            ->where('linkedin_campaign_recipient_id', $recipient->id)
-            ->where('direction', LinkedinOutreachMessage::DIRECTION_OUTBOUND)
-            ->pluck('body_snippet')
-            ->all();
-
-        foreach ($this->sortedSteps($campaign) as $step) {
-            $rendered = $this->renderStepMessage($step, $recipient);
-            if ($rendered !== '') {
-                $outboundBodies[] = $rendered;
-            }
-        }
-
-        foreach ($outboundBodies as $outboundBody) {
-            $normOutbound = LinkedinOutreachMessage::normalizeForHash((string) $outboundBody);
-            if (mb_strlen($normOutbound, 'UTF-8') < 20) {
+        foreach ($referenceBodies as $referenceBody) {
+            $normRef = LinkedinOutreachMessage::normalizeForHash((string) $referenceBody);
+            if (mb_strlen($normRef, 'UTF-8') < 20) {
                 continue;
             }
 
             foreach ($normalizedCandidates as $normCandidate) {
                 if (
-                    $normOutbound === $normCandidate
-                    || (mb_strlen($normCandidate, 'UTF-8') >= 24 && str_starts_with($normOutbound, $normCandidate))
-                    || (mb_strlen($normOutbound, 'UTF-8') >= 24 && str_starts_with($normCandidate, $normOutbound))
+                    $normRef === $normCandidate
+                    || (mb_strlen($normCandidate, 'UTF-8') >= 24 && str_starts_with($normRef, $normCandidate))
+                    || (mb_strlen($normRef, 'UTF-8') >= 24 && str_starts_with($normCandidate, $normRef))
                 ) {
                     return true;
                 }

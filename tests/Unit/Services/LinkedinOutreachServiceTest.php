@@ -1245,3 +1245,102 @@ test('completeTask clamps completed_step so current_step never regresses below t
     expect($recipient->current_step)->toBe(4)
         ->and($recipient->status)->toBe(LinkedinCampaignRecipient::STATUS_COMPLETED);
 });
+
+test('syncInboxEvents ignores truncated outbound previews of recorded messages or sent connect notes and clears stale error fields on reply', function () {
+    $now = Carbon::parse('2026-12-02 10:00:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    $service = new LinkedinOutreachService;
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Truncated Outbound Guard Campaign',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'min_delay_seconds' => 0,
+        'max_delay_seconds' => 0,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'body' => 'Hi {{first_name}} — saw your quant work at {{company|your desk}}. Glad to connect on LinkedIn.'],
+            ['step' => 2, 'action' => 'dm', 'body' => 'Thanks for connecting, {{first_name}}. Wanted to share our latest research note on microstructure.', 'delay_hours' => 4],
+            ['step' => 3, 'action' => 'follow_up', 'body' => 'Quick follow-up {{first_name}} on the 1-page PDF.', 'delay_hours' => 72],
+        ],
+    ]);
+
+    $personConnectOnly = Person::create(['team_id' => 1, 'first_name' => 'Mustapha', 'last_name' => 'Azzouz']);
+    $connectNoteRecipient = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'person_id' => $personConnectOnly->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/mustapha-connect-only/',
+        'status' => LinkedinCampaignRecipient::STATUS_CONNECTED,
+        'current_step' => 1,
+        'connect_sent_at' => $now->copy()->subDay(),
+        'connected_at' => $now->copy()->subHours(5),
+        'next_action_at' => $now->copy()->subHour(),
+    ]);
+
+    $personDm2 = Person::create(['team_id' => 1, 'first_name' => 'Kelvin', 'last_name' => 'Tan']);
+    $dm2Recipient = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'person_id' => $personDm2->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/kelvin-dm2/',
+        'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+        'current_step' => 2,
+        'connect_sent_at' => $now->copy()->subDays(3),
+        'connected_at' => $now->copy()->subDays(2),
+        'last_dm_sent_at' => $now->copy()->subDays(2),
+        'next_action_at' => $now->copy()->addDay(),
+        'attempt_count' => 1,
+        'last_error_code' => 'transient_dom_error',
+        'last_error_message' => 'Composer did not open earlier.',
+    ]);
+
+    LinkedinOutreachMessage::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'linkedin_campaign_recipient_id' => $dm2Recipient->id,
+        'direction' => LinkedinOutreachMessage::DIRECTION_OUTBOUND,
+        'step' => 2,
+        'source' => LinkedinOutreachMessage::SOURCE_WORKER,
+        'body_snippet' => 'Thanks for connecting, Kelvin. Wanted to share our latest research note on microstructure.',
+        'content_hash' => LinkedinOutreachMessage::computeContentHash('Thanks for connecting, Kelvin. Wanted to share our latest research note on microstructure.'),
+        'occurred_at' => $now->copy()->subDays(2),
+    ]);
+
+    // Truncated inbox previews must NOT advance steps, while a real reply clears stale error fields
+    $counts = $service->syncInboxEvents(
+        1,
+        [],
+        [
+            [
+                'slug' => 'kelvin-dm2',
+                'snippet' => 'Yes please send the PDF.',
+                'replied_at' => $now->toIso8601String(),
+            ],
+        ],
+        [
+            [
+                'slug' => 'mustapha-connect-only',
+                'snippet' => 'You: Hi Mustapha — saw your quant work at your desk...',
+                'sent_at' => $now->toIso8601String(),
+            ],
+            [
+                'slug' => 'kelvin-dm2',
+                'snippet' => 'You: Thanks for connecting, Kelvin. Wanted to share...',
+                'sent_at' => $now->toIso8601String(),
+            ],
+        ]
+    );
+
+    $connectNoteRecipient->refresh();
+    $dm2Recipient->refresh();
+
+    expect($counts['outbound_synced'])->toBe(0)
+        ->and($counts['replied'])->toBe(1)
+        ->and($connectNoteRecipient->status)->toBe(LinkedinCampaignRecipient::STATUS_CONNECTED)
+        ->and($connectNoteRecipient->current_step)->toBe(1)
+        ->and($dm2Recipient->status)->toBe(LinkedinCampaignRecipient::STATUS_REPLIED)
+        ->and($dm2Recipient->attempt_count)->toBe(0)
+        ->and($dm2Recipient->last_error_code)->toBeNull()
+        ->and($dm2Recipient->last_error_message)->toBeNull();
+});
