@@ -614,3 +614,59 @@ test('status and claim support action_filter for connect-only and dm-only outrea
     expect($dmClaim['recipient_external_id'])->toBe($readyDm->external_id)
         ->and($dmClaim['action'])->toBe('dm');
 });
+
+test('POST linkedin/tasks/claim does not sleep until tomorrow when only connects are capped and DM quota remains', function () {
+    $user = linkedinApiUser();
+    $headers = linkedinApiHeaders($user);
+
+    $campaign = makeActiveCampaign([
+        'daily_connect_limit' => 1,
+        'daily_dm_limit' => 10,
+        'active_start_hour' => 8,
+        'active_end_hour' => 18,
+        'timezone' => 'UTC',
+    ]);
+
+    // Exhaust daily connect limit (1/1), leaving DMs allowed (0/10).
+    LinkedinOutreachEvent::create([
+        'team_id' => $campaign->team_id,
+        'linkedin_campaign_id' => $campaign->id,
+        'action' => LinkedinOutreachEvent::ACTION_CONNECT_SENT,
+        'step' => 1,
+        'occurred_at' => now()->subMinutes(5),
+    ]);
+
+    // Due queued connect recipient (cannot run due to connect cap) + upcoming DM due in 15 min.
+    makeDueRecipient($campaign, [
+        'normalized_linkedin_slug' => 'capped-connect-user',
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+        'current_step' => 0,
+    ]);
+    $upcomingDmAt = now()->addMinutes(15);
+    makeDueRecipient($campaign, [
+        'normalized_linkedin_slug' => 'upcoming-dm-user',
+        'status' => LinkedinCampaignRecipient::STATUS_CONNECTED,
+        'current_step' => 1,
+        'connected_at' => now()->subHour(),
+        'next_action_at' => $upcomingDmAt,
+    ]);
+
+    $response = $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/linkedin/tasks/claim', ['worker_id' => 'ext-mixed-mode'])
+        ->assertOk();
+
+    expect($response->json('data'))->toBeNull()
+        ->and($response->json('meta.reason'))->toBe('no_due_tasks')
+        ->and($response->json('meta.next_eligible_at'))->toBe($upcomingDmAt->utc()->toIso8601String());
+
+    // When action_filter=connect explicitly, it returns the connect quota block reason and next day window.
+    $connectOnly = $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/linkedin/tasks/claim', [
+            'worker_id' => 'ext-connect-mode',
+            'action_filter' => 'connect',
+        ])
+        ->assertOk();
+
+    expect($connectOnly->json('data'))->toBeNull()
+        ->and($connectOnly->json('meta.reason'))->toBe('daily_connect_limit_reached');
+});

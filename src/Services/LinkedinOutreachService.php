@@ -193,34 +193,7 @@ class LinkedinOutreachService
             $allowedCampaignStatuses = [];
 
             foreach ($activeCampaigns as $campaign) {
-                $firstStep = $this->getNextStep($campaign, 0);
-                $firstRawAction = strtolower((string) ($firstStep['action'] ?? 'connect'));
-                $queuedAction = in_array($firstRawAction, ['dm', 'follow_up', 'message'], true) ? 'dm' : 'connect';
-
-                $connectAllowed = false;
-                if ($normalizedFilter === null || $normalizedFilter === 'connect') {
-                    $safetyCache[$campaign->id.':connect'] = $this->safetyGovernor->evaluate($campaign, 'connect', $now);
-                    $connectAllowed = (bool) $safetyCache[$campaign->id.':connect']['allowed'];
-                }
-
-                $dmAllowed = false;
-                if ($normalizedFilter === null || $normalizedFilter === 'dm') {
-                    $safetyCache[$campaign->id.':dm'] = $this->safetyGovernor->evaluate($campaign, 'dm', $now);
-                    $dmAllowed = (bool) $safetyCache[$campaign->id.':dm']['allowed'];
-                }
-
-                $statuses = [];
-                if (
-                    ($normalizedFilter === null || $normalizedFilter === $queuedAction)
-                    && ($queuedAction === 'dm' ? $dmAllowed : $connectAllowed)
-                ) {
-                    $statuses[] = LinkedinCampaignRecipient::STATUS_QUEUED;
-                }
-
-                if (($normalizedFilter === null || $normalizedFilter === 'dm') && $dmAllowed) {
-                    $statuses[] = LinkedinCampaignRecipient::STATUS_CONNECTED;
-                    $statuses[] = LinkedinCampaignRecipient::STATUS_IN_SEQUENCE;
-                }
+                $statuses = $this->resolveAllowedStatusesForCampaign($campaign, $normalizedFilter, $now, $safetyCache);
 
                 if (! empty($statuses)) {
                     $allowedCampaignStatuses[$campaign->id] = $statuses;
@@ -363,7 +336,8 @@ class LinkedinOutreachService
                 $stepNumber = isset($result['completed_step']) ? (int) $result['completed_step'] : $taskStep;
             } else {
                 if (isset($result['completed_step'])) {
-                    $stepNumber = (int) $result['completed_step'];
+                    // Never regress current_step below the claimed step (e.g. from a local quick-reply label).
+                    $stepNumber = max($taskStep, (int) $result['completed_step']);
                 } elseif (isset($result['prior_outbound_count'])) {
                     // LinkedIn displays a Step 1 connect note as an outbound message in the thread.
                     $priorDmCount = (int) $result['prior_outbound_count'];
@@ -578,7 +552,10 @@ class LinkedinOutreachService
             }
 
             if ($code === 'reply_detected') {
-                $snippet = trim((string) ($metadata['reply_snippet'] ?? $metadata['snippet'] ?? $errorMessage ?? ''));
+                $hasExplicitSnippet = array_key_exists('reply_snippet', $metadata) || array_key_exists('snippet', $metadata);
+                $snippet = trim((string) ($hasExplicitSnippet
+                    ? ($metadata['reply_snippet'] ?? $metadata['snippet'] ?? '')
+                    : ($errorMessage ?? '')));
 
                 if ($snippet !== '') {
                     $this->recordMessageIfUnseen(
@@ -615,6 +592,12 @@ class LinkedinOutreachService
                     ]),
                     'occurred_at' => $now,
                 ]);
+
+                $noteContent = "[{$campaign->name}] LinkedIn reply detected";
+                if ($snippet !== '') {
+                    $noteContent .= ":\n\n\"{$snippet}\"";
+                }
+                $this->logCrmNoteAndActivity($recipient, $campaign, $noteContent, $now);
 
                 $lead = $this->resolveLead($recipient);
                 if ($lead) {
@@ -1131,6 +1114,53 @@ class LinkedinOutreachService
         }
 
         return DB::transaction(fn (): int => $this->reclaimExpiredLeases($teamId, $at));
+    }
+
+    /**
+     * Resolve recipient statuses eligible for claiming on a campaign given the current
+     * safety governor state and optional action filter ('connect' or 'dm').
+     *
+     * @param  array<string, array{allowed: bool, reason: ?string, remaining_today: array{connect: int, dm: int}, next_eligible_at: ?Carbon}>  $safetyCache
+     * @return array<int, string>
+     */
+    public function resolveAllowedStatusesForCampaign(
+        LinkedinCampaign $campaign,
+        ?string $normalizedFilter,
+        Carbon $now,
+        array &$safetyCache = []
+    ): array {
+        $firstStep = $this->getNextStep($campaign, 0);
+        $firstRawAction = strtolower((string) ($firstStep['action'] ?? 'connect'));
+        $queuedAction = in_array($firstRawAction, ['dm', 'follow_up', 'message'], true) ? 'dm' : 'connect';
+
+        $connectAllowed = false;
+        if ($normalizedFilter === null || $normalizedFilter === 'connect') {
+            $cacheKey = $campaign->id.':connect';
+            $safetyCache[$cacheKey] ??= $this->safetyGovernor->evaluate($campaign, 'connect', $now);
+            $connectAllowed = (bool) $safetyCache[$cacheKey]['allowed'];
+        }
+
+        $dmAllowed = false;
+        if ($normalizedFilter === null || $normalizedFilter === 'dm') {
+            $cacheKey = $campaign->id.':dm';
+            $safetyCache[$cacheKey] ??= $this->safetyGovernor->evaluate($campaign, 'dm', $now);
+            $dmAllowed = (bool) $safetyCache[$cacheKey]['allowed'];
+        }
+
+        $statuses = [];
+        if (
+            ($normalizedFilter === null || $normalizedFilter === $queuedAction)
+            && ($queuedAction === 'dm' ? $dmAllowed : $connectAllowed)
+        ) {
+            $statuses[] = LinkedinCampaignRecipient::STATUS_QUEUED;
+        }
+
+        if (($normalizedFilter === null || $normalizedFilter === 'dm') && $dmAllowed) {
+            $statuses[] = LinkedinCampaignRecipient::STATUS_CONNECTED;
+            $statuses[] = LinkedinCampaignRecipient::STATUS_IN_SEQUENCE;
+        }
+
+        return $statuses;
     }
 
     protected function assertValidLease(LinkedinCampaignRecipient $recipient, string $leaseToken): void

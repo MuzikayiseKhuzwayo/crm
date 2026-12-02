@@ -1151,3 +1151,97 @@ test('failTask pending_invite and syncInboxEvents accepted reset stale attempt_c
         ->and($recipient->last_error_code)->toBeNull()
         ->and($recipient->last_error_message)->toBeNull();
 });
+
+test('failTask reply_detected clears lease, marks replied, logs CRM note/activity, and engages lead', function () {
+    $now = Carbon::parse('2026-12-02 08:00:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    $service = new LinkedinOutreachService;
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Reply Fail Campaign',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'body' => 'Connect'],
+            ['step' => 2, 'action' => 'dm', 'body' => 'DM 1', 'delay_hours' => 0],
+        ],
+    ]);
+
+    $lead = Lead::create([
+        'team_id' => 1,
+        'title' => 'Reply Fail Lead',
+        'relay_status' => 'active',
+    ]);
+
+    $recipient = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $lead->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/reply-fail-user/',
+        'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+        'current_step' => 2,
+        'lease_token' => 'tok-reply',
+        'lease_expires_at' => $now->copy()->addMinutes(5),
+    ]);
+
+    $service->failTask($recipient, 'tok-reply', 'reply_detected', 'Prospect already replied.', [
+        'reply_snippet' => 'Thanks, let us speak next Tuesday.',
+    ]);
+
+    $recipient->refresh();
+    expect($recipient->status)->toBe(LinkedinCampaignRecipient::STATUS_REPLIED)
+        ->and($recipient->lease_token)->toBeNull()
+        ->and($recipient->replied_at)->not->toBeNull()
+        ->and($recipient->next_action_at)->toBeNull()
+        ->and($campaign->fresh()->replied_count)->toBe(1)
+        ->and($lead->fresh()->relay_status)->toBe('engaged')
+        ->and(LinkedinOutreachMessage::where('linkedin_campaign_recipient_id', $recipient->id)
+            ->where('direction', LinkedinOutreachMessage::DIRECTION_INBOUND)
+            ->count())->toBe(1)
+        ->and(Note::where('noteable_id', $lead->id)->count())->toBe(1)
+        ->and(Activity::where('timelineable_id', $lead->id)->count())->toBe(1);
+});
+
+test('completeTask clamps completed_step so current_step never regresses below the claimed step', function () {
+    $now = Carbon::parse('2026-12-02 08:00:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    $service = new LinkedinOutreachService;
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'No Regression Campaign',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'min_delay_seconds' => 0,
+        'max_delay_seconds' => 0,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'body' => 'Connect'],
+            ['step' => 2, 'action' => 'dm', 'body' => 'DM 1', 'delay_hours' => 4],
+            ['step' => 3, 'action' => 'follow_up', 'body' => 'DM 2', 'delay_hours' => 72],
+            ['step' => 4, 'action' => 'follow_up', 'body' => 'DM 3', 'delay_hours' => 96],
+        ],
+    ]);
+
+    $recipient = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/no-regress-user/',
+        'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+        'current_step' => 3,
+        'connect_sent_at' => $now->copy()->subDays(5),
+        'connected_at' => $now->copy()->subDays(4),
+        'last_dm_sent_at' => $now->copy()->subDays(3),
+        'lease_token' => 'tok-step4',
+        'lease_expires_at' => $now->copy()->addMinutes(5),
+    ]);
+
+    $service->completeTask($recipient, 'tok-step4', [
+        'sent_text' => 'Custom quick reply',
+        'completed_step' => 2,
+    ]);
+
+    $recipient->refresh();
+    expect($recipient->current_step)->toBe(4)
+        ->and($recipient->status)->toBe(LinkedinCampaignRecipient::STATUS_COMPLETED);
+});

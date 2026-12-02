@@ -389,19 +389,35 @@ class LinkedinOutreachController extends ApiController
             ];
         }
 
-        $dueQuery = $this->teamRecipientsQuery($teamId)
-            ->whereIn('linkedin_campaign_id', $activeCampaigns->pluck('id'))
-            ->dueForAction($now);
-        $this->applyActionFilterToRecipientsQuery($dueQuery, $actionFilter);
-        $hasDueRecipients = $dueQuery->exists();
+        $safetyCache = [];
+        $allowedCampaignStatuses = [];
 
-        if (! $hasDueRecipients) {
+        foreach ($activeCampaigns as $campaign) {
+            $statuses = $this->outreachService->resolveAllowedStatusesForCampaign(
+                $campaign,
+                $actionFilter,
+                $now,
+                $safetyCache
+            );
+
+            if (! empty($statuses)) {
+                $allowedCampaignStatuses[$campaign->id] = $statuses;
+            }
+        }
+
+        if (! empty($allowedCampaignStatuses)) {
             $upcomingQuery = $this->teamRecipientsQuery($teamId)
-                ->whereIn('linkedin_campaign_id', $activeCampaigns->pluck('id'))
                 ->whereIn('status', LinkedinCampaignRecipient::ACTIONABLE_STATUSES)
                 ->whereNotNull('next_action_at')
-                ->where('next_action_at', '>', $now);
-            $this->applyActionFilterToRecipientsQuery($upcomingQuery, $actionFilter);
+                ->where('next_action_at', '>', $now)
+                ->where(function (Builder $q) use ($allowedCampaignStatuses): void {
+                    foreach ($allowedCampaignStatuses as $campaignId => $statuses) {
+                        $q->orWhere(function (Builder $sub) use ($campaignId, $statuses): void {
+                            $sub->where('linkedin_campaign_id', $campaignId)
+                                ->whereIn('status', $statuses);
+                        });
+                    }
+                });
             $nextActionAt = $upcomingQuery->min('next_action_at');
 
             return [
@@ -412,20 +428,15 @@ class LinkedinOutreachController extends ApiController
 
         $reason = null;
         $earliestNextEligible = null;
-        $evaluatedActions = $actionFilter !== null ? [$actionFilter] : ['connect', 'dm'];
 
-        foreach ($activeCampaigns as $campaign) {
-            foreach ($evaluatedActions as $action) {
-                $eval = $this->safetyGovernor->evaluate($campaign, $action, $now);
+        foreach ($safetyCache as $eval) {
+            if (! $eval['allowed'] && $eval['reason'] !== null && $reason === null) {
+                $reason = $eval['reason'];
+            }
 
-                if (! $eval['allowed'] && $eval['reason'] !== null && $reason === null) {
-                    $reason = $eval['reason'];
-                }
-
-                $candidate = $eval['next_eligible_at'];
-                if ($candidate instanceof Carbon && ($earliestNextEligible === null || $candidate->lt($earliestNextEligible))) {
-                    $earliestNextEligible = $candidate;
-                }
+            $candidate = $eval['next_eligible_at'];
+            if ($candidate instanceof Carbon && ($earliestNextEligible === null || $candidate->lt($earliestNextEligible))) {
+                $earliestNextEligible = $candidate;
             }
         }
 
