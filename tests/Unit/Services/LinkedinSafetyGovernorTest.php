@@ -240,3 +240,42 @@ test('safety governor enforces min_delay_seconds cooldown since last outbound ev
     $afterCooldown = $governor->evaluate($campaign, 'connect', $now->copy()->addSeconds(121));
     expect($afterCooldown['allowed'])->toBeTrue();
 });
+
+test('safety governor weekly cap next_eligible_at skips excess connects so evaluated time is actually eligible', function () {
+    $governor = new LinkedinSafetyGovernor;
+    $now = Carbon::parse('2026-12-03 12:00:00', 'Africa/Johannesburg');
+
+    // Campaign has weekly limit 2, while another campaign already sent 5 connects in the past 7 days
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Lower Weekly Cap Campaign',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'daily_connect_limit' => 15,
+        'weekly_connect_limit' => 2,
+        'min_delay_seconds' => 0,
+        'active_days' => [1, 2, 3, 4, 5, 6, 7],
+        'active_start_hour' => 8,
+        'active_end_hour' => 18,
+        'timezone' => 'Africa/Johannesburg',
+    ]);
+
+    foreach ([6, 5, 4, 2, 1] as $daysAgo) {
+        LinkedinOutreachEvent::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'action' => LinkedinOutreachEvent::ACTION_CONNECT_SENT,
+            'occurred_at' => $now->copy()->subDays($daysAgo)->utc(),
+        ]);
+    }
+
+    $blocked = $governor->evaluate($campaign, 'connect', $now);
+
+    expect($blocked['allowed'])->toBeFalse()
+        ->and($blocked['reason'])->toBe('weekly_connect_limit_reached')
+        ->and($blocked['next_eligible_at'])->not->toBeNull();
+
+    // At the returned next_eligible_at, enough connects (4 of 5) have expired to leave 1 < 2 remaining
+    $atNextEligible = $governor->evaluate($campaign, 'connect', $blocked['next_eligible_at']);
+    expect($atNextEligible['allowed'])->toBeTrue()
+        ->and($atNextEligible['remaining_today']['connect'])->toBe(1);
+});

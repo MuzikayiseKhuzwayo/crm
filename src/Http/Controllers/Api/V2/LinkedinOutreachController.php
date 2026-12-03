@@ -324,8 +324,10 @@ class LinkedinOutreachController extends ApiController
             $query->where('external_id', $validated['campaign_id']);
         } else {
             $query->whereIn('status', [
+                LinkedinCampaign::STATUS_DRAFT,
                 LinkedinCampaign::STATUS_ACTIVE,
                 LinkedinCampaign::STATUS_PAUSED,
+                LinkedinCampaign::STATUS_CIRCUIT_BROKEN,
             ]);
         }
 

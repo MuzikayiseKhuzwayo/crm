@@ -766,3 +766,44 @@ test('GET linkedin/status with action_filter counts queued recipients of DM-firs
     expect($this->withHeaders($headers)->getJson('/crm/api/v2/linkedin/status?action_filter=connect')->json('data.due_tasks_count'))->toBe(0)
         ->and($this->withHeaders($headers)->getJson('/crm/api/v2/linkedin/status?action_filter=dm')->json('data.due_tasks_count'))->toBe(1);
 });
+
+test('POST linkedin/limits applies account-wide limits to draft campaigns as well as active and paused campaigns', function () {
+    $user = linkedinApiUser();
+    $headers = linkedinApiHeaders($user);
+
+    $activeCampaign = makeActiveCampaign([
+        'name' => 'Active Campaign',
+        'daily_connect_limit' => 15,
+        'weekly_connect_limit' => 80,
+        'daily_dm_limit' => 30,
+    ]);
+    $draftCampaign = makeActiveCampaign([
+        'name' => 'Draft Campaign',
+        'status' => LinkedinCampaign::STATUS_DRAFT,
+        'daily_connect_limit' => 15,
+        'weekly_connect_limit' => 80,
+        'daily_dm_limit' => 30,
+    ]);
+    $completedCampaign = makeActiveCampaign([
+        'name' => 'Completed Campaign',
+        'status' => LinkedinCampaign::STATUS_COMPLETED,
+        'daily_connect_limit' => 15,
+        'weekly_connect_limit' => 80,
+        'daily_dm_limit' => 30,
+    ]);
+
+    $response = $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/linkedin/limits', [
+            'daily_connect_limit' => 100,
+            'weekly_connect_limit' => 500,
+            'daily_dm_limit' => 200,
+        ])
+        ->assertOk();
+
+    expect($response->json('data.updated_count'))->toBe(2)
+        ->and($activeCampaign->fresh()->weekly_connect_limit)->toBe(500)
+        ->and($draftCampaign->fresh()->daily_connect_limit)->toBe(100)
+        ->and($draftCampaign->fresh()->weekly_connect_limit)->toBe(500)
+        ->and($draftCampaign->fresh()->daily_dm_limit)->toBe(200)
+        ->and($completedCampaign->fresh()->weekly_connect_limit)->toBe(80);
+});

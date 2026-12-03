@@ -83,15 +83,18 @@ class LinkedinSafetyGovernor
             }
 
             if ($connectsThisWeek >= $weeklyConnectLimit) {
-                $oldestConnect = $this->teamEventsQuery($campaign->team_id)
+                $excessOffset = max(0, $connectsThisWeek - max(1, $weeklyConnectLimit));
+                $expiringConnect = $this->teamEventsQuery($campaign->team_id)
                     ->where('action', LinkedinOutreachEvent::ACTION_CONNECT_SENT)
                     ->where('occurred_at', '>=', $rollingWeekStartUtc)
                     ->orderBy('occurred_at', 'asc')
+                    ->orderBy('id', 'asc')
+                    ->skip($excessOffset)
                     ->first();
 
-                $nextEligible = $oldestConnect
+                $nextEligible = $expiringConnect
                     ? $this->alignToWorkingWindow(
-                        $oldestConnect->occurred_at->copy()->addDays(7)->setTimezone($timezone),
+                        Carbon::instance($expiringConnect->occurred_at)->copy()->addDays(7)->addSecond()->setTimezone($timezone),
                         $activeDays,
                         $startHour,
                         $endHour
