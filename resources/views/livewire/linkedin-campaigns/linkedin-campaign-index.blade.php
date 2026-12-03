@@ -7,6 +7,7 @@
             <x-mary-select wire:model.live="platform" :options="$platforms" placeholder="All Platforms" placeholder-value="" />
             <x-mary-select wire:model.live="status" :options="$statuses" placeholder="{{ ucfirst(__('laravel-crm::lang.status')) }}" placeholder-value="" />
             <x-mary-button label="Connect Extension" wire:click="$set('showTokenModal', true)" icon="o-key" class="btn-outline" responsive />
+            <x-mary-button label="Scheduled Posts" link="{{ route('laravel-crm.outreach-posts.index') }}" icon="o-calendar-days" class="btn-outline" responsive />
             <x-mary-button label="{{ ucfirst(__('laravel-crm::lang.templates')) }}" link="{{ route('laravel-crm.linkedin-templates.index') }}" icon="o-document-text" class="btn-outline" responsive />
             @can('create', \VentureDrake\LaravelCrm\Models\LinkedinCampaign::class)
                 <x-mary-button label="{{ ucfirst(__('laravel-crm::lang.create')) }}" link="{{ route('laravel-crm.linkedin-campaigns.create') }}" icon="o-plus" class="btn-primary text-white" responsive />
