@@ -128,6 +128,18 @@ Route::group(['prefix' => 'linkedin-campaigns', 'middleware' => 'auth.laravel-cr
         ->middleware(['can:update,linkedinCampaign']);
 });
 
+/* Scheduled Outreach Posts */
+
+Route::group(['prefix' => 'outreach-posts', 'middleware' => 'auth.laravel-crm'], function () {
+    Route::get('', 'VentureDrake\LaravelCrm\Http\Controllers\OutreachPostController@index')
+        ->name('laravel-crm.outreach-posts.index')
+        ->middleware(['can:viewAny,VentureDrake\LaravelCrm\Models\OutreachPost']);
+
+    Route::get('create', 'VentureDrake\LaravelCrm\Http\Controllers\OutreachPostController@create')
+        ->name('laravel-crm.outreach-posts.create')
+        ->middleware(['can:create,VentureDrake\LaravelCrm\Models\OutreachPost']);
+});
+
 /* LinkedIn Outreach Templates */
 
 Route::group(['prefix' => 'linkedin-templates', 'middleware' => 'auth.laravel-crm'], function () {

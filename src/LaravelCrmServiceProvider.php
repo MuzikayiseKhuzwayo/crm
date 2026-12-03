@@ -200,6 +200,8 @@ use VentureDrake\LaravelCrm\Livewire\Organizations\OrganizationEdit;
 use VentureDrake\LaravelCrm\Livewire\Organizations\OrganizationImport;
 use VentureDrake\LaravelCrm\Livewire\Organizations\OrganizationIndex;
 use VentureDrake\LaravelCrm\Livewire\Organizations\OrganizationShow;
+use VentureDrake\LaravelCrm\Livewire\OutreachPosts\OutreachPostCreate;
+use VentureDrake\LaravelCrm\Livewire\OutreachPosts\OutreachPostIndex;
 use VentureDrake\LaravelCrm\Livewire\People\PersonCreate;
 use VentureDrake\LaravelCrm\Livewire\People\PersonEdit;
 use VentureDrake\LaravelCrm\Livewire\People\PersonImport;
@@ -342,6 +344,7 @@ use VentureDrake\LaravelCrm\Models\Note;
 use VentureDrake\LaravelCrm\Models\Order;
 use VentureDrake\LaravelCrm\Models\OrderProduct;
 use VentureDrake\LaravelCrm\Models\Organization;
+use VentureDrake\LaravelCrm\Models\OutreachPost;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\Phone;
 use VentureDrake\LaravelCrm\Models\Pipeline;
@@ -405,6 +408,7 @@ use VentureDrake\LaravelCrm\Observers\NoteObserver;
 use VentureDrake\LaravelCrm\Observers\OrderObserver;
 use VentureDrake\LaravelCrm\Observers\OrderProductObserver;
 use VentureDrake\LaravelCrm\Observers\OrganizationObserver;
+use VentureDrake\LaravelCrm\Observers\OutreachPostObserver;
 use VentureDrake\LaravelCrm\Observers\PersonObserver;
 use VentureDrake\LaravelCrm\Observers\PhoneObserver;
 use VentureDrake\LaravelCrm\Observers\PipelineObserver;
@@ -458,6 +462,7 @@ use VentureDrake\LaravelCrm\Policies\MonitorPolicy;
 use VentureDrake\LaravelCrm\Policies\NotePolicy;
 use VentureDrake\LaravelCrm\Policies\OrderPolicy;
 use VentureDrake\LaravelCrm\Policies\OrganizationPolicy;
+use VentureDrake\LaravelCrm\Policies\OutreachPostPolicy;
 use VentureDrake\LaravelCrm\Policies\PermissionPolicy;
 use VentureDrake\LaravelCrm\Policies\PersonPolicy;
 use VentureDrake\LaravelCrm\Policies\PipelinePolicy;
@@ -548,6 +553,8 @@ class LaravelCrmServiceProvider extends ServiceProvider
         'VentureDrake\LaravelCrm\Models\SmsTemplate' => SmsTemplatePolicy::class,
         'VentureDrake\LaravelCrm\Models\LinkedinCampaign' => LinkedinCampaignPolicy::class,
         'VentureDrake\LaravelCrm\Models\LinkedinTemplate' => LinkedinTemplatePolicy::class,
+        'VentureDrake\LaravelCrm\Models\OutreachPost' => \VentureDrake\LaravelCrm\Policies\OutreachPostPolicy::class,
+        'VentureDrake\LaravelCrm\Models\OutreachPost' => OutreachPostPolicy::class,
         'VentureDrake\LaravelCrm\Models\Monitor' => MonitorPolicy::class,
         'VentureDrake\LaravelCrm\Models\MonitorCheck' => MonitorCheckPolicy::class,
     ];
@@ -709,6 +716,8 @@ class LaravelCrmServiceProvider extends ServiceProvider
         LinkedinCampaign::observe(LinkedinCampaignObserver::class);
         LinkedinTemplate::observe(LinkedinTemplateObserver::class);
         LinkedinCampaignRecipient::observe(LinkedinCampaignRecipientObserver::class);
+        \VentureDrake\LaravelCrm\Models\OutreachPost::observe(\VentureDrake\LaravelCrm\Observers\OutreachPostObserver::class);
+        OutreachPost::observe(OutreachPostObserver::class);
         Feature::observe(FeatureObserver::class);
         FeatureStatus::observe(FeatureStatusObserver::class);
         FeatureComment::observe(FeatureCommentObserver::class);
@@ -1103,6 +1112,10 @@ class LaravelCrmServiceProvider extends ServiceProvider
         Livewire::component('crm-linkedin-template-index', LinkedinTemplateIndex::class);
         Livewire::component('crm-linkedin-template-create', LinkedinTemplateCreate::class);
         Livewire::component('crm-linkedin-template-edit', LinkedinTemplateEdit::class);
+        Livewire::component('crm-outreach-post-index', OutreachPostIndex::class);
+        Livewire::component('crm-outreach-post-create', OutreachPostCreate::class);
+        Livewire::component('crm-outreach-post-index', OutreachPostIndex::class);
+        Livewire::component('crm-outreach-post-create', OutreachPostCreate::class);
         Livewire::component('crm-clicksend-connect', ClickSendConnect::class);
         Livewire::component('crm-deal-index', DealIndex::class);
         Livewire::component('crm-deal-board', DealBoard::class);

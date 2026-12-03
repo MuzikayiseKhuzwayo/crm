@@ -378,4 +378,16 @@ return [
         'timeout_seconds' => env('LARAVEL_CRM_OUTREACH_AI_TIMEOUT', 15),
     ],
 
+    'outreach_posts' => [
+        'media_disk' => env('LARAVEL_CRM_OUTREACH_MEDIA_DISK', 'public'),
+        'media_directory' => env('LARAVEL_CRM_OUTREACH_MEDIA_DIR', 'laravel-crm/outreach-posts'),
+        'daily_limits' => [
+            'linkedin' => (int) env('LARAVEL_CRM_DAILY_POST_LIMIT_LINKEDIN', 2),
+            'skool' => (int) env('LARAVEL_CRM_DAILY_POST_LIMIT_SKOOL', 3),
+            'x' => (int) env('LARAVEL_CRM_DAILY_POST_LIMIT_X', 10),
+            'instagram' => (int) env('LARAVEL_CRM_DAILY_POST_LIMIT_INSTAGRAM', 2),
+            'facebook' => (int) env('LARAVEL_CRM_DAILY_POST_LIMIT_FACEBOOK', 3),
+        ],
+    ],
+
 ];

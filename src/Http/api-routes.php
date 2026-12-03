@@ -12,6 +12,7 @@ use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\LinkedinOutreachController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\MonitorController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OrderController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OrganizationController;
+use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachPostController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\PersonController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\ProductController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\PurchaseOrderController;
@@ -147,4 +148,12 @@ Route::middleware(['auth:sanctum', 'crm-api', 'laravel-crm.api.team'])->group(fu
         ->name('laravel-crm.api.v2.outreach.limits.update');
     Route::post('outreach/draft-comment', [LinkedinOutreachController::class, 'draftComment'])
         ->name('laravel-crm.api.v2.outreach.draft_comment');
+
+    // Wave 2 Scheduled Auto-Nav & Native Posting APIs
+    Route::post('outreach/posts/claim', [OutreachPostController::class, 'claim'])
+        ->name('laravel-crm.api.v2.outreach.posts.claim');
+    Route::post('outreach/posts/{post}/complete', [OutreachPostController::class, 'complete'])
+        ->name('laravel-crm.api.v2.outreach.posts.complete');
+    Route::post('outreach/posts/{post}/fail', [OutreachPostController::class, 'fail'])
+        ->name('laravel-crm.api.v2.outreach.posts.fail');
 });

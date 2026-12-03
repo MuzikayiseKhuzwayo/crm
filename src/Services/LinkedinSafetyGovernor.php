@@ -7,10 +7,18 @@ use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachEvent;
+use VentureDrake\LaravelCrm\Models\OutreachPost;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 
 class LinkedinSafetyGovernor
 {
+    public const DEFAULT_DAILY_POST_LIMITS = [
+        LinkedinCampaign::PLATFORM_LINKEDIN => 2,
+        LinkedinCampaign::PLATFORM_SKOOL => 3,
+        LinkedinCampaign::PLATFORM_X => 10,
+        LinkedinCampaign::PLATFORM_INSTAGRAM => 2,
+        LinkedinCampaign::PLATFORM_FACEBOOK => 3,
+    ];
     /**
      * Evaluate whether a campaign (scoped by team_id, platform, and account_key) is allowed
      * to execute the given outreach action right now.
@@ -209,6 +217,116 @@ class LinkedinSafetyGovernor
     public function canExecute(LinkedinCampaign $campaign, string $action, ?CarbonInterface $now = null): bool
     {
         return $this->evaluate($campaign, $action, $now)['allowed'];
+    }
+
+    /**
+     * Evaluate whether a (platform, account_key) pair is allowed to publish a scheduled
+     * native post today based on daily post caps and active circuit breakers.
+     *
+     * @return array{
+     *     allowed: bool,
+     *     reason: ?string,
+     *     published_today: int,
+     *     daily_limit: int,
+     *     remaining_today: int,
+     *     next_eligible_at: ?Carbon
+     * }
+     */
+    public function evaluatePostCap(
+        ?int $teamId,
+        string $platform,
+        string $accountKey = 'default',
+        ?CarbonInterface $now = null,
+        ?int $dailyLimit = null,
+        ?string $timezone = null
+    ): array {
+        $platform = strtolower(trim($platform)) ?: LinkedinCampaign::PLATFORM_LINKEDIN;
+        $accountKey = trim($accountKey) !== '' ? trim($accountKey) : 'default';
+        $tz = $timezone ?: (string) config('laravel-crm.timezone', 'Africa/Johannesburg');
+        $nowUtc = $now ? Carbon::instance($now)->copy()->utc() : Carbon::now('UTC');
+        $nowLocal = $nowUtc->copy()->setTimezone($tz);
+        $startOfDayUtc = $nowLocal->copy()->startOfDay()->utc();
+
+        $limit = $dailyLimit ?? $this->dailyPostLimitForPlatform($platform);
+
+        $postsQuery = OutreachPost::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->where('platform', $platform)
+            ->where('account_key', $accountKey)
+            ->where('status', OutreachPost::STATUS_PUBLISHED)
+            ->where('published_at', '>=', $startOfDayUtc);
+
+        if ($teamId === null) {
+            $postsQuery->whereNull('team_id');
+        } else {
+            $postsQuery->where('team_id', $teamId);
+        }
+
+        $publishedToday = $postsQuery->count();
+        $remainingToday = max(0, $limit - $publishedToday);
+
+        $circuitBrokenQuery = LinkedinCampaign::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->where('platform', $platform)
+            ->where('account_key', $accountKey)
+            ->where('status', LinkedinCampaign::STATUS_CIRCUIT_BROKEN);
+
+        if ($teamId === null) {
+            $circuitBrokenQuery->whereNull('team_id');
+        } else {
+            $circuitBrokenQuery->where('team_id', $teamId);
+        }
+
+        if ($circuitBrokenQuery->exists()) {
+            return [
+                'allowed' => false,
+                'reason' => 'circuit_breaker_open',
+                'published_today' => $publishedToday,
+                'daily_limit' => $limit,
+                'remaining_today' => $remainingToday,
+                'next_eligible_at' => null,
+            ];
+        }
+
+        if ($publishedToday >= $limit) {
+            return [
+                'allowed' => false,
+                'reason' => 'daily_post_limit_reached',
+                'published_today' => $publishedToday,
+                'daily_limit' => $limit,
+                'remaining_today' => 0,
+                'next_eligible_at' => $nowLocal->copy()->addDay()->startOfDay()->utc(),
+            ];
+        }
+
+        return [
+            'allowed' => true,
+            'reason' => null,
+            'published_today' => $publishedToday,
+            'daily_limit' => $limit,
+            'remaining_today' => $remainingToday,
+            'next_eligible_at' => null,
+        ];
+    }
+
+    public function canPublishPost(
+        ?int $teamId,
+        string $platform,
+        string $accountKey = 'default',
+        ?CarbonInterface $now = null,
+        ?int $dailyLimit = null,
+        ?string $timezone = null
+    ): bool {
+        return $this->evaluatePostCap($teamId, $platform, $accountKey, $now, $dailyLimit, $timezone)['allowed'];
+    }
+
+    public function dailyPostLimitForPlatform(string $platform): int
+    {
+        $platform = strtolower(trim($platform));
+        $configured = config("laravel-crm.outreach_posts.daily_limits.{$platform}");
+        if (is_numeric($configured) && (int) $configured > 0) {
+            return (int) $configured;
+        }
+
+        return self::DEFAULT_DAILY_POST_LIMITS[$platform] ?? 3;
     }
 
     /**
