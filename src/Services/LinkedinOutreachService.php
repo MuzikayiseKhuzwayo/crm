@@ -1103,6 +1103,13 @@ class LinkedinOutreachService
                         'connected_at' => $recipient->connected_at ?? $sentAt,
                         'current_step' => $newStep,
                         'last_dm_sent_at' => $lastDmSentAt,
+                        'lease_token' => null,
+                        'leased_at' => null,
+                        'lease_expires_at' => null,
+                        'worker_id' => null,
+                        'attempt_count' => 0,
+                        'last_error_code' => null,
+                        'last_error_message' => null,
                     ];
 
                     if ($afterStep !== null) {

@@ -1496,3 +1496,61 @@ test('failTask circuit breaker preserves connected/in_sequence status via resolv
         ->and($dmRecipient->last_error_code)->toBe('rate_limited')
         ->and($campaign->fresh()->status)->toBe(LinkedinCampaign::STATUS_CIRCUIT_BROKEN);
 });
+
+test('syncInboxEvents outbound sync clears stale lease, attempt_count, and error fields', function () {
+    $now = Carbon::parse('2026-12-03 08:00:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    $service = new LinkedinOutreachService;
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Outbound Reset Campaign',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'min_delay_seconds' => 0,
+        'max_delay_seconds' => 0,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'body' => 'Connect'],
+            ['step' => 2, 'action' => 'dm', 'body' => 'DM 1', 'delay_hours' => 4],
+            ['step' => 3, 'action' => 'follow_up', 'body' => 'DM 2', 'delay_hours' => 72],
+        ],
+    ]);
+
+    $recipient = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/manual-outbound-reset/',
+        'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+        'current_step' => 1,
+        'connect_sent_at' => $now->copy()->subDays(2),
+        'connected_at' => $now->copy()->subDay(),
+        'lease_token' => 'tok-stale-outbound',
+        'leased_at' => $now->copy()->subMinutes(2),
+        'lease_expires_at' => $now->copy()->addMinutes(3),
+        'worker_id' => 'worker-1',
+        'attempt_count' => 2,
+        'last_error_code' => 'transient_dom_error',
+        'last_error_message' => 'Previous DOM failure.',
+    ]);
+
+    $counts = $service->syncInboxEvents(1, [], [], [
+        [
+            'slug' => 'manual-outbound-reset',
+            'snippet' => 'You: Thanks for connecting — quick manual follow-up.',
+            'sent_at' => $now->toIso8601String(),
+        ],
+    ]);
+
+    $recipient->refresh();
+
+    expect($counts['outbound_synced'])->toBe(1)
+        ->and($recipient->status)->toBe(LinkedinCampaignRecipient::STATUS_IN_SEQUENCE)
+        ->and($recipient->current_step)->toBe(2)
+        ->and($recipient->lease_token)->toBeNull()
+        ->and($recipient->leased_at)->toBeNull()
+        ->and($recipient->lease_expires_at)->toBeNull()
+        ->and($recipient->worker_id)->toBeNull()
+        ->and($recipient->attempt_count)->toBe(0)
+        ->and($recipient->last_error_code)->toBeNull()
+        ->and($recipient->last_error_message)->toBeNull();
+});
