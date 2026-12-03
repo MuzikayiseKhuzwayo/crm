@@ -38,10 +38,19 @@ class LinkedinCampaignEdit extends Component
 
         $this->campaign->update([
             'name' => $this->name,
+            'platform' => $this->platform,
+            'account_key' => trim($this->account_key) ?: 'default',
+            'brand_persona' => trim($this->brand_persona) !== '' ? trim($this->brand_persona) : null,
+            'community_url' => trim($this->community_url) !== '' ? trim($this->community_url) : null,
+            'warmup_enabled' => $this->warmup_enabled,
+            'warmup_cap_percent' => $this->warmup_cap_percent,
             'sequence_steps' => $this->normalizedSequenceSteps(),
             'daily_connect_limit' => $this->daily_connect_limit,
             'daily_dm_limit' => $this->daily_dm_limit,
             'weekly_connect_limit' => $this->weekly_connect_limit,
+            'daily_follow_limit' => $this->daily_follow_limit,
+            'daily_like_limit' => $this->daily_like_limit,
+            'daily_comment_limit' => $this->daily_comment_limit,
             'min_delay_seconds' => $this->min_delay_seconds,
             'max_delay_seconds' => $this->max_delay_seconds,
             'active_days' => array_values(array_unique(array_map('intval', $this->active_days))),
@@ -61,6 +70,8 @@ class LinkedinCampaignEdit extends Component
         return view('laravel-crm::livewire.linkedin-campaigns.linkedin-campaign-edit', [
             'templates' => $this->templates(),
             'actionOptions' => $this->stepActionOptions(),
+            'platformOptions' => $this->platformOptions(),
+            'brandPersonaOptions' => $this->brandPersonaOptions(),
             'weekdays' => $this->weekdayOptions(),
             'timezones' => $this->timezoneOptions(),
         ]);

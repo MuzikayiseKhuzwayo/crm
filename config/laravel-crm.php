@@ -360,4 +360,22 @@ return [
         'default_proactivity_mode' => env('CRM_AGENT_PROACTIVITY_MODE', 'balanced'),
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Multi-Platform Outreach AI Comment Drafter
+    |--------------------------------------------------------------------------
+    |
+    | Provider settings for /crm/api/v2/outreach/draft-comment. Falls back
+    | deterministically when api_key is not configured.
+    |
+    */
+
+    'outreach_ai' => [
+        'provider' => env('LARAVEL_CRM_OUTREACH_AI_PROVIDER', 'gemini'),
+        'api_key' => env('LARAVEL_CRM_OUTREACH_AI_API_KEY', env('GEMINI_API_KEY')),
+        'model' => env('LARAVEL_CRM_OUTREACH_AI_MODEL', env('GEMINI_MODEL', 'gemini-2.5-flash')),
+        'base_url' => env('LARAVEL_CRM_OUTREACH_AI_BASE_URL'),
+        'timeout_seconds' => env('LARAVEL_CRM_OUTREACH_AI_TIMEOUT', 15),
+    ],
+
 ];

@@ -22,6 +22,7 @@ class FailLinkedinTaskRequest extends FormRequest
         'rate_limited',
         'captcha_detected',
         'auth_expired',
+        'level_locked',
         'transient_dom_error',
     ];
 

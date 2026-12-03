@@ -13,6 +13,28 @@ class LinkedinCampaign extends Model
     use SearchFilters;
     use SoftDeletes;
 
+    public const PLATFORM_LINKEDIN = 'linkedin';
+
+    public const PLATFORM_SKOOL = 'skool';
+
+    public const PLATFORM_X = 'x';
+
+    public const PLATFORM_INSTAGRAM = 'instagram';
+
+    public const PLATFORM_FACEBOOK = 'facebook';
+
+    public const PLATFORMS = [
+        self::PLATFORM_LINKEDIN,
+        self::PLATFORM_SKOOL,
+        self::PLATFORM_X,
+        self::PLATFORM_INSTAGRAM,
+        self::PLATFORM_FACEBOOK,
+    ];
+
+    public const PERSONA_DUBSTRATA = 'dubstrata';
+
+    public const PERSONA_TECHFUSION_AUTOMATA = 'techfusion_automata';
+
     public const STATUS_DRAFT = 'draft';
 
     public const STATUS_ACTIVE = 'active';
@@ -34,10 +56,17 @@ class LinkedinCampaign extends Model
     protected $guarded = ['id'];
 
     protected $attributes = [
+        'platform' => self::PLATFORM_LINKEDIN,
+        'account_key' => 'default',
         'status' => self::STATUS_DRAFT,
+        'warmup_enabled' => false,
+        'warmup_cap_percent' => 40,
         'daily_connect_limit' => 15,
         'daily_dm_limit' => 30,
         'weekly_connect_limit' => 80,
+        'daily_follow_limit' => 30,
+        'daily_like_limit' => 60,
+        'daily_comment_limit' => 15,
         'min_delay_seconds' => 180,
         'max_delay_seconds' => 420,
         'active_days' => '[1,2,3,4,5]',
@@ -55,9 +84,14 @@ class LinkedinCampaign extends Model
     protected $casts = [
         'sequence_steps' => 'array',
         'active_days' => 'array',
+        'warmup_enabled' => 'boolean',
+        'warmup_cap_percent' => 'integer',
         'daily_connect_limit' => 'integer',
         'daily_dm_limit' => 'integer',
         'weekly_connect_limit' => 'integer',
+        'daily_follow_limit' => 'integer',
+        'daily_like_limit' => 'integer',
+        'daily_comment_limit' => 'integer',
         'min_delay_seconds' => 'integer',
         'max_delay_seconds' => 'integer',
         'active_start_hour' => 'integer',
@@ -74,10 +108,13 @@ class LinkedinCampaign extends Model
 
     protected $searchable = [
         'name',
+        'account_key',
     ];
 
     protected $filterable = [
         'status',
+        'platform',
+        'account_key',
         'user_owner_id',
     ];
 
@@ -124,6 +161,27 @@ class LinkedinCampaign extends Model
     public function isCircuitBroken(): bool
     {
         return $this->status === self::STATUS_CIRCUIT_BROKEN;
+    }
+
+    public function effectivePlatform(): string
+    {
+        return strtolower((string) ($this->platform ?: self::PLATFORM_LINKEDIN));
+    }
+
+    public function effectiveAccountKey(): string
+    {
+        return trim((string) ($this->account_key ?: 'default')) ?: 'default';
+    }
+
+    public function effectiveLimit(int $baseLimit): int
+    {
+        if (! $this->warmup_enabled) {
+            return max(0, $baseLimit);
+        }
+
+        $percent = max(1, min(100, (int) ($this->warmup_cap_percent ?: 40)));
+
+        return max(1, (int) floor(($baseLimit * $percent) / 100));
     }
 
     public function acceptanceRate(): float

@@ -284,29 +284,50 @@
                         @endif
                         </span>
                     </div>
-                    @if($lead->linkedin || $lead->twitter || $lead->website || ($lead->person && ($lead->person->linkedin || $lead->person->twitter || $lead->person->website)))
-                        @php
-                            $linkedin = $lead->linkedin ?: $lead->person?->linkedin;
-                            $twitter = $lead->twitter ?: $lead->person?->twitter;
-                            $website = $lead->website ?: $lead->person?->website;
-                        @endphp
+                    @php
+                        $linkedinUrl = $lead->linkedin_url;
+                        $xUrl = $lead->x_url;
+                        $skoolUrl = $lead->skool_url;
+                        $instagramUrl = $lead->instagram_url;
+                        $facebookUrl = $lead->facebook_url;
+                        $website = $lead->website ?: $lead->person?->website;
+                    @endphp
+                    @if($linkedinUrl || $xUrl || $skoolUrl || $instagramUrl || $facebookUrl || $website)
                         <div class="pt-3 border-t border-base-200">
                             <span class="text-xs font-bold text-base-content/70 block mb-2">Social & Web Links:</span>
                             <div class="flex flex-wrap gap-2">
-                                @if($linkedin)
-                                    <a href="{{ str_starts_with($linkedin, 'http') ? $linkedin : 'https://'.$linkedin }}" target="_blank" class="btn btn-xs btn-outline btn-primary gap-1">
+                                @if($linkedinUrl)
+                                    <a href="{{ $linkedinUrl }}" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-outline btn-primary gap-1">
                                         <x-mary-icon name="o-link" class="w-3.5 h-3.5 shrink-0" style="width:14px;height:14px;" />
-                                        <span>LinkedIn Profile</span>
+                                        <span>LinkedIn</span>
                                     </a>
                                 @endif
-                                @if($twitter)
-                                    <a href="{{ str_starts_with($twitter, 'http') ? $twitter : 'https://x.com/'.ltrim($twitter, '@') }}" target="_blank" class="btn btn-xs btn-outline btn-info gap-1">
+                                @if($skoolUrl)
+                                    <a href="{{ $skoolUrl }}" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-outline btn-secondary gap-1">
+                                        <x-mary-icon name="o-academic-cap" class="w-3.5 h-3.5 shrink-0" style="width:14px;height:14px;" />
+                                        <span>Skool</span>
+                                    </a>
+                                @endif
+                                @if($xUrl)
+                                    <a href="{{ $xUrl }}" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-outline btn-info gap-1">
                                         <x-mary-icon name="o-hashtag" class="w-3.5 h-3.5 shrink-0" style="width:14px;height:14px;" />
-                                        <span>Twitter / X</span>
+                                        <span>X</span>
+                                    </a>
+                                @endif
+                                @if($instagramUrl)
+                                    <a href="{{ $instagramUrl }}" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-outline btn-accent gap-1">
+                                        <x-mary-icon name="o-camera" class="w-3.5 h-3.5 shrink-0" style="width:14px;height:14px;" />
+                                        <span>Instagram</span>
+                                    </a>
+                                @endif
+                                @if($facebookUrl)
+                                    <a href="{{ $facebookUrl }}" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-outline btn-primary gap-1">
+                                        <x-mary-icon name="o-user-group" class="w-3.5 h-3.5 shrink-0" style="width:14px;height:14px;" />
+                                        <span>Facebook</span>
                                     </a>
                                 @endif
                                 @if($website)
-                                    <a href="{{ str_starts_with($website, 'http') ? $website : 'https://'.$website }}" target="_blank" class="btn btn-xs btn-outline btn-neutral gap-1">
+                                    <a href="{{ str_starts_with($website, 'http') ? $website : 'https://'.$website }}" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-outline btn-neutral gap-1">
                                         <x-mary-icon name="o-globe-alt" class="w-3.5 h-3.5 shrink-0" style="width:14px;height:14px;" />
                                         <span>Website</span>
                                     </a>

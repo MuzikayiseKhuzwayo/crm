@@ -54,7 +54,10 @@
             </x-mary-input>
             <div class="grid lg:grid-cols-3 gap-3 pt-2 border-t border-base-200">
                 <x-mary-input wire:model="linkedin" label="LinkedIn Profile" icon="o-link" placeholder="https://linkedin.com/in/..." />
-                <x-mary-input wire:model="twitter" label="Twitter / X Profile" icon="o-hashtag" placeholder="https://x.com/..." />
+                <x-mary-input wire:model="x_handle" label="X Handle / URL" icon="o-hashtag" placeholder="@handle or https://x.com/..." />
+                <x-mary-input wire:model="skool" label="Skool Profile" icon="o-academic-cap" placeholder="@handle or https://skool.com/@..." />
+                <x-mary-input wire:model="instagram" label="Instagram Profile" icon="o-camera" placeholder="@handle or https://instagram.com/..." />
+                <x-mary-input wire:model="facebook" label="Facebook Profile" icon="o-user-group" placeholder="https://facebook.com/..." />
                 <x-mary-input wire:model="website" label="Website URL" icon="o-globe-alt" placeholder="https://..." />
             </div>
         </div>

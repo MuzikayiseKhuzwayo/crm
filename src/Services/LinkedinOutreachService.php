@@ -24,6 +24,20 @@ class LinkedinOutreachService
 {
     public const MAX_TRANSIENT_ATTEMPTS = 3;
 
+    public const SUPPORTED_ACTIONS = [
+        'connect',
+        'follow',
+        'like_posts',
+        'comment',
+        'dm',
+    ];
+
+    public const ENGAGEMENT_ACTIONS = [
+        'follow',
+        'like_posts',
+        'comment',
+    ];
+
     public const STOP_OUTREACH_STAGE_KEYWORDS = [
         'replied',
         'meeting booked',
@@ -64,8 +78,8 @@ class LinkedinOutreachService
     }
 
     /**
-     * Enroll leads into a LinkedIn campaign, skipping leads without a valid personal /in/ URL
-     * and deduplicating against any active, completed, or replied recipient on the same team.
+     * Enroll leads into an outreach campaign, skipping leads without a valid profile URL/handle
+     * for the campaign's platform and deduplicating per (team_id, platform, normalized_handle).
      *
      * @param  Collection<int, Lead>  $leads
      * @return array{
@@ -77,6 +91,8 @@ class LinkedinOutreachService
      */
     public function enrollLeads(LinkedinCampaign $campaign, Collection $leads): array
     {
+        $platform = $campaign->effectivePlatform();
+
         $blockingStatuses = array_merge(
             LinkedinCampaignRecipient::ACTIVE_STATUSES,
             [
@@ -85,14 +101,22 @@ class LinkedinOutreachService
             ]
         );
 
-        $existingSlugs = $this->teamRecipientsQuery($campaign->team_id)
-            ->whereIn('status', $blockingStatuses)
-            ->whereNotNull('normalized_linkedin_slug')
-            ->pluck('normalized_linkedin_slug')
-            ->flip()
-            ->all();
+        $existingQuery = $this->teamRecipientsQuery($campaign->team_id)
+            ->where('platform', $platform)
+            ->whereIn('status', $blockingStatuses);
 
-        $seenSlugs = [];
+        $existingRows = $existingQuery->get(['normalized_handle', 'normalized_linkedin_slug']);
+        $existingHandles = [];
+        foreach ($existingRows as $row) {
+            if ($row->normalized_handle) {
+                $existingHandles[$row->normalized_handle] = true;
+            }
+            if ($platform === LinkedinCampaign::PLATFORM_LINKEDIN && $row->normalized_linkedin_slug) {
+                $existingHandles[$row->normalized_linkedin_slug] = true;
+            }
+        }
+
+        $seenHandles = [];
         $enrolled = 0;
         $skippedNoUrl = 0;
         $skippedDuplicate = 0;
@@ -105,23 +129,23 @@ class LinkedinOutreachService
             }
 
             $lead->loadMissing('person');
-            $linkedinUrl = $lead->linkedin_url;
+            $profileUrl = $lead->profileUrlForPlatform($platform);
 
-            if (! $linkedinUrl) {
+            if (! $profileUrl) {
                 $skippedNoUrl++;
 
                 continue;
             }
 
-            $slug = LinkedinCampaignRecipient::normalizeLinkedinUrl($linkedinUrl);
+            $handle = LinkedinCampaignRecipient::normalizeProfileUrl($platform, $profileUrl);
 
-            if (! $slug) {
+            if (! $handle) {
                 $skippedNoUrl++;
 
                 continue;
             }
 
-            if (isset($existingSlugs[$slug]) || isset($seenSlugs[$slug])) {
+            if (isset($existingHandles[$handle]) || isset($seenHandles[$handle])) {
                 $skippedDuplicate++;
 
                 continue;
@@ -132,14 +156,17 @@ class LinkedinOutreachService
                 'linkedin_campaign_id' => $campaign->id,
                 'lead_id' => $lead->id,
                 'person_id' => $lead->person_id,
-                'linkedin_url' => $linkedinUrl,
-                'normalized_linkedin_slug' => $slug,
+                'platform' => $platform,
+                'profile_url' => $profileUrl,
+                'normalized_handle' => $handle,
+                'linkedin_url' => $platform === LinkedinCampaign::PLATFORM_LINKEDIN ? $profileUrl : '',
+                'normalized_linkedin_slug' => $platform === LinkedinCampaign::PLATFORM_LINKEDIN ? $handle : null,
                 'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
                 'current_step' => 0,
                 'next_action_at' => $now,
             ]);
 
-            $seenSlugs[$slug] = true;
+            $seenHandles[$handle] = true;
             $createdRecipients[] = $recipient;
             $enrolled++;
         }
@@ -157,31 +184,74 @@ class LinkedinOutreachService
     }
 
     /**
-     * Atomically reclaim expired leases and claim the highest-priority due outreach task
-     * permitted by the safety governor for the given team.
+     * Enroll a single Lead across multiple platform campaigns independently.
      *
-     * @return array{
-     *     recipient_external_id: string,
-     *     lease_token: string,
-     *     action: string,
-     *     step: int,
-     *     linkedin_url: string,
-     *     message_body: string,
-     *     person_name: string,
-     *     company_name: string
-     * }|null
+     * @param  array<string, int|string>  $campaignIdsByPlatform
+     * @return array<string, array{enrolled: int, skipped_no_url: int, skipped_duplicate: int, recipients: array<int, LinkedinCampaignRecipient>}>
      */
-    public function claimNextTask(?int $teamId, string $workerId, int $leaseSeconds = 300, ?string $actionFilter = null): ?array
+    public function enrollLeadAcrossAllPlatforms(Lead $lead, array $campaignIdsByPlatform): array
     {
-        $normalizedFilter = in_array($actionFilter, ['connect', 'dm'], true) ? $actionFilter : null;
+        $results = [];
 
-        return DB::transaction(function () use ($teamId, $workerId, $leaseSeconds, $normalizedFilter): ?array {
+        foreach ($campaignIdsByPlatform as $platform => $campaignIdentifier) {
+            $platformKey = strtolower(trim((string) $platform));
+
+            $campaignQuery = LinkedinCampaign::withoutGlobalScope(BelongsToTeamsScope::class);
+            $campaign = is_numeric($campaignIdentifier)
+                ? $campaignQuery->find((int) $campaignIdentifier)
+                : $campaignQuery->where('external_id', (string) $campaignIdentifier)->first();
+
+            if (! $campaign || $campaign->effectivePlatform() !== $platformKey) {
+                $results[$platformKey] = [
+                    'enrolled' => 0,
+                    'skipped_no_url' => 0,
+                    'skipped_duplicate' => 0,
+                    'recipients' => [],
+                ];
+
+                continue;
+            }
+
+            $results[$platformKey] = $this->enrollLeads($campaign, collect([$lead]));
+        }
+
+        return $results;
+    }
+
+    /**
+     * Atomically reclaim expired leases and claim the highest-priority due outreach task
+     * permitted by the safety governor for the given team, account_key, and platforms.
+     *
+     * @param  array<int, string>|null  $platforms
+     * @return array<string, mixed>|null
+     */
+    public function claimNextTask(
+        ?int $teamId,
+        string $workerId,
+        int $leaseSeconds = 300,
+        ?string $actionFilter = null,
+        ?string $accountKey = null,
+        ?array $platforms = null
+    ): ?array {
+        $normalizedFilter = $actionFilter !== null && trim($actionFilter) !== '' && strtolower(trim($actionFilter)) !== 'all'
+            ? $this->normalizeStepAction($actionFilter)
+            : null;
+        if ($normalizedFilter !== null && ! in_array($normalizedFilter, self::SUPPORTED_ACTIONS, true)) {
+            $normalizedFilter = null;
+        }
+
+        $normalizedAccountKey = $accountKey !== null && trim($accountKey) !== '' ? trim($accountKey) : null;
+        $normalizedPlatforms = $this->normalizePlatformsFilter($platforms);
+
+        return DB::transaction(function () use ($teamId, $workerId, $leaseSeconds, $normalizedFilter, $normalizedAccountKey, $normalizedPlatforms): ?array {
             $now = now();
 
             $this->reclaimExpiredLeases($teamId, $now);
 
             $activeCampaigns = $this->teamCampaignsQuery($teamId)
                 ->where('status', LinkedinCampaign::STATUS_ACTIVE)
+                ->when($normalizedAccountKey !== null, fn (Builder $q) => $q->where('account_key', $normalizedAccountKey))
+                ->when(! empty($normalizedPlatforms), fn (Builder $q) => $q->whereIn('platform', $normalizedPlatforms))
                 ->get()
                 ->keyBy('id');
 
@@ -269,6 +339,8 @@ class LinkedinOutreachService
                             'team_id' => $recipient->team_id ?? $campaign->team_id,
                             'linkedin_campaign_id' => $campaign->id,
                             'linkedin_campaign_recipient_id' => $recipient->id,
+                            'platform' => $campaign->effectivePlatform(),
+                            'account_key' => $campaign->effectiveAccountKey(),
                             'action' => LinkedinOutreachEvent::ACTION_SKIPPED,
                             'step' => (int) $recipient->current_step + 1,
                             'payload' => [
@@ -293,8 +365,7 @@ class LinkedinOutreachService
                         continue;
                     }
 
-                    $rawAction = strtolower((string) ($nextStep['action'] ?? 'connect'));
-                    $action = in_array($rawAction, ['dm', 'follow_up', 'message'], true) ? 'dm' : $rawAction;
+                    $action = $this->normalizeStepAction((string) ($nextStep['action'] ?? 'connect'));
 
                     if ($normalizedFilter !== null && $action !== $normalizedFilter) {
                         continue;
@@ -328,11 +399,18 @@ class LinkedinOutreachService
                     [$personName, $companyName] = $this->resolveRecipientNames($recipient, $lead);
                     $stepMessages = $this->buildStepMessages($campaign, $recipient, $action === 'connect' ? 0 : $taskStep);
                     $outboundCount = $this->countOutboundMessages($recipient);
+                    $profileUrl = $recipient->resolvedProfileUrl();
 
                     return [
                         'recipient_external_id' => $recipient->external_id,
                         'lease_token' => $leaseToken,
+                        'platform' => $campaign->effectivePlatform(),
+                        'account_key' => $campaign->effectiveAccountKey(),
+                        'brand_persona' => $campaign->brand_persona,
+                        'community_url' => $campaign->community_url,
+                        'profile_url' => $profileUrl,
                         'action' => $action,
+                        'action_config' => $this->buildActionConfig($nextStep),
                         'step' => $taskStep,
                         'linkedin_url' => $recipient->linkedin_url,
                         'message_body' => $messageBody,
@@ -367,11 +445,14 @@ class LinkedinOutreachService
             $executedStep = $this->getNextStep($campaign, (int) $recipient->current_step);
 
             $taskStep = (int) ($result['step'] ?? $executedStep['step'] ?? ($recipient->current_step + 1));
-            $action = (string) ($result['action'] ?? $executedStep['action'] ?? 'connect');
+            $action = $this->normalizeStepAction((string) ($result['action'] ?? $executedStep['action'] ?? 'connect'));
             $isConnect = $action === 'connect';
+            $isEngagement = in_array($action, self::ENGAGEMENT_ACTIONS, true);
+            $platform = $campaign->effectivePlatform();
+            $accountKey = $campaign->effectiveAccountKey();
 
-            if ($isConnect) {
-                $stepNumber = isset($result['completed_step']) ? (int) $result['completed_step'] : $taskStep;
+            if ($isConnect || $isEngagement) {
+                $stepNumber = isset($result['completed_step']) ? max($taskStep, (int) $result['completed_step']) : $taskStep;
             } else {
                 if (isset($result['completed_step'])) {
                     // Never regress current_step below the claimed step (e.g. from a local quick-reply label).
@@ -392,13 +473,17 @@ class LinkedinOutreachService
                 }
             }
 
-            $eventAction = $isConnect
-                ? LinkedinOutreachEvent::ACTION_CONNECT_SENT
-                : LinkedinOutreachEvent::ACTION_DM_SENT;
+            $eventAction = match ($action) {
+                'connect' => LinkedinOutreachEvent::ACTION_CONNECT_SENT,
+                'follow' => LinkedinOutreachEvent::ACTION_FOLLOW_SENT,
+                'like_posts' => LinkedinOutreachEvent::ACTION_LIKES_SENT,
+                'comment' => LinkedinOutreachEvent::ACTION_COMMENT_SENT,
+                default => LinkedinOutreachEvent::ACTION_DM_SENT,
+            };
 
             $messagePreview = trim((string) ($result['sent_text'] ?? $result['message_body'] ?? $result['message'] ?? ''));
 
-            if ($messagePreview !== '') {
+            if ($messagePreview !== '' && ! $isEngagement) {
                 $this->recordMessageIfUnseen(
                     $recipient,
                     $campaign,
@@ -414,6 +499,8 @@ class LinkedinOutreachService
                 'team_id' => $recipient->team_id ?? $campaign->team_id,
                 'linkedin_campaign_id' => $campaign->id,
                 'linkedin_campaign_recipient_id' => $recipient->id,
+                'platform' => $platform,
+                'account_key' => $accountKey,
                 'action' => $eventAction,
                 'step' => $stepNumber,
                 'payload' => $result,
@@ -422,7 +509,7 @@ class LinkedinOutreachService
 
             if ($isConnect) {
                 $campaign->increment('connects_sent_count');
-            } else {
+            } elseif (! $isEngagement) {
                 $campaign->increment('dms_sent_count');
             }
 
@@ -443,6 +530,18 @@ class LinkedinOutreachService
                 $updates['status'] = LinkedinCampaignRecipient::STATUS_CONNECT_SENT;
                 $updates['connect_sent_at'] = $now;
                 $updates['next_action_at'] = null;
+            } elseif ($isEngagement) {
+                if ($nextStep !== null) {
+                    $delayHours = (int) ($nextStep['delay_hours'] ?? 24);
+                    $jitterSeconds = $this->computeJitterSeconds($campaign);
+
+                    $updates['status'] = LinkedinCampaignRecipient::STATUS_IN_SEQUENCE;
+                    $updates['next_action_at'] = $now->copy()->addHours($delayHours)->addSeconds($jitterSeconds);
+                } else {
+                    $updates['status'] = LinkedinCampaignRecipient::STATUS_COMPLETED;
+                    $updates['completed_at'] = $now;
+                    $updates['next_action_at'] = null;
+                }
             } else {
                 $updates['connected_at'] = $recipient->connected_at ?? $now;
                 $updates['last_dm_sent_at'] = $now;
@@ -464,7 +563,7 @@ class LinkedinOutreachService
 
             if ($isConnect) {
                 $this->syncLeadStageForOutreachEvent($recipient, 'connect_sent');
-            } else {
+            } elseif (! $isEngagement) {
                 $dmNumber = $this->resolveDmNumberForStep($campaign, $stepNumber);
                 $this->syncLeadStageForOutreachEvent(
                     $recipient,
@@ -473,7 +572,14 @@ class LinkedinOutreachService
                 );
             }
 
-            $actionLabel = $isConnect ? 'LinkedIn connection request sent' : 'LinkedIn DM sent';
+            $platformLabel = $this->platformDisplayName($platform);
+            $actionLabel = match ($action) {
+                'connect' => "{$platformLabel} connection request sent",
+                'follow' => "{$platformLabel} profile followed",
+                'like_posts' => "{$platformLabel} posts liked",
+                'comment' => "{$platformLabel} comment posted",
+                default => "{$platformLabel} DM sent",
+            };
             $noteContent = "[{$campaign->name}] {$actionLabel} (Step {$stepNumber})";
 
             if ($messagePreview !== '') {
@@ -789,6 +895,49 @@ class LinkedinOutreachService
                 return;
             }
 
+            if ($code === 'level_locked') {
+                $backoffHours = isset($metadata['backoff_hours']) && is_numeric($metadata['backoff_hours'])
+                    ? max(1, (int) $metadata['backoff_hours'])
+                    : 24;
+                $communityLevel = isset($metadata['community_level']) && is_numeric($metadata['community_level'])
+                    ? (int) $metadata['community_level']
+                    : 1;
+
+                $existingMetadata = is_array($recipient->metadata) ? $recipient->metadata : [];
+                $mergedMetadata = array_merge($existingMetadata, $metadata, [
+                    'community_level' => $communityLevel,
+                    'level_locked' => true,
+                    'level_locked_at' => $now->toIso8601String(),
+                ]);
+
+                $recipient->update(array_merge($clearLease, [
+                    'status' => $this->resolveReclaimStatus($recipient),
+                    'next_action_at' => $now->copy()->addHours($backoffHours),
+                    'last_error_code' => $code,
+                    'last_error_message' => $errorMessage,
+                    'metadata' => $mergedMetadata,
+                ]));
+
+                LinkedinOutreachEvent::create([
+                    'team_id' => $recipient->team_id ?? $campaign->team_id,
+                    'linkedin_campaign_id' => $campaign->id,
+                    'linkedin_campaign_recipient_id' => $recipient->id,
+                    'platform' => $campaign->effectivePlatform(),
+                    'account_key' => $campaign->effectiveAccountKey(),
+                    'action' => LinkedinOutreachEvent::ACTION_LEVEL_LOCKED,
+                    'step' => (int) $recipient->current_step + 1,
+                    'payload' => array_merge($metadata, [
+                        'error_code' => $code,
+                        'message' => $errorMessage,
+                        'community_level' => $communityLevel,
+                        'backoff_hours' => $backoffHours,
+                    ]),
+                    'occurred_at' => $now,
+                ]);
+
+                return;
+            }
+
             if (in_array($code, self::SKIP_ERROR_CODES, true)) {
                 $recipient->update(array_merge($clearLease, [
                     'status' => LinkedinCampaignRecipient::STATUS_SKIPPED,
@@ -802,6 +951,8 @@ class LinkedinOutreachService
                     'team_id' => $recipient->team_id ?? $campaign->team_id,
                     'linkedin_campaign_id' => $campaign->id,
                     'linkedin_campaign_recipient_id' => $recipient->id,
+                    'platform' => $campaign->effectivePlatform(),
+                    'account_key' => $campaign->effectiveAccountKey(),
                     'action' => LinkedinOutreachEvent::ACTION_SKIPPED,
                     'step' => (int) $recipient->current_step + 1,
                     'payload' => ['error_code' => $code, 'message' => $errorMessage],
@@ -818,7 +969,12 @@ class LinkedinOutreachService
                     'last_error_message' => $errorMessage,
                 ]));
 
+                $platform = $campaign->effectivePlatform();
+                $accountKey = $campaign->effectiveAccountKey();
+
                 $activeCampaigns = $this->teamCampaignsQuery($campaign->team_id)
+                    ->where('platform', $platform)
+                    ->where('account_key', $accountKey)
                     ->where('status', LinkedinCampaign::STATUS_ACTIVE)
                     ->get();
 
@@ -837,6 +993,8 @@ class LinkedinOutreachService
                         'team_id' => $activeCampaign->team_id,
                         'linkedin_campaign_id' => $activeCampaign->id,
                         'linkedin_campaign_recipient_id' => $activeCampaign->id === $campaign->id ? $recipient->id : null,
+                        'platform' => $activeCampaign->effectivePlatform(),
+                        'account_key' => $activeCampaign->effectiveAccountKey(),
                         'action' => LinkedinOutreachEvent::ACTION_CIRCUIT_BREAKER_TRIPPED,
                         'step' => $activeCampaign->id === $campaign->id ? ((int) $recipient->current_step + 1) : null,
                         'payload' => ['reason' => $code, 'message' => $errorMessage],
@@ -874,6 +1032,8 @@ class LinkedinOutreachService
                     'team_id' => $recipient->team_id ?? $campaign->team_id,
                     'linkedin_campaign_id' => $campaign->id,
                     'linkedin_campaign_recipient_id' => $recipient->id,
+                    'platform' => $campaign->effectivePlatform(),
+                    'account_key' => $campaign->effectiveAccountKey(),
                     'action' => LinkedinOutreachEvent::ACTION_FAILED,
                     'step' => (int) $recipient->current_step + 1,
                     'payload' => ['error_code' => $code, 'message' => $errorMessage, 'attempts' => $attempts],
@@ -885,30 +1045,63 @@ class LinkedinOutreachService
 
     /**
      * Synchronize accepted connection invitations, inbound replies, and manual outbound DMs
-     * from LinkedIn inbox polling.
+     * from inbox polling, optionally scoped by platform and account_key.
      *
      * @param  array<int, string>  $acceptedSlugs
      * @param  array<int, array{slug?: string, snippet?: string, replied_at?: string|null}>  $replies
      * @param  array<int, array{slug?: string, snippet?: string, sent_at?: string|null}>  $outbound
      * @return array{accepted: int, replied: int, outbound_synced: int}
      */
-    public function syncInboxEvents(?int $teamId, array $acceptedSlugs, array $replies, array $outbound = []): array
-    {
-        return DB::transaction(function () use ($teamId, $acceptedSlugs, $replies, $outbound): array {
+    public function syncInboxEvents(
+        ?int $teamId,
+        array $acceptedSlugs,
+        array $replies,
+        array $outbound = [],
+        ?string $platform = null,
+        ?string $accountKey = null
+    ): array {
+        $targetPlatform = strtolower(trim((string) ($platform ?: LinkedinCampaign::PLATFORM_LINKEDIN)));
+        $normalizedAccountKey = $accountKey !== null && trim($accountKey) !== '' ? trim($accountKey) : null;
+
+        return DB::transaction(function () use ($teamId, $acceptedSlugs, $replies, $outbound, $targetPlatform, $normalizedAccountKey): array {
             $now = now();
             $acceptedCount = 0;
             $repliedCount = 0;
             $outboundSyncedCount = 0;
 
+            $campaignIdsFilter = null;
+            if ($normalizedAccountKey !== null) {
+                $campaignIdsFilter = $this->teamCampaignsQuery($teamId)
+                    ->where('platform', $targetPlatform)
+                    ->where('account_key', $normalizedAccountKey)
+                    ->pluck('id')
+                    ->all();
+
+                if (empty($campaignIdsFilter)) {
+                    return [
+                        'accepted' => 0,
+                        'replied' => 0,
+                        'outbound_synced' => 0,
+                    ];
+                }
+            }
+
             $normalizedAccepted = array_values(array_unique(array_filter(array_map(
-                fn ($slug) => $this->normalizeSlug((string) $slug),
+                fn ($slug) => $this->normalizeHandleForPlatform($targetPlatform, (string) $slug),
                 $acceptedSlugs
             ))));
 
             if (! empty($normalizedAccepted)) {
                 $connectSentRecipients = $this->teamRecipientsQuery($teamId)
+                    ->where('platform', $targetPlatform)
+                    ->when($campaignIdsFilter !== null, fn (Builder $q) => $q->whereIn('linkedin_campaign_id', $campaignIdsFilter))
                     ->where('status', LinkedinCampaignRecipient::STATUS_CONNECT_SENT)
-                    ->whereIn('normalized_linkedin_slug', $normalizedAccepted)
+                    ->where(function (Builder $q) use ($normalizedAccepted, $targetPlatform): void {
+                        $q->whereIn('normalized_handle', $normalizedAccepted);
+                        if ($targetPlatform === LinkedinCampaign::PLATFORM_LINKEDIN) {
+                            $q->orWhereIn('normalized_linkedin_slug', $normalizedAccepted);
+                        }
+                    })
                     ->get();
 
                 foreach ($connectSentRecipients as $recipient) {
@@ -945,9 +1138,11 @@ class LinkedinOutreachService
                         'team_id' => $recipient->team_id ?? $campaign->team_id,
                         'linkedin_campaign_id' => $campaign->id,
                         'linkedin_campaign_recipient_id' => $recipient->id,
+                        'platform' => $campaign->effectivePlatform(),
+                        'account_key' => $campaign->effectiveAccountKey(),
                         'action' => LinkedinOutreachEvent::ACTION_ACCEPTED,
                         'step' => (int) $recipient->current_step,
-                        'payload' => ['slug' => $recipient->normalized_linkedin_slug],
+                        'payload' => ['slug' => $recipient->resolvedNormalizedHandle()],
                         'occurred_at' => $now,
                     ]);
 
@@ -958,7 +1153,7 @@ class LinkedinOutreachService
             }
 
             foreach ($replies as $reply) {
-                $slug = $this->normalizeSlug((string) ($reply['slug'] ?? ''));
+                $slug = $this->normalizeHandleForPlatform($targetPlatform, (string) ($reply['slug'] ?? ''));
 
                 if ($slug === null) {
                     continue;
@@ -968,7 +1163,14 @@ class LinkedinOutreachService
                 $repliedAt = ! empty($reply['replied_at']) ? Carbon::parse($reply['replied_at']) : $now;
 
                 $matchingRecipients = $this->teamRecipientsQuery($teamId)
-                    ->where('normalized_linkedin_slug', $slug)
+                    ->where('platform', $targetPlatform)
+                    ->when($campaignIdsFilter !== null, fn (Builder $q) => $q->whereIn('linkedin_campaign_id', $campaignIdsFilter))
+                    ->where(function (Builder $q) use ($slug, $targetPlatform): void {
+                        $q->where('normalized_handle', $slug);
+                        if ($targetPlatform === LinkedinCampaign::PLATFORM_LINKEDIN) {
+                            $q->orWhere('normalized_linkedin_slug', $slug);
+                        }
+                    })
                     ->whereNotIn('status', [
                         LinkedinCampaignRecipient::STATUS_REPLIED,
                         LinkedinCampaignRecipient::STATUS_SKIPPED,
@@ -1014,6 +1216,8 @@ class LinkedinOutreachService
                         'team_id' => $recipient->team_id ?? $campaign->team_id,
                         'linkedin_campaign_id' => $campaign->id,
                         'linkedin_campaign_recipient_id' => $recipient->id,
+                        'platform' => $campaign->effectivePlatform(),
+                        'account_key' => $campaign->effectiveAccountKey(),
                         'action' => LinkedinOutreachEvent::ACTION_REPLY_RECEIVED,
                         'step' => (int) $recipient->current_step,
                         'payload' => [
@@ -1024,7 +1228,8 @@ class LinkedinOutreachService
                         'occurred_at' => $repliedAt,
                     ]);
 
-                    $noteContent = "[{$campaign->name}] LinkedIn reply received";
+                    $platformLabel = $this->platformDisplayName($campaign->effectivePlatform());
+                    $noteContent = "[{$campaign->name}] {$platformLabel} reply received";
                     if ($snippet !== '') {
                         $noteContent .= ":\n\n\"{$snippet}\"";
                     }
@@ -1045,7 +1250,7 @@ class LinkedinOutreachService
             }
 
             foreach ($outbound as $item) {
-                $slug = $this->normalizeSlug((string) ($item['slug'] ?? ''));
+                $slug = $this->normalizeHandleForPlatform($targetPlatform, (string) ($item['slug'] ?? ''));
                 $rawSnippet = (string) ($item['snippet'] ?? '');
                 $cleanSnippet = LinkedinOutreachMessage::stripSenderPrefix($rawSnippet);
 
@@ -1056,7 +1261,14 @@ class LinkedinOutreachService
                 $sentAt = ! empty($item['sent_at']) ? Carbon::parse($item['sent_at']) : $now;
 
                 $matchingRecipients = $this->teamRecipientsQuery($teamId)
-                    ->where('normalized_linkedin_slug', $slug)
+                    ->where('platform', $targetPlatform)
+                    ->when($campaignIdsFilter !== null, fn (Builder $q) => $q->whereIn('linkedin_campaign_id', $campaignIdsFilter))
+                    ->where(function (Builder $q) use ($slug, $targetPlatform): void {
+                        $q->where('normalized_handle', $slug);
+                        if ($targetPlatform === LinkedinCampaign::PLATFORM_LINKEDIN) {
+                            $q->orWhere('normalized_linkedin_slug', $slug);
+                        }
+                    })
                     ->whereNotIn('status', [
                         LinkedinCampaignRecipient::STATUS_REPLIED,
                         LinkedinCampaignRecipient::STATUS_COMPLETED,
@@ -1136,6 +1348,8 @@ class LinkedinOutreachService
                         'team_id' => $recipient->team_id ?? $campaign->team_id,
                         'linkedin_campaign_id' => $campaign->id,
                         'linkedin_campaign_recipient_id' => $recipient->id,
+                        'platform' => $campaign->effectivePlatform(),
+                        'account_key' => $campaign->effectiveAccountKey(),
                         'action' => LinkedinOutreachEvent::ACTION_DM_SENT,
                         'step' => $newStep,
                         'payload' => [
@@ -1147,7 +1361,8 @@ class LinkedinOutreachService
                         'occurred_at' => $sentAt,
                     ]);
 
-                    $noteContent = "[{$campaign->name}] LinkedIn DM synced from inbox (Step {$newStep})\n\n{$cleanSnippet}";
+                    $platformLabel = $this->platformDisplayName($campaign->effectivePlatform());
+                    $noteContent = "[{$campaign->name}] {$platformLabel} DM synced from inbox (Step {$newStep})\n\n{$cleanSnippet}";
                     $this->logCrmNoteAndActivity($recipient, $campaign, $noteContent, $sentAt);
 
                     $dmNumber = $this->resolveDmNumberForStep($campaign, $newStep);
@@ -1181,35 +1396,40 @@ class LinkedinOutreachService
     }
 
     /**
-     * Resolve recipient statuses mapped to a specific outreach action ('connect' or 'dm')
-     * for the given campaign.
+     * Resolve recipient statuses mapped to a specific outreach action for the given campaign.
      *
      * @return array<int, string>
      */
     public function resolveStatusesForAction(LinkedinCampaign $campaign, string $action): array
     {
-        $firstStep = $this->getNextStep($campaign, 0);
-        $firstRawAction = strtolower((string) ($firstStep['action'] ?? 'connect'));
-        $queuedAction = in_array($firstRawAction, ['dm', 'follow_up', 'message'], true) ? 'dm' : 'connect';
+        $targetAction = $this->normalizeStepAction($action);
+        $steps = $this->sortedSteps($campaign);
+        $firstStep = $steps[0] ?? null;
+        $queuedAction = $this->normalizeStepAction((string) ($firstStep['action'] ?? 'connect'));
 
         $statuses = [];
-        if ($queuedAction === $action) {
+        if ($queuedAction === $targetAction) {
             $statuses[] = LinkedinCampaignRecipient::STATUS_QUEUED;
         }
 
-        if ($action === 'dm') {
+        $subsequentActions = [];
+        foreach (array_slice($steps, 1) as $step) {
+            $subsequentActions[] = $this->normalizeStepAction((string) ($step['action'] ?? 'dm'));
+        }
+
+        if ($targetAction === 'dm' || in_array($targetAction, $subsequentActions, true)) {
             $statuses[] = LinkedinCampaignRecipient::STATUS_CONNECTED;
             $statuses[] = LinkedinCampaignRecipient::STATUS_IN_SEQUENCE;
         }
 
-        return $statuses;
+        return array_values(array_unique($statuses));
     }
 
     /**
      * Resolve recipient statuses eligible for claiming on a campaign given the current
-     * safety governor state and optional action filter ('connect' or 'dm').
+     * safety governor state and optional action filter.
      *
-     * @param  array<string, array{allowed: bool, reason: ?string, remaining_today: array{connect: int, dm: int}, next_eligible_at: ?Carbon}>  $safetyCache
+     * @param  array<string, array{allowed: bool, reason: ?string, remaining_today: array<string, int>, next_eligible_at: ?Carbon}>  $safetyCache
      * @return array<int, string>
      */
     public function resolveAllowedStatusesForCampaign(
@@ -1218,33 +1438,45 @@ class LinkedinOutreachService
         Carbon $now,
         array &$safetyCache = []
     ): array {
-        $firstStep = $this->getNextStep($campaign, 0);
-        $firstRawAction = strtolower((string) ($firstStep['action'] ?? 'connect'));
-        $queuedAction = in_array($firstRawAction, ['dm', 'follow_up', 'message'], true) ? 'dm' : 'connect';
+        $steps = $this->sortedSteps($campaign);
+        $firstStep = $steps[0] ?? null;
+        $queuedAction = $this->normalizeStepAction((string) ($firstStep['action'] ?? 'connect'));
 
-        $connectAllowed = false;
-        if ($normalizedFilter === null || $normalizedFilter === 'connect') {
-            $cacheKey = $campaign->id.':connect';
-            $safetyCache[$cacheKey] ??= $this->safetyGovernor->evaluate($campaign, 'connect', $now);
-            $connectAllowed = (bool) $safetyCache[$cacheKey]['allowed'];
+        $subsequentActions = [];
+        foreach (array_slice($steps, 1) as $step) {
+            $subsequentActions[] = $this->normalizeStepAction((string) ($step['action'] ?? 'dm'));
         }
+        $subsequentActions = array_values(array_unique(array_merge($subsequentActions, ['dm'])));
 
-        $dmAllowed = false;
-        if ($normalizedFilter === null || $normalizedFilter === 'dm') {
-            $cacheKey = $campaign->id.':dm';
-            $safetyCache[$cacheKey] ??= $this->safetyGovernor->evaluate($campaign, 'dm', $now);
-            $dmAllowed = (bool) $safetyCache[$cacheKey]['allowed'];
+        $actionsToCheck = array_values(array_unique(array_merge([$queuedAction], $subsequentActions)));
+        $allowedByAction = [];
+
+        foreach ($actionsToCheck as $action) {
+            if ($normalizedFilter !== null && $action !== $normalizedFilter) {
+                $allowedByAction[$action] = false;
+
+                continue;
+            }
+
+            $cacheKey = $campaign->id.':'.$action;
+            $safetyCache[$cacheKey] ??= $this->safetyGovernor->evaluate($campaign, $action, $now);
+            $allowedByAction[$action] = (bool) $safetyCache[$cacheKey]['allowed'];
         }
 
         $statuses = [];
-        if (
-            ($normalizedFilter === null || $normalizedFilter === $queuedAction)
-            && ($queuedAction === 'dm' ? $dmAllowed : $connectAllowed)
-        ) {
+        if (($allowedByAction[$queuedAction] ?? false) === true) {
             $statuses[] = LinkedinCampaignRecipient::STATUS_QUEUED;
         }
 
-        if (($normalizedFilter === null || $normalizedFilter === 'dm') && $dmAllowed) {
+        $anySubsequentAllowed = false;
+        foreach ($subsequentActions as $action) {
+            if (($allowedByAction[$action] ?? false) === true) {
+                $anySubsequentAllowed = true;
+                break;
+            }
+        }
+
+        if ($anySubsequentAllowed) {
             $statuses[] = LinkedinCampaignRecipient::STATUS_CONNECTED;
             $statuses[] = LinkedinCampaignRecipient::STATUS_IN_SEQUENCE;
         }
@@ -1291,6 +1523,10 @@ class LinkedinOutreachService
 
         if ($recipient->connected_at !== null) {
             return LinkedinCampaignRecipient::STATUS_CONNECTED;
+        }
+
+        if ((int) $recipient->current_step > 0 && $recipient->connect_sent_at === null) {
+            return LinkedinCampaignRecipient::STATUS_IN_SEQUENCE;
         }
 
         return LinkedinCampaignRecipient::STATUS_QUEUED;
@@ -1453,6 +1689,8 @@ class LinkedinOutreachService
             'team_id' => $recipient->team_id ?? $campaign->team_id,
             'linkedin_campaign_id' => $campaign->id,
             'linkedin_campaign_recipient_id' => $recipient->id,
+            'platform' => $campaign->effectivePlatform(),
+            'account_key' => $campaign->effectiveAccountKey(),
             'direction' => $direction,
             'step' => $step,
             'source' => $source,
@@ -1720,11 +1958,98 @@ class LinkedinOutreachService
             return $this->messageRenderer->renderBody(
                 $inlineBody,
                 $this->messageRenderer->extractVariables($recipient),
-                $type
+                $type,
+                $this->messageRenderer->seedForRecipient($recipient, (string) ($step['step'] ?? '0'))
             )['body'];
         }
 
         return '';
+    }
+
+    public function normalizeStepAction(string $rawAction): string
+    {
+        $action = strtolower(trim($rawAction));
+
+        return match ($action) {
+            'connect', 'connect_note', 'connection_request' => 'connect',
+            'dm', 'follow_up', 'message' => 'dm',
+            'follow' => 'follow',
+            'like_posts', 'like', 'likes' => 'like_posts',
+            'comment' => 'comment',
+            default => $action,
+        };
+    }
+
+    /**
+     * @param  array<int, string>|null  $platforms
+     * @return array<int, string>
+     */
+    protected function normalizePlatformsFilter(?array $platforms): array
+    {
+        if (empty($platforms)) {
+            return [];
+        }
+
+        $normalized = [];
+        foreach ($platforms as $platform) {
+            $p = strtolower(trim((string) $platform));
+            if ($p !== '' && in_array($p, LinkedinCampaign::PLATFORMS, true)) {
+                $normalized[] = $p;
+            }
+        }
+
+        return array_values(array_unique($normalized));
+    }
+
+    /**
+     * @param  array<string, mixed>  $step
+     * @return array<string, mixed>
+     */
+    protected function buildActionConfig(array $step): array
+    {
+        $action = $this->normalizeStepAction((string) ($step['action'] ?? 'connect'));
+        $config = [];
+
+        if ($action === 'like_posts') {
+            $config['like_count'] = max(1, (int) ($step['count'] ?? $step['like_count'] ?? 3));
+        }
+
+        if ($action === 'comment') {
+            if (! empty($step['tone'])) {
+                $config['tone'] = (string) $step['tone'];
+            }
+            if (! empty($step['prompt_hint'])) {
+                $config['prompt_hint'] = (string) $step['prompt_hint'];
+            }
+        }
+
+        return $config;
+    }
+
+    protected function platformDisplayName(string $platform): string
+    {
+        return match (strtolower(trim($platform))) {
+            LinkedinCampaign::PLATFORM_SKOOL => 'Skool',
+            LinkedinCampaign::PLATFORM_X => 'X',
+            LinkedinCampaign::PLATFORM_INSTAGRAM => 'Instagram',
+            LinkedinCampaign::PLATFORM_FACEBOOK => 'Facebook',
+            default => 'LinkedIn',
+        };
+    }
+
+    protected function normalizeHandleForPlatform(string $platform, string $value): ?string
+    {
+        $trimmed = trim($value);
+
+        if ($trimmed === '') {
+            return null;
+        }
+
+        if ($platform === LinkedinCampaign::PLATFORM_LINKEDIN) {
+            return $this->normalizeSlug($trimmed);
+        }
+
+        return LinkedinCampaignRecipient::normalizeProfileUrl($platform, $trimmed);
     }
 
     /**

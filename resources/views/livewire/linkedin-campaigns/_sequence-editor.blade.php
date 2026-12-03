@@ -9,6 +9,9 @@
         </div>
         <div class="flex flex-wrap gap-2">
             <x-mary-button label="+ Connect" wire:click="addStep('connect')" class="btn-xs btn-outline" type="button" />
+            <x-mary-button label="+ Follow" wire:click="addStep('follow')" class="btn-xs btn-outline" type="button" />
+            <x-mary-button label="+ Like Posts" wire:click="addStep('like_posts')" class="btn-xs btn-outline" type="button" />
+            <x-mary-button label="+ Comment" wire:click="addStep('comment')" class="btn-xs btn-outline" type="button" />
             <x-mary-button label="+ DM" wire:click="addStep('dm')" class="btn-xs btn-outline" type="button" />
             <x-mary-button label="+ Follow-up" wire:click="addStep('follow_up')" class="btn-xs btn-primary text-white" type="button" />
         </div>
@@ -95,7 +98,31 @@
                     />
                 </div>
 
-                @if(empty($step['template_id']))
+                @if($stepAction === 'like_posts')
+                    <div class="grid md:grid-cols-3 gap-4">
+                        <x-mary-input
+                            wire:model="sequence_steps.{{ $index }}.count"
+                            type="number"
+                            min="1"
+                            max="20"
+                            label="Posts to Like"
+                            placeholder="3"
+                        />
+                    </div>
+                @elseif($stepAction === 'comment')
+                    <div class="grid md:grid-cols-2 gap-4">
+                        <x-mary-input
+                            wire:model="sequence_steps.{{ $index }}.tone"
+                            label="Comment Tone (optional)"
+                            placeholder="e.g. concise technical, analytical"
+                        />
+                        <x-mary-input
+                            wire:model="sequence_steps.{{ $index }}.prompt_hint"
+                            label="AI Prompt Hint (optional)"
+                            placeholder="Extra guidance for /outreach/draft-comment"
+                        />
+                    </div>
+                @elseif(empty($step['template_id']))
                     <div>
                         <x-mary-textarea
                             wire:model.live.debounce.250ms="sequence_steps.{{ $index }}.body"

@@ -1,0 +1,282 @@
+<?php
+
+use Carbon\Carbon;
+use Illuminate\Support\Facades\Http;
+use VentureDrake\LaravelCrm\Models\Lead;
+use VentureDrake\LaravelCrm\Models\LeadStatus;
+use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
+use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
+use VentureDrake\LaravelCrm\Models\Person;
+use VentureDrake\LaravelCrm\Tests\Stubs\User;
+
+function outreachApiUser(array $attributes = []): User
+{
+    return User::create(array_merge([
+        'name' => 'Outreach API User',
+        'email' => 'outreach-api-'.uniqid().'@example.com',
+        'password' => bcrypt('secret-password'),
+        'crm_access' => true,
+    ], $attributes));
+}
+
+function outreachApiHeaders(User $user): array
+{
+    $token = $user->createToken('outreach-worker')->plainTextToken;
+
+    return [
+        'Authorization' => 'Bearer '.$token,
+        'Accept' => 'application/json',
+    ];
+}
+
+beforeEach(function () {
+    Carbon::setTestNow(Carbon::parse('2026-06-10 10:00:00', 'UTC'));
+
+    if (! LeadStatus::query()->where('id', 1)->exists()) {
+        LeadStatus::query()->insert([
+            'id' => 1,
+            'name' => 'New',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+    }
+});
+
+afterEach(function () {
+    Carbon::setTestNow();
+});
+
+test('/crm/api/v2/outreach/* filters by account_key and platforms while /linkedin/* stays backward compatible', function () {
+    $user = outreachApiUser();
+    $headers = outreachApiHeaders($user);
+
+    $liCampaign = LinkedinCampaign::create([
+        'name' => 'Legacy LI',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'default',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'min_delay_seconds' => 0,
+        'max_delay_seconds' => 0,
+        'active_days' => [1, 2, 3, 4, 5, 6, 7],
+        'active_start_hour' => 0,
+        'active_end_hour' => 24,
+        'timezone' => 'UTC',
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'body' => 'Hi from LinkedIn'],
+        ],
+    ]);
+
+    $xCampaign = LinkedinCampaign::create([
+        'name' => 'Dubstrata X',
+        'platform' => LinkedinCampaign::PLATFORM_X,
+        'account_key' => 'dubstrata',
+        'brand_persona' => LinkedinCampaign::PERSONA_DUBSTRATA,
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'min_delay_seconds' => 0,
+        'max_delay_seconds' => 0,
+        'active_days' => [1, 2, 3, 4, 5, 6, 7],
+        'active_start_hour' => 0,
+        'active_end_hour' => 24,
+        'timezone' => 'UTC',
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'like_posts', 'count' => 3],
+            ['step' => 2, 'action' => 'dm', 'delay_hours' => 12, 'body' => '{Hey|Hi} {{first_name|there}}'],
+        ],
+    ]);
+
+    LinkedinCampaignRecipient::create([
+        'linkedin_campaign_id' => $liCampaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'linkedin_url' => 'https://www.linkedin.com/in/legacy-prospect/',
+        'profile_url' => 'https://www.linkedin.com/in/legacy-prospect/',
+        'normalized_linkedin_slug' => 'legacy-prospect',
+        'normalized_handle' => 'legacy-prospect',
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+        'next_action_at' => now()->subMinute(),
+    ]);
+
+    $xRecipient = LinkedinCampaignRecipient::create([
+        'linkedin_campaign_id' => $xCampaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_X,
+        'linkedin_url' => '',
+        'profile_url' => 'https://x.com/quant_founder',
+        'normalized_handle' => 'quant_founder',
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+        'next_action_at' => now()->subMinute(),
+    ]);
+
+    // Legacy /linkedin/status sees ONLY platform=linkedin, account_key=default
+    $this->getJson('/crm/api/v2/linkedin/status?worker_id=legacy-ext', $headers)
+        ->assertOk()
+        ->assertJsonPath('data.active_campaigns_count', 1)
+        ->assertJsonPath('data.active_campaigns.0.name', 'Legacy LI')
+        ->assertJsonPath('data.due_tasks_count', 1);
+
+    // New /outreach/status scoped to account_key=dubstrata & platforms=x,instagram
+    $this->getJson('/crm/api/v2/outreach/status?worker_id=dubstrata-worker&account_key=dubstrata&platforms=x,instagram', $headers)
+        ->assertOk()
+        ->assertJsonPath('data.active_campaigns_count', 1)
+        ->assertJsonPath('data.active_campaigns.0.platform', 'x')
+        ->assertJsonPath('data.active_campaigns.0.account_key', 'dubstrata')
+        ->assertJsonPath('data.due_tasks_count', 1);
+
+    // New /outreach/tasks/claim returns platform, account_key, brand_persona, profile_url, action_config
+    $claimResp = $this->postJson('/crm/api/v2/outreach/tasks/claim', [
+        'worker_id' => 'dubstrata-worker',
+        'account_key' => 'dubstrata',
+        'platforms' => ['x'],
+    ], $headers)->assertOk();
+
+    $claimResp
+        ->assertJsonPath('data.recipient_external_id', $xRecipient->external_id)
+        ->assertJsonPath('data.platform', 'x')
+        ->assertJsonPath('data.account_key', 'dubstrata')
+        ->assertJsonPath('data.brand_persona', 'dubstrata')
+        ->assertJsonPath('data.profile_url', 'https://x.com/quant_founder')
+        ->assertJsonPath('data.action', 'like_posts')
+        ->assertJsonPath('data.action_config.like_count', 3);
+
+    $leaseToken = $claimResp->json('data.lease_token');
+
+    // Complete like_posts via /outreach/tasks/{recipient}/complete
+    $this->postJson("/crm/api/v2/outreach/tasks/{$xRecipient->external_id}/complete", [
+        'lease_token' => $leaseToken,
+    ], $headers)
+        ->assertOk()
+        ->assertJsonPath('data.status', LinkedinCampaignRecipient::STATUS_IN_SEQUENCE)
+        ->assertJsonPath('data.current_step', 1);
+
+    // Sync X reply via /outreach/inbox/sync
+    $this->postJson('/crm/api/v2/outreach/inbox/sync', [
+        'platform' => 'x',
+        'account_key' => 'dubstrata',
+        'replies' => [
+            ['slug' => '@quant_founder', 'snippet' => 'Interesting point, let us chat'],
+        ],
+    ], $headers)
+        ->assertOk()
+        ->assertJsonPath('data.replied', 1);
+
+    expect($xRecipient->fresh()->status)->toBe(LinkedinCampaignRecipient::STATUS_REPLIED);
+});
+
+test('/crm/api/v2/outreach/circuit-breaker/reset scopes by platform and account_key', function () {
+    $user = outreachApiUser();
+    $headers = outreachApiHeaders($user);
+
+    $xBroken = LinkedinCampaign::create([
+        'name' => 'X Broken',
+        'platform' => LinkedinCampaign::PLATFORM_X,
+        'account_key' => 'dubstrata',
+        'status' => LinkedinCampaign::STATUS_CIRCUIT_BROKEN,
+        'circuit_broken_at' => now(),
+        'circuit_broken_reason' => 'rate_limited',
+    ]);
+
+    $igBroken = LinkedinCampaign::create([
+        'name' => 'IG Broken',
+        'platform' => LinkedinCampaign::PLATFORM_INSTAGRAM,
+        'account_key' => 'techfusion',
+        'status' => LinkedinCampaign::STATUS_CIRCUIT_BROKEN,
+        'circuit_broken_at' => now(),
+        'circuit_broken_reason' => 'captcha_detected',
+    ]);
+
+    $this->postJson('/crm/api/v2/outreach/circuit-breaker/reset', [
+        'platform' => 'x',
+        'account_key' => 'dubstrata',
+        'resume' => true,
+    ], $headers)
+        ->assertOk()
+        ->assertJsonPath('data.reset_count', 1);
+
+    expect($xBroken->fresh()->status)->toBe(LinkedinCampaign::STATUS_ACTIVE)
+        ->and($igBroken->fresh()->status)->toBe(LinkedinCampaign::STATUS_CIRCUIT_BROKEN);
+});
+
+test('/crm/api/v2/outreach/draft-comment uses mocked LLM provider and falls back deterministically when no API key is configured', function () {
+    $user = outreachApiUser();
+    $headers = outreachApiHeaders($user);
+
+    $person = Person::create(['first_name' => 'Marcus', 'last_name' => 'Lin']);
+    $lead = Lead::create([
+        'title' => 'Apex Quant - Head of Research',
+        'person_id' => $person->id,
+        'lead_status_id' => 1,
+        'x_handle' => '@marcuslin',
+    ]);
+
+    $dubstrataCampaign = LinkedinCampaign::create([
+        'name' => 'Dubstrata X Comments',
+        'platform' => LinkedinCampaign::PLATFORM_X,
+        'account_key' => 'dubstrata',
+        'brand_persona' => LinkedinCampaign::PERSONA_DUBSTRATA,
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+    ]);
+
+    $recipient = LinkedinCampaignRecipient::create([
+        'linkedin_campaign_id' => $dubstrataCampaign->id,
+        'lead_id' => $lead->id,
+        'person_id' => $person->id,
+        'platform' => LinkedinCampaign::PLATFORM_X,
+        'linkedin_url' => '',
+        'profile_url' => 'https://x.com/marcuslin',
+        'normalized_handle' => 'marcuslin',
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+    ]);
+
+    // 1. Fallback when no API key is configured
+    config()->set('laravel-crm.outreach_ai.api_key', '');
+
+    $fallbackResp = $this->postJson('/crm/api/v2/outreach/draft-comment', [
+        'recipient_external_id' => $recipient->external_id,
+        'platform' => 'x',
+        'post_text' => 'Orderbook imbalance signals degrade fast during macro announcement volatility.',
+        'post_author' => 'Marcus Lin',
+        'post_url' => 'https://x.com/marcuslin/status/12345',
+    ], $headers)->assertOk();
+
+    $fallbackResp
+        ->assertJsonPath('data.persona', 'dubstrata')
+        ->assertJsonPath('data.source', 'fallback');
+
+    $fallbackDraft = (string) $fallbackResp->json('data.draft');
+    expect(mb_strlen($fallbackDraft, 'UTF-8'))->toBeGreaterThan(10)
+        ->and(mb_strlen($fallbackDraft, 'UTF-8'))->toBeLessThanOrEqual(280);
+
+    // 2. Live provider (Gemini) with Http::fake() and >280-char truncation enforcement
+    config()->set('laravel-crm.outreach_ai.provider', 'gemini');
+    config()->set('laravel-crm.outreach_ai.api_key', 'test-gemini-key');
+    config()->set('laravel-crm.outreach_ai.model', 'gemini-2.5-flash');
+
+    $longReply = str_repeat('Regime-conditioned microstructure calibration avoids chasing ephemeral quote flickers. ', 5);
+
+    Http::fake([
+        'generativelanguage.googleapis.com/*' => Http::response([
+            'candidates' => [
+                [
+                    'content' => [
+                        'parts' => [
+                            ['text' => $longReply],
+                        ],
+                    ],
+                ],
+            ],
+        ], 200),
+    ]);
+
+    $liveResp = $this->postJson('/crm/api/v2/outreach/draft-comment', [
+        'recipient_external_id' => $recipient->external_id,
+        'platform' => 'x',
+        'post_text' => 'Orderbook imbalance signals degrade fast during macro announcement volatility.',
+        'post_author' => 'Marcus Lin',
+    ], $headers)->assertOk();
+
+    $liveResp
+        ->assertJsonPath('data.persona', 'dubstrata')
+        ->assertJsonPath('data.source', 'live');
+
+    $liveDraft = (string) $liveResp->json('data.draft');
+    expect(mb_strlen($liveDraft, 'UTF-8'))->toBeLessThanOrEqual(280)
+        ->and($liveDraft)->toContain('Regime-conditioned');
+});

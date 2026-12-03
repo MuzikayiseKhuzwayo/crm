@@ -70,6 +70,14 @@ trait HasLeadCommon
 
     public $linkedin;
 
+    public $instagram;
+
+    public $facebook;
+
+    public $x_handle;
+
+    public $skool;
+
     public $twitter;
 
     public $website;

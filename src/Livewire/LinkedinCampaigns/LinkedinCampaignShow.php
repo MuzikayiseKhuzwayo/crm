@@ -122,6 +122,8 @@ class LinkedinCampaignShow extends Component
                 $q->where(function (Builder $sub) use ($term) {
                     $sub->where('linkedin_url', 'like', $term)
                         ->orWhere('normalized_linkedin_slug', 'like', $term)
+                        ->orWhere('profile_url', 'like', $term)
+                        ->orWhere('normalized_handle', 'like', $term)
                         ->orWhere('personalized_opener', 'like', $term)
                         ->orWhereHas('lead', fn (Builder $lq) => $lq->where('title', 'like', $term));
                 });
@@ -199,9 +201,18 @@ class LinkedinCampaignShow extends Component
 
         $this->campaign->update([
             'name' => $this->name,
+            'platform' => $this->platform,
+            'account_key' => trim($this->account_key) ?: 'default',
+            'brand_persona' => trim($this->brand_persona) !== '' ? trim($this->brand_persona) : null,
+            'community_url' => trim($this->community_url) !== '' ? trim($this->community_url) : null,
+            'warmup_enabled' => $this->warmup_enabled,
+            'warmup_cap_percent' => $this->warmup_cap_percent,
             'daily_connect_limit' => $this->daily_connect_limit,
             'daily_dm_limit' => $this->daily_dm_limit,
             'weekly_connect_limit' => $this->weekly_connect_limit,
+            'daily_follow_limit' => $this->daily_follow_limit,
+            'daily_like_limit' => $this->daily_like_limit,
+            'daily_comment_limit' => $this->daily_comment_limit,
             'min_delay_seconds' => $this->min_delay_seconds,
             'max_delay_seconds' => $this->max_delay_seconds,
             'active_days' => array_values(array_unique(array_map('intval', $this->active_days))),
@@ -381,38 +392,67 @@ class LinkedinCampaignShow extends Component
     }
 
     /**
-     * Query leads matching current bulk-enroll filters that have a non-empty LinkedIn field
-     * on either crm_leads.linkedin or related crm_people.linkedin.
+     * Query leads matching current bulk-enroll filters that have a non-empty profile handle/URL
+     * for the campaign's platform on either crm_leads or related crm_people.
      *
      * @return Collection<int, Lead>
      */
     protected function filteredEnrollableLeads(): Collection
     {
+        $platform = $this->campaign->effectivePlatform();
+        $columns = $this->socialColumnsForPlatform($platform);
+
         return Lead::query()
             ->with(['person', 'organization', 'leadSource', 'labels'])
-            ->where(function (Builder $q) {
-                $q->where(function (Builder $lq) {
-                    $lq->whereNotNull('linkedin')
-                        ->where('linkedin', '!=', '');
-                })->orWhereHas('person', function (Builder $pq) {
-                    $pq->whereNotNull('linkedin')
-                        ->where('linkedin', '!=', '');
+            ->where(function (Builder $q) use ($columns) {
+                $q->where(function (Builder $lq) use ($columns) {
+                    foreach ($columns as $idx => $col) {
+                        $method = $idx === 0 ? 'where' : 'orWhere';
+                        $lq->{$method}(function (Builder $c) use ($col) {
+                            $c->whereNotNull($col)->where($col, '!=', '');
+                        });
+                    }
+                })->orWhereHas('person', function (Builder $pq) use ($columns) {
+                    $pq->where(function (Builder $inner) use ($columns) {
+                        foreach ($columns as $idx => $col) {
+                            $method = $idx === 0 ? 'where' : 'orWhere';
+                            $inner->{$method}(function (Builder $c) use ($col) {
+                                $c->whereNotNull($col)->where($col, '!=', '');
+                            });
+                        }
+                    });
                 });
             })
             ->when($this->enrollLeadSourceId, fn (Builder $q) => $q->where('lead_source_id', $this->enrollLeadSourceId))
             ->when($this->enrollLabelId, fn (Builder $q) => $q->whereHas('labels', fn (Builder $lq) => $lq->where($lq->getModel()->getTable().'.id', $this->enrollLabelId)))
             ->when($this->enrollRelayStatus !== '', fn (Builder $q) => $q->where('relay_status', $this->enrollRelayStatus))
-            ->when(trim($this->enrollSearch) !== '', function (Builder $q) {
+            ->when(trim($this->enrollSearch) !== '', function (Builder $q) use ($columns) {
                 $term = '%'.trim($this->enrollSearch).'%';
-                $q->where(function (Builder $sq) use ($term) {
+                $q->where(function (Builder $sq) use ($term, $columns) {
                     $sq->where('title', 'like', $term)
-                        ->orWhere('linkedin', 'like', $term)
-                        ->orWhereHas('organization', fn (Builder $oq) => $oq->where('name', 'like', $term))
-                        ->orWhereHas('person', fn (Builder $pq) => $pq->where('linkedin', 'like', $term));
+                        ->orWhereHas('organization', fn (Builder $oq) => $oq->where('name', 'like', $term));
+                    foreach ($columns as $col) {
+                        $sq->orWhere($col, 'like', $term)
+                            ->orWhereHas('person', fn (Builder $pq) => $pq->where($col, 'like', $term));
+                    }
                 });
             })
             ->orderByDesc('id')
             ->get();
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    protected function socialColumnsForPlatform(string $platform): array
+    {
+        return match ($platform) {
+            LinkedinCampaign::PLATFORM_INSTAGRAM => ['instagram'],
+            LinkedinCampaign::PLATFORM_FACEBOOK => ['facebook'],
+            LinkedinCampaign::PLATFORM_X => ['x_handle', 'twitter'],
+            LinkedinCampaign::PLATFORM_SKOOL => ['skool'],
+            default => ['linkedin'],
+        };
     }
 
     /**
@@ -423,11 +463,12 @@ class LinkedinCampaignShow extends Component
      *     enrollable_count: int,
      *     invalid_url_count: int,
      *     duplicate_count: int,
-     *     sample_leads: array<int, array{id: int, title: string, linkedin_url: ?string, status: string}>
+     *     sample_leads: array<int, array{id: int, title: string, linkedin_url: ?string, profile_url: ?string, status: string}>
      * }
      */
     public function getEnrollmentPreviewProperty(): array
     {
+        $platform = $this->campaign->effectivePlatform();
         $leads = $this->filteredEnrollableLeads();
 
         $blockingStatuses = array_merge(
@@ -439,8 +480,8 @@ class LinkedinCampaignShow extends Component
         );
 
         $existingQuery = LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
-            ->whereIn('status', $blockingStatuses)
-            ->whereNotNull('normalized_linkedin_slug');
+            ->where('platform', $platform)
+            ->whereIn('status', $blockingStatuses);
 
         if ($this->campaign->team_id === null) {
             $existingQuery->whereNull('team_id');
@@ -448,8 +489,17 @@ class LinkedinCampaignShow extends Component
             $existingQuery->where('team_id', $this->campaign->team_id);
         }
 
-        $existingSlugs = $existingQuery->pluck('normalized_linkedin_slug')->flip()->all();
-        $seenSlugs = [];
+        $existingHandles = [];
+        foreach ($existingQuery->get(['normalized_handle', 'normalized_linkedin_slug']) as $row) {
+            if ($row->normalized_handle) {
+                $existingHandles[$row->normalized_handle] = true;
+            }
+            if ($platform === LinkedinCampaign::PLATFORM_LINKEDIN && $row->normalized_linkedin_slug) {
+                $existingHandles[$row->normalized_linkedin_slug] = true;
+            }
+        }
+
+        $seenHandles = [];
 
         $enrollable = 0;
         $invalidUrl = 0;
@@ -457,18 +507,18 @@ class LinkedinCampaignShow extends Component
         $samples = [];
 
         foreach ($leads as $lead) {
-            $url = $lead->linkedin_url;
-            $slug = $url ? LinkedinCampaignRecipient::normalizeLinkedinUrl($url) : null;
+            $url = $lead->profileUrlForPlatform($platform);
+            $handle = $url ? LinkedinCampaignRecipient::normalizeProfileUrl($platform, $url) : null;
 
-            if (! $slug) {
+            if (! $handle) {
                 $invalidUrl++;
                 $rowStatus = 'invalid_url';
-            } elseif (isset($existingSlugs[$slug]) || isset($seenSlugs[$slug])) {
+            } elseif (isset($existingHandles[$handle]) || isset($seenHandles[$handle])) {
                 $duplicate++;
                 $rowStatus = 'duplicate';
             } else {
                 $enrollable++;
-                $seenSlugs[$slug] = true;
+                $seenHandles[$handle] = true;
                 $rowStatus = 'ready';
             }
 
@@ -477,6 +527,7 @@ class LinkedinCampaignShow extends Component
                     'id' => $lead->id,
                     'title' => (string) ($lead->title ?: $lead->person?->name ?: "Lead #{$lead->id}"),
                     'linkedin_url' => $url,
+                    'profile_url' => $url,
                     'status' => $rowStatus,
                 ];
             }
@@ -527,6 +578,8 @@ class LinkedinCampaignShow extends Component
             'recipientStatuses' => $this->recipientStatuses(),
             'templates' => $this->templates(),
             'actionOptions' => $this->stepActionOptions(),
+            'platformOptions' => $this->platformOptions(),
+            'brandPersonaOptions' => $this->brandPersonaOptions(),
             'weekdays' => $this->weekdayOptions(),
             'timezones' => $this->timezoneOptions(),
             'leadSources' => LeadSource::orderBy('name')->get(['id', 'name']),

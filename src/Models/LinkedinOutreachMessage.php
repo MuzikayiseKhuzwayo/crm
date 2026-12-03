@@ -20,6 +20,11 @@ class LinkedinOutreachMessage extends Model
 
     protected $guarded = ['id'];
 
+    protected $attributes = [
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'default',
+    ];
+
     protected $casts = [
         'step' => 'integer',
         'occurred_at' => 'datetime',

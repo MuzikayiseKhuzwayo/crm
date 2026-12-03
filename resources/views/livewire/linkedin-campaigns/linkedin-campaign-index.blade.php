@@ -4,6 +4,7 @@
             <x-mary-input placeholder="{{ ucfirst(__('laravel-crm::lang.linkedin_campaigns')) }}..." wire:model.live.debounce="search" icon="o-magnifying-glass" clearable />
         </x-slot:middle>
         <x-slot:actions>
+            <x-mary-select wire:model.live="platform" :options="$platforms" placeholder="All Platforms" placeholder-value="" />
             <x-mary-select wire:model.live="status" :options="$statuses" placeholder="{{ ucfirst(__('laravel-crm::lang.status')) }}" placeholder-value="" />
             <x-mary-button label="Connect Extension" wire:click="$set('showTokenModal', true)" icon="o-key" class="btn-outline" responsive />
             <x-mary-button label="{{ ucfirst(__('laravel-crm::lang.templates')) }}" link="{{ route('laravel-crm.linkedin-templates.index') }}" icon="o-document-text" class="btn-outline" responsive />
@@ -104,8 +105,24 @@
                 </a>
                 <div class="text-xs text-base-content/50">
                     {{ count($campaign->sequence_steps ?? []) }} {{ \Illuminate\Support\Str::plural('step', count($campaign->sequence_steps ?? [])) }}
-                    · Cap {{ $campaign->daily_connect_limit }}/d connects
+                    · {{ $campaign->effectiveAccountKey() }}
+                    @if($campaign->warmup_enabled)
+                        · Warmup {{ $campaign->warmup_cap_percent }}%
+                    @endif
                 </div>
+            @endscope
+
+            @scope('cell_platform', $campaign)
+                @php
+                    $platformBadge = match ($campaign->effectivePlatform()) {
+                        'skool' => 'badge-secondary text-white',
+                        'x' => 'badge-neutral text-white',
+                        'instagram' => 'badge-accent text-white',
+                        'facebook' => 'badge-info text-white',
+                        default => 'badge-primary text-white',
+                    };
+                @endphp
+                <x-mary-badge :value="strtoupper($campaign->effectivePlatform())" :class="$platformBadge" />
             @endscope
 
             @scope('cell_status', $campaign)

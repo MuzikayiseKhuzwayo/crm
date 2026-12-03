@@ -14,6 +14,14 @@ class LinkedinOutreachEvent extends Model
 
     public const ACTION_DM_SENT = 'dm_sent';
 
+    public const ACTION_FOLLOW_SENT = 'follow_sent';
+
+    public const ACTION_LIKES_SENT = 'likes_sent';
+
+    public const ACTION_COMMENT_SENT = 'comment_sent';
+
+    public const ACTION_LEVEL_LOCKED = 'level_locked';
+
     public const ACTION_REPLY_RECEIVED = 'reply_received';
 
     public const ACTION_SKIPPED = 'skipped';
@@ -28,6 +36,10 @@ class LinkedinOutreachEvent extends Model
         self::ACTION_CONNECT_SENT,
         self::ACTION_ACCEPTED,
         self::ACTION_DM_SENT,
+        self::ACTION_FOLLOW_SENT,
+        self::ACTION_LIKES_SENT,
+        self::ACTION_COMMENT_SENT,
+        self::ACTION_LEVEL_LOCKED,
         self::ACTION_REPLY_RECEIVED,
         self::ACTION_SKIPPED,
         self::ACTION_FAILED,
@@ -36,6 +48,11 @@ class LinkedinOutreachEvent extends Model
     ];
 
     protected $guarded = ['id'];
+
+    protected $attributes = [
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'default',
+    ];
 
     protected $casts = [
         'step' => 'integer',

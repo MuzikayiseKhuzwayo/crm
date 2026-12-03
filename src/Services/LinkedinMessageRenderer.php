@@ -33,11 +33,12 @@ class LinkedinMessageRenderer
      *     max_length: int
      * }
      */
-    public function renderWithMetadata(LinkedinTemplate $template, LinkedinCampaignRecipient $recipient): array
+    public function renderWithMetadata(LinkedinTemplate $template, LinkedinCampaignRecipient $recipient, ?int $spintaxSeed = null): array
     {
         $variables = $this->extractVariables($recipient);
+        $seed = $spintaxSeed ?? $this->seedForRecipient($recipient, (string) $template->id);
 
-        return $this->renderBody((string) $template->body, $variables, $template->type);
+        return $this->renderBody((string) $template->body, $variables, $template->type, $seed);
     }
 
     /**
@@ -51,7 +52,7 @@ class LinkedinMessageRenderer
      *     max_length: int
      * }
      */
-    public function renderBody(string $body, array $variables, ?string $type = null): array
+    public function renderBody(string $body, array $variables, ?string $type = null, ?int $spintaxSeed = null): array
     {
         $rendered = (string) preg_replace_callback(
             '/\{\{\s*([a-zA-Z0-9_]+)(?:\|([^}]*))?\s*\}\}/',
@@ -65,6 +66,7 @@ class LinkedinMessageRenderer
             $body
         );
 
+        $rendered = $this->applySpintax($rendered, $spintaxSeed);
         $rendered = $this->normalizeWhitespace($rendered);
         $maxLength = $this->maxLengthForType($type);
         $originalLength = mb_strlen($rendered, 'UTF-8');
@@ -84,6 +86,60 @@ class LinkedinMessageRenderer
             'original_length' => $originalLength,
             'max_length' => $maxLength,
         ];
+    }
+
+    /**
+     * Resolve Spintax groups like `{Hey|Hi|Hello}` after variable substitution.
+     * Leaves single-braced non-spintax tokens (without `|`) untouched, supports nested
+     * groups safely with a bounded iteration cap, and produces deterministic output when
+     * `$seed` is provided.
+     */
+    public function applySpintax(string $text, ?int $seed = null): string
+    {
+        if (! str_contains($text, '{') || ! str_contains($text, '|')) {
+            return $text;
+        }
+
+        $groupIndex = 0;
+        $maxPasses = 8;
+
+        for ($pass = 0; $pass < $maxPasses; $pass++) {
+            $replaced = false;
+
+            $text = (string) preg_replace_callback(
+                '/\{([^{}]*\|[^{}]*)\}/',
+                function (array $matches) use ($seed, &$groupIndex, &$replaced): string {
+                    $replaced = true;
+                    $options = explode('|', $matches[1]);
+                    $count = count($options);
+
+                    if ($seed !== null) {
+                        $hash = crc32($seed.':'.$groupIndex.':'.$matches[1]);
+                        $idx = (int) (sprintf('%u', $hash) % $count);
+                    } else {
+                        $idx = random_int(0, $count - 1);
+                    }
+
+                    $groupIndex++;
+
+                    return $options[$idx];
+                },
+                $text
+            );
+
+            if (! $replaced) {
+                break;
+            }
+        }
+
+        return $text;
+    }
+
+    public function seedForRecipient(LinkedinCampaignRecipient $recipient, string $salt = ''): int
+    {
+        $key = ($recipient->external_id ?: (string) $recipient->id).':'.$salt;
+
+        return (int) sprintf('%u', crc32($key));
     }
 
     /**

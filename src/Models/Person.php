@@ -74,6 +74,49 @@ class Person extends Model
         return str_starts_with($this->linkedin, 'http') ? $this->linkedin : 'https://'.$this->linkedin;
     }
 
+    public function getInstagramUrlAttribute(): ?string
+    {
+        return self::formatSocialUrl($this->instagram, 'https://instagram.com/');
+    }
+
+    public function getFacebookUrlAttribute(): ?string
+    {
+        return self::formatSocialUrl($this->facebook, 'https://facebook.com/');
+    }
+
+    public function getXUrlAttribute(): ?string
+    {
+        $raw = $this->x_handle ?: ($this->twitter ?? null);
+
+        return self::formatSocialUrl($raw, 'https://x.com/');
+    }
+
+    public function getSkoolUrlAttribute(): ?string
+    {
+        return self::formatSocialUrl($this->skool, 'https://www.skool.com/@');
+    }
+
+    protected static function formatSocialUrl(?string $value, string $baseUrl): ?string
+    {
+        $trimmed = trim((string) ($value ?? ''));
+
+        if ($trimmed === '') {
+            return null;
+        }
+
+        if (preg_match('#^https?://#i', $trimmed)) {
+            return $trimmed;
+        }
+
+        if (str_contains($trimmed, '.com/') || str_contains($trimmed, '.me/')) {
+            return 'https://'.ltrim($trimmed, '/');
+        }
+
+        $handle = ltrim($trimmed, '@/');
+
+        return $handle !== '' ? $baseUrl.$handle : null;
+    }
+
     /*public function setBirthdayAttribute($value)
     {
         if ($value) {

@@ -35,6 +35,7 @@ use VentureDrake\LaravelCrm\Console\LaravelCrmEncrypt;
 use VentureDrake\LaravelCrm\Console\LaravelCrmFields;
 use VentureDrake\LaravelCrm\Console\LaravelCrmGeneratePlaybookTasks;
 use VentureDrake\LaravelCrm\Console\LaravelCrmImportLinkedinLeads;
+use VentureDrake\LaravelCrm\Console\LaravelCrmImportOutreachLeads;
 use VentureDrake\LaravelCrm\Console\LaravelCrmInitRelayBaskets;
 use VentureDrake\LaravelCrm\Console\LaravelCrmInstall;
 use VentureDrake\LaravelCrm\Console\LaravelCrmLabels;
@@ -55,6 +56,7 @@ use VentureDrake\LaravelCrm\Console\LaravelCrmUpdate;
 use VentureDrake\LaravelCrm\Console\LaravelCrmUpgrade;
 use VentureDrake\LaravelCrm\Console\LaravelCrmV2;
 use VentureDrake\LaravelCrm\Console\LaravelCrmXero;
+use VentureDrake\LaravelCrm\Contracts\OutreachCommentDrafterInterface;
 use VentureDrake\LaravelCrm\Http\Controllers\AgentTelegramWebhookController;
 use VentureDrake\LaravelCrm\Http\Livewire\Components\LiveCall;
 use VentureDrake\LaravelCrm\Http\Livewire\Components\LiveFile;
@@ -474,6 +476,7 @@ use VentureDrake\LaravelCrm\Policies\TaxRatePolicy;
 use VentureDrake\LaravelCrm\Policies\TeamPolicy;
 use VentureDrake\LaravelCrm\Policies\UserPolicy;
 use VentureDrake\LaravelCrm\Services\AccountRelayService;
+use VentureDrake\LaravelCrm\Services\OutreachCommentDrafter;
 use VentureDrake\LaravelCrm\Services\SettingService;
 use VentureDrake\LaravelCrm\Services\SystemCheckService;
 use VentureDrake\LaravelCrm\Support\Modules;
@@ -957,6 +960,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
                 LaravelCrmSeedLinkedinTasks::class,
                 LaravelCrmSetupLeadPipeline::class,
                 LaravelCrmImportLinkedinLeads::class,
+                LaravelCrmImportOutreachLeads::class,
                 LaravelCrmSyncLeadStages::class,
                 LaravelCrmSyncLeadsFromSqlite::class,
                 LaravelCrmPruneTemplateLeads::class,
@@ -1390,6 +1394,8 @@ class LaravelCrmServiceProvider extends ServiceProvider
         $this->app->singleton(AccountRelayService::class, function () {
             return new AccountRelayService;
         });
+
+        $this->app->bind(OutreachCommentDrafterInterface::class, OutreachCommentDrafter::class);
 
         $this->app->register(LaravelCrmEventServiceProvider::class);
     }

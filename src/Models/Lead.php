@@ -228,6 +228,76 @@ class Lead extends Model
         return $this->person?->linkedin_url;
     }
 
+    public function getInstagramUrlAttribute(): ?string
+    {
+        if ($this->instagram) {
+            return self::formatSocialUrl($this->instagram, 'https://instagram.com/');
+        }
+
+        return $this->person?->instagram_url;
+    }
+
+    public function getFacebookUrlAttribute(): ?string
+    {
+        if ($this->facebook) {
+            return self::formatSocialUrl($this->facebook, 'https://facebook.com/');
+        }
+
+        return $this->person?->facebook_url;
+    }
+
+    public function getXUrlAttribute(): ?string
+    {
+        $raw = $this->x_handle ?: ($this->twitter ?? null);
+
+        if ($raw) {
+            return self::formatSocialUrl($raw, 'https://x.com/');
+        }
+
+        return $this->person?->x_url;
+    }
+
+    public function getSkoolUrlAttribute(): ?string
+    {
+        if ($this->skool) {
+            return self::formatSocialUrl($this->skool, 'https://www.skool.com/@');
+        }
+
+        return $this->person?->skool_url;
+    }
+
+    public function profileUrlForPlatform(string $platform): ?string
+    {
+        return match (strtolower(trim($platform))) {
+            LinkedinCampaign::PLATFORM_INSTAGRAM => $this->instagram_url,
+            LinkedinCampaign::PLATFORM_FACEBOOK => $this->facebook_url,
+            LinkedinCampaign::PLATFORM_X => $this->x_url,
+            LinkedinCampaign::PLATFORM_SKOOL => $this->skool_url,
+            default => $this->linkedin_url,
+        };
+    }
+
+    protected static function formatSocialUrl(?string $value, string $baseUrl): ?string
+    {
+        $trimmed = trim((string) ($value ?? ''));
+
+        if ($trimmed === '') {
+            return null;
+        }
+
+        if (preg_match('#^https?://#i', $trimmed)) {
+            return $trimmed;
+        }
+
+        if (str_contains($trimmed, '.com/') || str_contains($trimmed, '.me/')) {
+            return 'https://'.ltrim($trimmed, '/');
+        }
+
+        $handle = ltrim($trimmed, '@/');
+
+        return $handle !== '' ? $baseUrl.$handle : null;
+    }
+
     /**
      * Retrieve the model for a bound value supporting ID, lead_id (e.g. TFA-L4711), LD- prefix, or external_id.
      */

@@ -1,5 +1,5 @@
 <div class="crm-content">
-    <x-mary-header title="{{ $campaign->name }}" subtitle="{{ ucfirst(str_replace('_', ' ', $campaign->status)) }} · {{ count($campaign->sequence_steps ?? []) }} steps · {{ $campaign->timezone }}">
+    <x-mary-header title="{{ $campaign->name }}" subtitle="{{ strtoupper($campaign->effectivePlatform()) }} · {{ $campaign->effectiveAccountKey() }} · {{ ucfirst(str_replace('_', ' ', $campaign->status)) }} · {{ count($campaign->sequence_steps ?? []) }} steps · {{ $campaign->timezone }}">
         <x-slot:actions>
             @can('update', $campaign)
                 <x-mary-button
@@ -153,9 +153,15 @@
                                         @if($organization)
                                             <span>{{ $organization->name }}</span>
                                         @endif
-                                        <a href="{{ $recipient->linkedin_url }}" target="_blank" rel="noopener noreferrer" class="link link-primary font-mono">
-                                            /in/{{ $recipient->normalized_linkedin_slug }}
-                                        </a>
+                                        @php
+                                            $recipientProfileUrl = $recipient->resolvedProfileUrl();
+                                            $recipientHandle = $recipient->resolvedNormalizedHandle();
+                                        @endphp
+                                        @if($recipientProfileUrl)
+                                            <a href="{{ $recipientProfileUrl }}" target="_blank" rel="noopener noreferrer" class="link link-primary font-mono">
+                                                {{ ($recipient->platform ?: 'linkedin') === 'linkedin' ? '/in/'.$recipientHandle : '@'.$recipientHandle }}
+                                            </a>
+                                        @endif
                                     </div>
                                 </td>
                                 <td>

@@ -7,8 +7,10 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use RuntimeException;
+use VentureDrake\LaravelCrm\Contracts\OutreachCommentDrafterInterface;
 use VentureDrake\LaravelCrm\Http\Requests\Api\V2\ClaimLinkedinTaskRequest;
 use VentureDrake\LaravelCrm\Http\Requests\Api\V2\CompleteLinkedinTaskRequest;
+use VentureDrake\LaravelCrm\Http\Requests\Api\V2\DraftOutreachCommentRequest;
 use VentureDrake\LaravelCrm\Http\Requests\Api\V2\FailLinkedinTaskRequest;
 use VentureDrake\LaravelCrm\Http\Requests\Api\V2\ResetLinkedinCircuitBreakerRequest;
 use VentureDrake\LaravelCrm\Http\Requests\Api\V2\SyncLinkedinInboxRequest;
@@ -18,13 +20,19 @@ use VentureDrake\LaravelCrm\Models\LinkedinOutreachMessage;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 use VentureDrake\LaravelCrm\Services\LinkedinOutreachService;
 use VentureDrake\LaravelCrm\Services\LinkedinSafetyGovernor;
+use VentureDrake\LaravelCrm\Services\OutreachCommentDrafter;
 
 class LinkedinOutreachController extends ApiController
 {
+    private OutreachCommentDrafterInterface $commentDrafter;
+
     public function __construct(
         private LinkedinOutreachService $outreachService,
-        private LinkedinSafetyGovernor $safetyGovernor
-    ) {}
+        private LinkedinSafetyGovernor $safetyGovernor,
+        ?OutreachCommentDrafterInterface $commentDrafter = null
+    ) {
+        $this->commentDrafter = $commentDrafter ?? new OutreachCommentDrafter;
+    }
 
     public function status(Request $request): JsonResponse
     {
@@ -32,24 +40,26 @@ class LinkedinOutreachController extends ApiController
         $teamId = $this->resolveTeamId($request);
         $workerId = $request->query('worker_id');
         $heartbeatAt = null;
+        $accountKey = $this->resolveAccountKeyFilter($request, $request->query('account_key'));
+        $platforms = $this->resolvePlatformsFilter($request, $request->query('platforms'));
 
         if (is_string($workerId) && trim($workerId) !== '') {
             $workerId = trim($workerId);
             $heartbeatAt = $now;
 
-            $this->teamCampaignsQuery($teamId)
+            $this->scopedCampaignsQuery($teamId, $accountKey, $platforms)
                 ->where('status', LinkedinCampaign::STATUS_ACTIVE)
                 ->update(['last_worker_heartbeat_at' => $now]);
         } else {
             $workerId = null;
         }
 
-        $activeCampaigns = $this->teamCampaignsQuery($teamId)
+        $activeCampaigns = $this->scopedCampaignsQuery($teamId, $accountKey, $platforms)
             ->where('status', LinkedinCampaign::STATUS_ACTIVE)
             ->orderBy('id')
             ->get();
 
-        $circuitBrokenCampaign = $this->teamCampaignsQuery($teamId)
+        $circuitBrokenCampaign = $this->scopedCampaignsQuery($teamId, $accountKey, $platforms)
             ->where('status', LinkedinCampaign::STATUS_CIRCUIT_BROKEN)
             ->orderByDesc('circuit_broken_at')
             ->first();
@@ -91,21 +101,32 @@ class LinkedinOutreachController extends ApiController
             }
         }
 
-        $remainingToday = ['connect' => 0, 'dm' => 0];
+        $remainingToday = [
+            'connect' => 0,
+            'dm' => 0,
+            'follow' => 0,
+            'like_posts' => 0,
+            'comment' => 0,
+        ];
         $anyAllowed = false;
         $earliestNextEligible = null;
-        $evaluatedActions = $actionFilter !== null ? [$actionFilter] : ['connect', 'dm'];
+        $evaluatedActions = $actionFilter !== null
+            ? [$actionFilter]
+            : LinkedinOutreachService::SUPPORTED_ACTIONS;
 
         foreach ($activeCampaigns as $campaign) {
-            $connectEval = $this->safetyGovernor->evaluate($campaign, 'connect', $now);
-            $dmEval = $this->safetyGovernor->evaluate($campaign, 'dm', $now);
+            $evalsByAction = [];
+            foreach (LinkedinOutreachService::SUPPORTED_ACTIONS as $action) {
+                $eval = $this->safetyGovernor->evaluate($campaign, $action, $now);
+                $evalsByAction[$action] = $eval;
+                $remainingToday[$action] = max($remainingToday[$action], (int) ($eval['remaining_today'][$action] ?? 0));
+            }
 
-            $remainingToday['connect'] = max($remainingToday['connect'], $connectEval['remaining_today']['connect']);
-            $remainingToday['dm'] = max($remainingToday['dm'], $dmEval['remaining_today']['dm']);
-
-            $evalsByAction = ['connect' => $connectEval, 'dm' => $dmEval];
             foreach ($evaluatedActions as $action) {
-                $eval = $evalsByAction[$action];
+                $eval = $evalsByAction[$action] ?? null;
+                if (! $eval) {
+                    continue;
+                }
                 if ($eval['allowed']) {
                     $anyAllowed = true;
                 }
@@ -117,14 +138,29 @@ class LinkedinOutreachController extends ApiController
             }
         }
 
+        $responseRemainingToday = $this->isLegacyLinkedinRoute($request)
+            ? [
+                'connect' => $remainingToday['connect'],
+                'dm' => $remainingToday['dm'],
+            ]
+            : $remainingToday;
+
         return response()->json([
             'data' => [
                 'worker_id' => $workerId,
+                'account_key' => $accountKey,
+                'platforms' => $platforms,
                 'heartbeat_at' => $heartbeatAt?->toIso8601String(),
                 'active_campaigns_count' => $activeCampaigns->count(),
                 'active_campaigns' => $activeCampaigns->map(fn (LinkedinCampaign $campaign): array => [
                     'id' => $campaign->external_id,
                     'name' => $campaign->name,
+                    'platform' => $campaign->effectivePlatform(),
+                    'account_key' => $campaign->effectiveAccountKey(),
+                    'brand_persona' => $campaign->brand_persona,
+                    'community_url' => $campaign->community_url,
+                    'warmup_enabled' => (bool) $campaign->warmup_enabled,
+                    'warmup_cap_percent' => (int) $campaign->warmup_cap_percent,
                     'status' => $campaign->status,
                     'total_recipients' => (int) $campaign->total_recipients,
                     'connects_sent_count' => (int) $campaign->connects_sent_count,
@@ -135,11 +171,14 @@ class LinkedinOutreachController extends ApiController
                     'last_worker_heartbeat_at' => $campaign->last_worker_heartbeat_at?->toIso8601String(),
                 ])->values()->all(),
                 'due_tasks_count' => $dueTasksCount,
-                'remaining_today' => $remainingToday,
+                'remaining_today' => $responseRemainingToday,
                 'limits' => $activeCampaigns->isEmpty() ? null : [
                     'daily_connect_limit' => (int) $activeCampaigns->max('daily_connect_limit'),
                     'weekly_connect_limit' => (int) $activeCampaigns->max('weekly_connect_limit'),
                     'daily_dm_limit' => (int) $activeCampaigns->max('daily_dm_limit'),
+                    'daily_follow_limit' => (int) $activeCampaigns->max('daily_follow_limit'),
+                    'daily_like_limit' => (int) $activeCampaigns->max('daily_like_limit'),
+                    'daily_comment_limit' => (int) $activeCampaigns->max('daily_comment_limit'),
                     'min_delay_seconds' => (int) $activeCampaigns->min('min_delay_seconds'),
                 ],
                 'next_eligible_at' => $anyAllowed ? null : $earliestNextEligible?->toIso8601String(),
@@ -154,12 +193,16 @@ class LinkedinOutreachController extends ApiController
         $teamId = $this->resolveTeamId($request);
         $validated = $request->validated();
         $actionFilter = $this->normalizeActionFilter($validated['action_filter'] ?? null);
+        $accountKey = $this->resolveAccountKeyFilter($request, $validated['account_key'] ?? null);
+        $platforms = $this->resolvePlatformsFilter($request, $validated['platforms'] ?? null);
 
         $task = $this->outreachService->claimNextTask(
             $teamId,
             $validated['worker_id'],
             (int) ($validated['lease_seconds'] ?? 300),
-            $actionFilter
+            $actionFilter,
+            $accountKey,
+            $platforms
         );
 
         if ($task !== null) {
@@ -168,7 +211,7 @@ class LinkedinOutreachController extends ApiController
 
         return response()->json([
             'data' => null,
-            'meta' => $this->resolveIneligibleMeta($teamId, $actionFilter),
+            'meta' => $this->resolveIneligibleMeta($teamId, $actionFilter, $accountKey, $platforms),
         ]);
     }
 
@@ -247,11 +290,16 @@ class LinkedinOutreachController extends ApiController
         $teamId = $this->resolveTeamId($request);
         $validated = $request->validated();
 
+        $platform = $validated['platform'] ?? ($this->isLegacyLinkedinRoute($request) ? LinkedinCampaign::PLATFORM_LINKEDIN : null);
+        $accountKey = $this->resolveAccountKeyFilter($request, $validated['account_key'] ?? null);
+
         $counts = $this->outreachService->syncInboxEvents(
             $teamId,
             $validated['accepted_slugs'] ?? [],
             $validated['replies'] ?? [],
-            $validated['outbound'] ?? []
+            $validated['outbound'] ?? [],
+            $platform,
+            $accountKey
         );
 
         return response()->json([
@@ -271,11 +319,21 @@ class LinkedinOutreachController extends ApiController
         $resume = (bool) ($validated['resume'] ?? false);
         $targetStatus = $resume ? LinkedinCampaign::STATUS_ACTIVE : LinkedinCampaign::STATUS_PAUSED;
 
+        $platform = $validated['platform'] ?? ($this->isLegacyLinkedinRoute($request) ? LinkedinCampaign::PLATFORM_LINKEDIN : null);
+        $accountKey = $this->resolveAccountKeyFilter($request, $validated['account_key'] ?? null);
+
         $query = $this->teamCampaignsQuery($teamId)
             ->where('status', LinkedinCampaign::STATUS_CIRCUIT_BROKEN);
 
         if (! empty($validated['campaign_id'])) {
             $query->where('external_id', $validated['campaign_id']);
+        } else {
+            if ($platform !== null && $platform !== '') {
+                $query->where('platform', strtolower($platform));
+            }
+            if ($accountKey !== null && $accountKey !== '') {
+                $query->where('account_key', $accountKey);
+            }
         }
 
         $campaigns = $query->get();
@@ -295,6 +353,8 @@ class LinkedinOutreachController extends ApiController
                 'campaigns' => $campaigns->map(fn (LinkedinCampaign $campaign): array => [
                     'id' => $campaign->external_id,
                     'name' => $campaign->name,
+                    'platform' => $campaign->effectivePlatform(),
+                    'account_key' => $campaign->effectiveAccountKey(),
                     'status' => $campaign->status,
                 ])->values()->all(),
             ],
@@ -308,18 +368,34 @@ class LinkedinOutreachController extends ApiController
             'daily_connect_limit' => ['sometimes', 'integer', 'min:1', 'max:200'],
             'weekly_connect_limit' => ['sometimes', 'integer', 'min:1', 'max:1000'],
             'daily_dm_limit' => ['sometimes', 'integer', 'min:1', 'max:500'],
+            'daily_follow_limit' => ['sometimes', 'integer', 'min:1', 'max:500'],
+            'daily_like_limit' => ['sometimes', 'integer', 'min:1', 'max:1000'],
+            'daily_comment_limit' => ['sometimes', 'integer', 'min:1', 'max:200'],
+            'warmup_enabled' => ['sometimes', 'boolean'],
+            'warmup_cap_percent' => ['sometimes', 'integer', 'min:1', 'max:100'],
             'min_delay_seconds' => ['sometimes', 'integer', 'min:0', 'max:3600'],
             'campaign_id' => ['nullable', 'string'],
+            'platform' => ['nullable', 'string', 'in:'.implode(',', LinkedinCampaign::PLATFORMS)],
+            'account_key' => ['nullable', 'string', 'max:64'],
         ]);
 
         $updates = array_intersect_key($validated, array_flip([
             'daily_connect_limit',
             'weekly_connect_limit',
             'daily_dm_limit',
+            'daily_follow_limit',
+            'daily_like_limit',
+            'daily_comment_limit',
+            'warmup_enabled',
+            'warmup_cap_percent',
             'min_delay_seconds',
         ]));
 
-        $query = $this->teamCampaignsQuery($teamId);
+        $platform = $validated['platform'] ?? ($this->isLegacyLinkedinRoute($request) ? LinkedinCampaign::PLATFORM_LINKEDIN : null);
+        $accountKey = $this->resolveAccountKeyFilter($request, $validated['account_key'] ?? null);
+        $platforms = $platform ? [strtolower($platform)] : null;
+
+        $query = $this->scopedCampaignsQuery($teamId, $accountKey, $platforms);
         if (! empty($validated['campaign_id'])) {
             $query->where('external_id', $validated['campaign_id']);
         } else {
@@ -339,16 +415,22 @@ class LinkedinOutreachController extends ApiController
         }
 
         $now = now();
-        $activeCampaigns = $this->teamCampaignsQuery($teamId)
+        $activeCampaigns = $this->scopedCampaignsQuery($teamId, $accountKey, $platforms)
             ->where('status', LinkedinCampaign::STATUS_ACTIVE)
             ->get();
 
-        $remainingToday = ['connect' => 0, 'dm' => 0];
+        $remainingToday = [
+            'connect' => 0,
+            'dm' => 0,
+            'follow' => 0,
+            'like_posts' => 0,
+            'comment' => 0,
+        ];
         foreach ($activeCampaigns as $campaign) {
-            $connectEval = $this->safetyGovernor->evaluate($campaign, 'connect', $now);
-            $dmEval = $this->safetyGovernor->evaluate($campaign, 'dm', $now);
-            $remainingToday['connect'] = max($remainingToday['connect'], $connectEval['remaining_today']['connect']);
-            $remainingToday['dm'] = max($remainingToday['dm'], $dmEval['remaining_today']['dm']);
+            foreach (LinkedinOutreachService::SUPPORTED_ACTIONS as $action) {
+                $eval = $this->safetyGovernor->evaluate($campaign, $action, $now);
+                $remainingToday[$action] = max($remainingToday[$action], (int) ($eval['remaining_today'][$action] ?? 0));
+            }
         }
 
         $source = $activeCampaigns->isNotEmpty() ? $activeCampaigns : $campaigns;
@@ -360,9 +442,41 @@ class LinkedinOutreachController extends ApiController
                     'daily_connect_limit' => (int) ($source->max('daily_connect_limit') ?? ($updates['daily_connect_limit'] ?? 0)),
                     'weekly_connect_limit' => (int) ($source->max('weekly_connect_limit') ?? ($updates['weekly_connect_limit'] ?? 0)),
                     'daily_dm_limit' => (int) ($source->max('daily_dm_limit') ?? ($updates['daily_dm_limit'] ?? 0)),
+                    'daily_follow_limit' => (int) ($source->max('daily_follow_limit') ?? ($updates['daily_follow_limit'] ?? 0)),
+                    'daily_like_limit' => (int) ($source->max('daily_like_limit') ?? ($updates['daily_like_limit'] ?? 0)),
+                    'daily_comment_limit' => (int) ($source->max('daily_comment_limit') ?? ($updates['daily_comment_limit'] ?? 0)),
                     'min_delay_seconds' => (int) ($source->min('min_delay_seconds') ?? ($updates['min_delay_seconds'] ?? 0)),
                 ],
                 'remaining_today' => $remainingToday,
+            ],
+        ]);
+    }
+
+    public function draftComment(DraftOutreachCommentRequest $request): JsonResponse
+    {
+        $validated = $request->validated();
+
+        $recipient = LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->where('external_id', $validated['recipient_external_id'])
+            ->firstOrFail();
+
+        $this->ensureRecipientInTeam($request, $recipient);
+
+        $platform = strtolower((string) ($validated['platform'] ?? $recipient->platform ?? LinkedinCampaign::PLATFORM_LINKEDIN));
+
+        $result = $this->commentDrafter->draft(
+            $recipient,
+            $platform,
+            $validated['post_text'],
+            $validated['post_author'] ?? null,
+            $validated['post_url'] ?? null
+        );
+
+        return response()->json([
+            'data' => [
+                'draft' => $result['draft'],
+                'persona' => $result['persona'],
+                'source' => $result['source'],
             ],
         ]);
     }
@@ -392,18 +506,23 @@ class LinkedinOutreachController extends ApiController
     }
 
     /**
+     * @param  array<int, string>|null  $platforms
      * @return array{reason: string, next_eligible_at: ?string}
      */
-    protected function resolveIneligibleMeta(?int $teamId, ?string $actionFilter = null): array
-    {
+    protected function resolveIneligibleMeta(
+        ?int $teamId,
+        ?string $actionFilter = null,
+        ?string $accountKey = null,
+        ?array $platforms = null
+    ): array {
         $now = now();
 
-        $activeCampaigns = $this->teamCampaignsQuery($teamId)
+        $activeCampaigns = $this->scopedCampaignsQuery($teamId, $accountKey, $platforms)
             ->where('status', LinkedinCampaign::STATUS_ACTIVE)
             ->get();
 
         if ($activeCampaigns->isEmpty()) {
-            $hasCircuitBroken = $this->teamCampaignsQuery($teamId)
+            $hasCircuitBroken = $this->scopedCampaignsQuery($teamId, $accountKey, $platforms)
                 ->where('status', LinkedinCampaign::STATUS_CIRCUIT_BROKEN)
                 ->exists();
 
@@ -449,7 +568,9 @@ class LinkedinOutreachController extends ApiController
             }
         }
 
-        $evaluatedActions = $actionFilter !== null ? [$actionFilter] : ['connect', 'dm'];
+        $evaluatedActions = $actionFilter !== null
+            ? [$actionFilter]
+            : LinkedinOutreachService::SUPPORTED_ACTIONS;
         $blockedReason = null;
         $earliestBlockedAt = null;
 
@@ -532,7 +653,64 @@ class LinkedinOutreachController extends ApiController
 
         $normalized = strtolower(trim($value));
 
-        return in_array($normalized, ['connect', 'dm'], true) ? $normalized : null;
+        if ($normalized === '' || $normalized === 'all') {
+            return null;
+        }
+
+        return in_array($normalized, LinkedinOutreachService::SUPPORTED_ACTIONS, true) ? $normalized : null;
+    }
+
+    protected function isLegacyLinkedinRoute(Request $request): bool
+    {
+        return (bool) ($request->route()?->defaults['legacy_linkedin'] ?? false);
+    }
+
+    protected function resolveAccountKeyFilter(Request $request, mixed $raw): ?string
+    {
+        if (is_string($raw) && trim($raw) !== '') {
+            return trim($raw);
+        }
+
+        return $this->isLegacyLinkedinRoute($request) ? 'default' : null;
+    }
+
+    /**
+     * @return array<int, string>|null
+     */
+    protected function resolvePlatformsFilter(Request $request, mixed $raw): ?array
+    {
+        $items = [];
+
+        if (is_array($raw)) {
+            $items = $raw;
+        } elseif (is_string($raw) && trim($raw) !== '') {
+            $items = explode(',', $raw);
+        }
+
+        $valid = [];
+        foreach ($items as $item) {
+            $p = strtolower(trim((string) $item));
+            if ($p !== '' && in_array($p, LinkedinCampaign::PLATFORMS, true)) {
+                $valid[] = $p;
+            }
+        }
+
+        if (! empty($valid)) {
+            return array_values(array_unique($valid));
+        }
+
+        return $this->isLegacyLinkedinRoute($request) ? [LinkedinCampaign::PLATFORM_LINKEDIN] : null;
+    }
+
+    /**
+     * @param  array<int, string>|null  $platforms
+     * @return Builder<LinkedinCampaign>
+     */
+    protected function scopedCampaignsQuery(?int $teamId, ?string $accountKey = null, ?array $platforms = null): Builder
+    {
+        return $this->teamCampaignsQuery($teamId)
+            ->when($accountKey !== null && $accountKey !== '', fn (Builder $q) => $q->where('account_key', $accountKey))
+            ->when(! empty($platforms), fn (Builder $q) => $q->whereIn('platform', $platforms));
     }
 
     /**
@@ -549,10 +727,13 @@ class LinkedinOutreachController extends ApiController
 
         return [
             'id' => $recipient->external_id,
+            'platform' => $recipient->platform ?: LinkedinCampaign::PLATFORM_LINKEDIN,
+            'profile_url' => $recipient->resolvedProfileUrl(),
             'status' => $recipient->status,
             'current_step' => (int) $recipient->current_step,
             'lead_stage' => $recipient->lead?->pipelineStage?->name,
             'outbound_messages_count' => $outboundCount,
+            'metadata' => $recipient->metadata,
             'connect_sent_at' => $recipient->connect_sent_at?->toIso8601String(),
             'connected_at' => $recipient->connected_at?->toIso8601String(),
             'last_dm_sent_at' => $recipient->last_dm_sent_at?->toIso8601String(),

@@ -10,6 +10,18 @@ trait HasSequenceAndSafetyForm
 {
     public string $name = '';
 
+    public string $platform = LinkedinCampaign::PLATFORM_LINKEDIN;
+
+    public string $account_key = 'default';
+
+    public string $brand_persona = '';
+
+    public string $community_url = '';
+
+    public bool $warmup_enabled = false;
+
+    public int $warmup_cap_percent = 40;
+
     public string $status = LinkedinCampaign::STATUS_DRAFT;
 
     /** @var array<int, array<string, mixed>> */
@@ -20,6 +32,12 @@ trait HasSequenceAndSafetyForm
     public int $daily_dm_limit = 30;
 
     public int $weekly_connect_limit = 80;
+
+    public int $daily_follow_limit = 30;
+
+    public int $daily_like_limit = 60;
+
+    public int $daily_comment_limit = 15;
 
     public int $min_delay_seconds = 180;
 
@@ -64,10 +82,19 @@ trait HasSequenceAndSafetyForm
     protected function fillFormFromCampaign(LinkedinCampaign $campaign): void
     {
         $this->name = (string) $campaign->name;
+        $this->platform = $campaign->effectivePlatform();
+        $this->account_key = $campaign->effectiveAccountKey();
+        $this->brand_persona = (string) ($campaign->brand_persona ?? '');
+        $this->community_url = (string) ($campaign->community_url ?? '');
+        $this->warmup_enabled = (bool) $campaign->warmup_enabled;
+        $this->warmup_cap_percent = (int) ($campaign->warmup_cap_percent ?: 40);
         $this->status = (string) $campaign->status;
         $this->daily_connect_limit = (int) $campaign->daily_connect_limit;
         $this->daily_dm_limit = (int) $campaign->daily_dm_limit;
         $this->weekly_connect_limit = (int) $campaign->weekly_connect_limit;
+        $this->daily_follow_limit = (int) ($campaign->daily_follow_limit ?? 30);
+        $this->daily_like_limit = (int) ($campaign->daily_like_limit ?? 60);
+        $this->daily_comment_limit = (int) ($campaign->daily_comment_limit ?? 15);
         $this->min_delay_seconds = (int) $campaign->min_delay_seconds;
         $this->max_delay_seconds = (int) $campaign->max_delay_seconds;
         $this->active_days = array_values(array_map('intval', is_array($campaign->active_days) ? $campaign->active_days : [1, 2, 3, 4, 5]));
@@ -87,6 +114,9 @@ trait HasSequenceAndSafetyForm
                     'delay_hours' => (int) ($step['delay_hours'] ?? ($idx === 0 ? 0 : 24)),
                     'template_id' => ! empty($step['template_id']) ? (int) $step['template_id'] : null,
                     'body' => (string) ($step['body'] ?? ''),
+                    'count' => isset($step['count']) ? (int) $step['count'] : null,
+                    'tone' => isset($step['tone']) ? (string) $step['tone'] : null,
+                    'prompt_hint' => isset($step['prompt_hint']) ? (string) $step['prompt_hint'] : null,
                 ];
             }, $steps, array_keys($steps)));
         }
@@ -96,16 +126,26 @@ trait HasSequenceAndSafetyForm
     {
         $nextNumber = count($this->sequence_steps) + 1;
 
-        if ($nextNumber === 1) {
-            $action = 'connect';
+        if ($nextNumber === 1 && $action === 'follow_up') {
+            $action = $this->platform === LinkedinCampaign::PLATFORM_LINKEDIN ? 'connect' : 'follow';
         }
+
+        $defaultDelay = match ($action) {
+            'connect', 'follow' => $nextNumber === 1 ? 0 : 24,
+            'like_posts', 'comment' => $nextNumber === 1 ? 0 : 12,
+            'dm' => 4,
+            default => 72,
+        };
 
         $this->sequence_steps[] = [
             'step' => $nextNumber,
             'action' => $action,
-            'delay_hours' => $action === 'connect' ? 0 : ($action === 'dm' ? 4 : 72),
+            'delay_hours' => $defaultDelay,
             'template_id' => null,
             'body' => '',
+            'count' => $action === 'like_posts' ? 3 : null,
+            'tone' => null,
+            'prompt_hint' => null,
         ];
     }
 
@@ -184,6 +224,19 @@ trait HasSequenceAndSafetyForm
                 $item['body'] = $body;
             }
 
+            if ($item['action'] === 'like_posts' && ! empty($step['count'])) {
+                $item['count'] = max(1, (int) $step['count']);
+            }
+
+            if ($item['action'] === 'comment') {
+                if (! empty($step['tone'])) {
+                    $item['tone'] = trim((string) $step['tone']);
+                }
+                if (! empty($step['prompt_hint'])) {
+                    $item['prompt_hint'] = trim((string) $step['prompt_hint']);
+                }
+            }
+
             $normalized[] = $item;
         }
 
@@ -197,10 +250,13 @@ trait HasSequenceAndSafetyForm
     {
         return [
             'sequence_steps' => 'required|array|min:1',
-            'sequence_steps.*.action' => 'required|in:connect,dm,follow_up',
+            'sequence_steps.*.action' => 'required|in:connect,follow,like_posts,comment,dm,follow_up',
             'sequence_steps.*.delay_hours' => 'required|integer|min:0|max:2160',
             'sequence_steps.*.template_id' => 'nullable|integer',
             'sequence_steps.*.body' => 'nullable|string|max:8000',
+            'sequence_steps.*.count' => 'nullable|integer|min:1|max:20',
+            'sequence_steps.*.tone' => 'nullable|string|max:64',
+            'sequence_steps.*.prompt_hint' => 'nullable|string|max:500',
         ];
     }
 
@@ -211,9 +267,18 @@ trait HasSequenceAndSafetyForm
     {
         return [
             'name' => 'required|string|max:255',
+            'platform' => 'required|in:'.implode(',', LinkedinCampaign::PLATFORMS),
+            'account_key' => 'required|string|max:64',
+            'brand_persona' => 'nullable|string|max:64',
+            'community_url' => 'nullable|string|max:255',
+            'warmup_enabled' => 'boolean',
+            'warmup_cap_percent' => 'required|integer|min:1|max:100',
             'daily_connect_limit' => 'required|integer|min:1|max:100',
             'daily_dm_limit' => 'required|integer|min:1|max:200',
             'weekly_connect_limit' => 'required|integer|min:1|max:500',
+            'daily_follow_limit' => 'required|integer|min:1|max:500',
+            'daily_like_limit' => 'required|integer|min:1|max:1000',
+            'daily_comment_limit' => 'required|integer|min:1|max:200',
             'min_delay_seconds' => 'required|integer|min:10|max:3600',
             'max_delay_seconds' => 'required|integer|gte:min_delay_seconds|max:7200',
             'active_days' => 'required|array|min:1',
@@ -230,9 +295,38 @@ trait HasSequenceAndSafetyForm
     public function stepActionOptions(): array
     {
         return [
-            ['id' => 'connect', 'name' => 'Send Connection Request'],
+            ['id' => 'connect', 'name' => 'Send Connection / Friend Request'],
+            ['id' => 'follow', 'name' => 'Follow Profile'],
+            ['id' => 'like_posts', 'name' => 'Like Recent Posts'],
+            ['id' => 'comment', 'name' => 'Post AI Comment'],
             ['id' => 'dm', 'name' => 'Send Direct Message (DM)'],
             ['id' => 'follow_up', 'name' => 'Send Follow-up Message'],
+        ];
+    }
+
+    /**
+     * @return array<int, array{id: string, name: string}>
+     */
+    public function platformOptions(): array
+    {
+        return [
+            ['id' => LinkedinCampaign::PLATFORM_LINKEDIN, 'name' => 'LinkedIn'],
+            ['id' => LinkedinCampaign::PLATFORM_SKOOL, 'name' => 'Skool'],
+            ['id' => LinkedinCampaign::PLATFORM_X, 'name' => 'X (Twitter)'],
+            ['id' => LinkedinCampaign::PLATFORM_INSTAGRAM, 'name' => 'Instagram'],
+            ['id' => LinkedinCampaign::PLATFORM_FACEBOOK, 'name' => 'Facebook'],
+        ];
+    }
+
+    /**
+     * @return array<int, array{id: string, name: string}>
+     */
+    public function brandPersonaOptions(): array
+    {
+        return [
+            ['id' => '', 'name' => 'Default (Auto)'],
+            ['id' => LinkedinCampaign::PERSONA_DUBSTRATA, 'name' => 'Dubstrata (Quant / Market Microstructure)'],
+            ['id' => LinkedinCampaign::PERSONA_TECHFUSION_AUTOMATA, 'name' => 'Techfusion Automata (Systems & Automation)'],
         ];
     }
 

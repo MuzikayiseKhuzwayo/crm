@@ -53,7 +53,13 @@ test('safety governor allows active campaign within working hours and reports re
 
     expect($result['allowed'])->toBeTrue()
         ->and($result['reason'])->toBeNull()
-        ->and($result['remaining_today'])->toBe(['connect' => 10, 'dm' => 20])
+        ->and($result['remaining_today'])->toBe([
+            'connect' => 10,
+            'dm' => 20,
+            'follow' => 30,
+            'like_posts' => 60,
+            'comment' => 15,
+        ])
         ->and($result['next_eligible_at'])->toBeNull();
 });
 

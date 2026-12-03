@@ -58,6 +58,10 @@ class LeadEdit extends Component
         $this->user_owner_id = $lead->ownerUser->id ?? null;
         $this->lead_source_id = $lead->lead_source_id;
         $this->linkedin = $lead->linkedin;
+        $this->instagram = $lead->instagram;
+        $this->facebook = $lead->facebook;
+        $this->x_handle = $lead->x_handle;
+        $this->skool = $lead->skool;
         $this->twitter = $lead->twitter;
         $this->website = $lead->website;
 

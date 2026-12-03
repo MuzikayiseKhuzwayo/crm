@@ -31,10 +31,13 @@ Route::post('auth/token', [AuthController::class, 'issueToken'])
     ->middleware('throttle:6,1')
     ->name('laravel-crm.api.v2.auth.token.issue');
 
-// Allow unauthenticated CORS preflight for Chrome extension LinkedIn outreach clients.
+// Allow unauthenticated CORS preflight for Chrome extension outreach clients.
 Route::options('linkedin/{any}', fn () => response('', 204))
     ->where('any', '.*')
     ->name('laravel-crm.api.v2.linkedin.cors.preflight');
+Route::options('outreach/{any}', fn () => response('', 204))
+    ->where('any', '.*')
+    ->name('laravel-crm.api.v2.outreach.cors.preflight');
 
 Route::middleware(['auth:sanctum', 'crm-api', 'laravel-crm.api.team'])->group(function () {
     Route::get('auth/me', [AuthController::class, 'me'])
@@ -104,19 +107,44 @@ Route::middleware(['auth:sanctum', 'crm-api', 'laravel-crm.api.team'])->group(fu
     Route::get('system/health', [AutomationController::class, 'health'])
         ->name('laravel-crm.api.v2.system.health');
 
-    // LinkedIn Outreach Extension APIs
+    // LinkedIn Outreach Extension APIs (100% backward-compatible alias, defaults to platform=linkedin, account_key=default)
     Route::get('linkedin/status', [LinkedinOutreachController::class, 'status'])
+        ->defaults('legacy_linkedin', true)
         ->name('laravel-crm.api.v2.linkedin.status');
     Route::post('linkedin/tasks/claim', [LinkedinOutreachController::class, 'claim'])
+        ->defaults('legacy_linkedin', true)
         ->name('laravel-crm.api.v2.linkedin.tasks.claim');
     Route::post('linkedin/tasks/{recipient:external_id}/complete', [LinkedinOutreachController::class, 'complete'])
+        ->defaults('legacy_linkedin', true)
         ->name('laravel-crm.api.v2.linkedin.tasks.complete');
     Route::post('linkedin/tasks/{recipient:external_id}/fail', [LinkedinOutreachController::class, 'fail'])
+        ->defaults('legacy_linkedin', true)
         ->name('laravel-crm.api.v2.linkedin.tasks.fail');
     Route::post('linkedin/inbox/sync', [LinkedinOutreachController::class, 'syncInbox'])
+        ->defaults('legacy_linkedin', true)
         ->name('laravel-crm.api.v2.linkedin.inbox.sync');
     Route::post('linkedin/circuit-breaker/reset', [LinkedinOutreachController::class, 'resetCircuitBreaker'])
+        ->defaults('legacy_linkedin', true)
         ->name('laravel-crm.api.v2.linkedin.circuit_breaker.reset');
     Route::post('linkedin/limits', [LinkedinOutreachController::class, 'updateLimits'])
+        ->defaults('legacy_linkedin', true)
         ->name('laravel-crm.api.v2.linkedin.limits.update');
+
+    // Multi-Platform Outreach Extension APIs (LinkedIn, Skool, X, Instagram, Facebook)
+    Route::get('outreach/status', [LinkedinOutreachController::class, 'status'])
+        ->name('laravel-crm.api.v2.outreach.status');
+    Route::post('outreach/tasks/claim', [LinkedinOutreachController::class, 'claim'])
+        ->name('laravel-crm.api.v2.outreach.tasks.claim');
+    Route::post('outreach/tasks/{recipient:external_id}/complete', [LinkedinOutreachController::class, 'complete'])
+        ->name('laravel-crm.api.v2.outreach.tasks.complete');
+    Route::post('outreach/tasks/{recipient:external_id}/fail', [LinkedinOutreachController::class, 'fail'])
+        ->name('laravel-crm.api.v2.outreach.tasks.fail');
+    Route::post('outreach/inbox/sync', [LinkedinOutreachController::class, 'syncInbox'])
+        ->name('laravel-crm.api.v2.outreach.inbox.sync');
+    Route::post('outreach/circuit-breaker/reset', [LinkedinOutreachController::class, 'resetCircuitBreaker'])
+        ->name('laravel-crm.api.v2.outreach.circuit_breaker.reset');
+    Route::post('outreach/limits', [LinkedinOutreachController::class, 'updateLimits'])
+        ->name('laravel-crm.api.v2.outreach.limits.update');
+    Route::post('outreach/draft-comment', [LinkedinOutreachController::class, 'draftComment'])
+        ->name('laravel-crm.api.v2.outreach.draft_comment');
 });

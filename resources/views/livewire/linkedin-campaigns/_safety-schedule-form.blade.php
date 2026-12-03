@@ -1,5 +1,51 @@
 <div class="grid gap-5">
     <div class="grid md:grid-cols-3 gap-4">
+        <x-mary-select
+            wire:model.live="platform"
+            :options="$platformOptions"
+            label="Platform"
+        />
+        <x-mary-input
+            wire:model="account_key"
+            label="Account Key"
+            placeholder="e.g. default, muzi-personal, dubstrata, techfusion"
+            hint="Browser profile / brand account identifier"
+            required
+        />
+        <x-mary-select
+            wire:model="brand_persona"
+            :options="$brandPersonaOptions"
+            label="AI Brand Persona"
+            hint="Used by the AI comment drafter"
+        />
+    </div>
+
+    <div class="grid md:grid-cols-3 gap-4 items-end">
+        <x-mary-input
+            wire:model="community_url"
+            label="Community / Feed URL (Skool)"
+            placeholder="https://www.skool.com/community-slug"
+            hint="Optional for community engagement tasks"
+        />
+        <div class="pb-1">
+            <x-mary-checkbox
+                wire:model.live="warmup_enabled"
+                label="Enable Account Warmup Scaling"
+                hint="Scales daily & weekly caps down for new accounts"
+            />
+        </div>
+        <x-mary-input
+            wire:model="warmup_cap_percent"
+            type="number"
+            min="1"
+            max="100"
+            label="Warmup Cap (%)"
+            hint="Floor of 1 action/day when warmup is active"
+            :disabled="! $warmup_enabled"
+        />
+    </div>
+
+    <div class="grid md:grid-cols-3 gap-4">
         <x-mary-input
             wire:model="daily_connect_limit"
             type="number"
@@ -23,6 +69,33 @@
             max="500"
             label="Rolling 7-Day Connect Cap"
             hint="Recommended: 80/week"
+        />
+    </div>
+
+    <div class="grid md:grid-cols-3 gap-4">
+        <x-mary-input
+            wire:model="daily_follow_limit"
+            type="number"
+            min="1"
+            max="500"
+            label="Daily Follow Limit"
+            hint="Recommended: 30/day"
+        />
+        <x-mary-input
+            wire:model="daily_like_limit"
+            type="number"
+            min="1"
+            max="1000"
+            label="Daily Like Limit"
+            hint="Recommended: 60/day"
+        />
+        <x-mary-input
+            wire:model="daily_comment_limit"
+            type="number"
+            min="1"
+            max="200"
+            label="Daily Comment Limit"
+            hint="Recommended: 15/day"
         />
     </div>
 

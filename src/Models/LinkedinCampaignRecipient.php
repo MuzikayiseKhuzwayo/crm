@@ -66,6 +66,7 @@ class LinkedinCampaignRecipient extends Model
     protected $guarded = ['id'];
 
     protected $attributes = [
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
         'status' => self::STATUS_QUEUED,
         'current_step' => 0,
         'attempt_count' => 0,
@@ -74,6 +75,7 @@ class LinkedinCampaignRecipient extends Model
     protected $casts = [
         'current_step' => 'integer',
         'attempt_count' => 'integer',
+        'metadata' => 'array',
         'next_action_at' => 'datetime',
         'leased_at' => 'datetime',
         'lease_expires_at' => 'datetime',
@@ -87,10 +89,13 @@ class LinkedinCampaignRecipient extends Model
     protected $searchable = [
         'linkedin_url',
         'normalized_linkedin_slug',
+        'profile_url',
+        'normalized_handle',
     ];
 
     protected $filterable = [
         'status',
+        'platform',
         'linkedin_campaign_id',
     ];
 
@@ -127,6 +132,154 @@ class LinkedinCampaignRecipient extends Model
     public function messages()
     {
         return $this->hasMany(LinkedinOutreachMessage::class, 'linkedin_campaign_recipient_id');
+    }
+
+    /**
+     * Normalize a profile URL or handle for any supported outreach platform.
+     */
+    public static function normalizeProfileUrl(string $platform, string $url): ?string
+    {
+        $platform = strtolower(trim($platform));
+
+        if ($platform === '' || $platform === LinkedinCampaign::PLATFORM_LINKEDIN) {
+            return self::normalizeLinkedinUrl($url);
+        }
+
+        $trimmed = trim($url);
+
+        if ($trimmed === '') {
+            return null;
+        }
+
+        return match ($platform) {
+            LinkedinCampaign::PLATFORM_X, 'twitter' => self::normalizeSocialHandleOrUrl(
+                $trimmed,
+                ['x.com', 'twitter.com'],
+                ['home', 'explore', 'search', 'settings', 'i', 'intent', 'share', 'hashtag', 'notifications', 'messages']
+            ),
+            LinkedinCampaign::PLATFORM_INSTAGRAM => self::normalizeSocialHandleOrUrl(
+                $trimmed,
+                ['instagram.com'],
+                ['p', 'reel', 'reels', 'stories', 'explore', 'direct', 'accounts']
+            ),
+            LinkedinCampaign::PLATFORM_FACEBOOK => self::normalizeFacebookUrl($trimmed),
+            LinkedinCampaign::PLATFORM_SKOOL => self::normalizeSocialHandleOrUrl(
+                $trimmed,
+                ['skool.com'],
+                ['discovery', 'login', 'signup', 'settings', 'pricing', 'about']
+            ),
+            default => null,
+        };
+    }
+
+    /**
+     * @param  array<int, string>  $allowedHosts
+     * @param  array<int, string>  $reservedPaths
+     */
+    protected static function normalizeSocialHandleOrUrl(string $input, array $allowedHosts, array $reservedPaths): ?string
+    {
+        if (! str_contains($input, '/') && ! str_contains($input, '.com')) {
+            $handle = strtolower(trim(rawurldecode(ltrim($input, '@'))));
+
+            return ($handle !== '' && ! in_array($handle, $reservedPaths, true)) ? $handle : null;
+        }
+
+        $candidate = preg_match('#^https?://#i', $input) ? $input : 'https://'.ltrim($input, '/');
+        $parsed = parse_url($candidate);
+
+        if ($parsed === false || empty($parsed['host']) || empty($parsed['path'])) {
+            return null;
+        }
+
+        $host = strtolower($parsed['host']);
+        $hostMatched = false;
+        foreach ($allowedHosts as $allowed) {
+            if ($host === $allowed || str_ends_with($host, '.'.$allowed)) {
+                $hostMatched = true;
+                break;
+            }
+        }
+
+        if (! $hostMatched) {
+            return null;
+        }
+
+        $segments = array_values(array_filter(explode('/', trim($parsed['path'], '/'))));
+        if (empty($segments)) {
+            return null;
+        }
+
+        $handle = strtolower(trim(rawurldecode(ltrim($segments[0], '@'))));
+
+        if ($handle === '' || in_array($handle, $reservedPaths, true)) {
+            return null;
+        }
+
+        return $handle;
+    }
+
+    protected static function normalizeFacebookUrl(string $input): ?string
+    {
+        if (! str_contains($input, '/') && ! str_contains($input, '.com') && ! str_contains($input, '.me')) {
+            $handle = strtolower(trim(rawurldecode(ltrim($input, '@'))));
+
+            return $handle !== '' ? $handle : null;
+        }
+
+        $candidate = preg_match('#^https?://#i', $input) ? $input : 'https://'.ltrim($input, '/');
+        $parsed = parse_url($candidate);
+
+        if ($parsed === false || empty($parsed['host'])) {
+            return null;
+        }
+
+        $host = strtolower($parsed['host']);
+        $allowedHosts = ['facebook.com', 'fb.com', 'fb.me'];
+        $hostMatched = false;
+        foreach ($allowedHosts as $allowed) {
+            if ($host === $allowed || str_ends_with($host, '.'.$allowed)) {
+                $hostMatched = true;
+                break;
+            }
+        }
+
+        if (! $hostMatched) {
+            return null;
+        }
+
+        $path = trim((string) ($parsed['path'] ?? ''), '/');
+        if ($path === '') {
+            return null;
+        }
+
+        $segments = array_values(array_filter(explode('/', $path)));
+        $first = strtolower($segments[0] ?? '');
+
+        if ($first === 'profile.php') {
+            parse_str((string) ($parsed['query'] ?? ''), $queryParams);
+            $profileId = trim((string) ($queryParams['id'] ?? ''));
+
+            return $profileId !== '' ? 'id:'.strtolower($profileId) : null;
+        }
+
+        $reserved = ['sharer', 'share', 'watch', 'groups', 'events', 'marketplace', 'login', 'pages', 'reel', 'photo'];
+        $handle = strtolower(trim(rawurldecode(ltrim($first, '@'))));
+
+        if ($handle === '' || in_array($handle, $reserved, true)) {
+            return null;
+        }
+
+        return $handle;
+    }
+
+    public function resolvedProfileUrl(): string
+    {
+        return (string) ($this->profile_url ?: $this->linkedin_url ?: '');
+    }
+
+    public function resolvedNormalizedHandle(): ?string
+    {
+        return $this->normalized_handle ?: $this->normalized_linkedin_slug;
     }
 
     /**

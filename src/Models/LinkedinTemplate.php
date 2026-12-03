@@ -29,6 +29,8 @@ class LinkedinTemplate extends Model
 
     protected $attributes = [
         'type' => self::TYPE_CONNECT_NOTE,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'default',
     ];
 
     protected $searchable = [

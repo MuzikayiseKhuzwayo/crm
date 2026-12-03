@@ -29,6 +29,9 @@ class LinkedinCampaignIndex extends Component
     public ?string $status = '';
 
     #[Url]
+    public ?string $platform = '';
+
+    #[Url]
     public array $sortBy = ['column' => 'created_at', 'direction' => 'desc'];
 
     public function updatedSearch(): void
@@ -39,6 +42,22 @@ class LinkedinCampaignIndex extends Component
     public function updatedStatus(): void
     {
         $this->resetPage();
+    }
+
+    public function updatedPlatform(): void
+    {
+        $this->resetPage();
+    }
+
+    public function platforms(): array
+    {
+        return [
+            ['id' => LinkedinCampaign::PLATFORM_LINKEDIN, 'name' => 'LinkedIn'],
+            ['id' => LinkedinCampaign::PLATFORM_SKOOL, 'name' => 'Skool'],
+            ['id' => LinkedinCampaign::PLATFORM_X, 'name' => 'X'],
+            ['id' => LinkedinCampaign::PLATFORM_INSTAGRAM, 'name' => 'Instagram'],
+            ['id' => LinkedinCampaign::PLATFORM_FACEBOOK, 'name' => 'Facebook'],
+        ];
     }
 
     public function statuses(): array
@@ -56,6 +75,7 @@ class LinkedinCampaignIndex extends Component
     {
         return [
             ['key' => 'name', 'label' => ucfirst(__('laravel-crm::lang.name'))],
+            ['key' => 'platform', 'label' => 'Platform'],
             ['key' => 'status', 'label' => ucfirst(__('laravel-crm::lang.status'))],
             ['key' => 'total_recipients', 'label' => ucfirst(__('laravel-crm::lang.enrolled'))],
             ['key' => 'connects_sent_count', 'label' => ucfirst(__('laravel-crm::lang.connects_sent'))],
@@ -68,8 +88,12 @@ class LinkedinCampaignIndex extends Component
     public function campaigns(): LengthAwarePaginator
     {
         return LinkedinCampaign::query()
-            ->when($this->search, fn (Builder $q) => $q->where('name', 'like', "%{$this->search}%"))
+            ->when($this->search, fn (Builder $q) => $q->where(function (Builder $sub) {
+                $sub->where('name', 'like', "%{$this->search}%")
+                    ->orWhere('account_key', 'like', "%{$this->search}%");
+            }))
             ->when($this->status, fn (Builder $q) => $q->where('status', $this->status))
+            ->when($this->platform, fn (Builder $q) => $q->where('platform', $this->platform))
             ->orderBy(...array_values($this->sortBy))
             ->paginate(25);
     }
@@ -229,6 +253,7 @@ class LinkedinCampaignIndex extends Component
             'headers' => $this->headers(),
             'campaigns' => $this->campaigns(),
             'statuses' => $this->statuses(),
+            'platforms' => $this->platforms(),
             'telemetry' => $this->telemetry(),
         ]);
     }
