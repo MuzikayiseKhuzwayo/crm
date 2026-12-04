@@ -408,7 +408,6 @@
                 <div class="topbar-right">
                     <button type="button" class="btn btn-solid" id="open-booking-modal">Book 30-Min Walkthrough</button>
                     <a class="btn" href="{{ $imageUrl }}" download="{{ ($asset->slug ?: 'asset').'.png' }}">Download PNG</a>
-                    <a class="btn" href="{{ $asset->pdfUrl() }}">Download PDF</a>
                 </div>
             </div>
             <div class="visual-frame">
@@ -450,8 +449,7 @@
                 </div>
                 <div class="topbar-right">
                     <span class="top-pill {{ $isP0 ? 'p0' : '' }}">{{ $pillText }}</span>
-                    <button type="button" class="btn btn-solid" id="open-booking-modal">Book Live Walkthrough</button>
-                    <a class="btn" href="{{ $asset->pdfUrl() }}">Download PDF</a>
+                    <button type="button" class="btn btn-solid" id="open-booking-modal">Book 30-Min Walkthrough</button>
                 </div>
             </header>
 
