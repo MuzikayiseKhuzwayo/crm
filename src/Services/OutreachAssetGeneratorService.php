@@ -133,7 +133,7 @@ class OutreachAssetGeneratorService
         string $brandPersona
     ): array {
         $provider = strtolower((string) config('laravel-crm.outreach_ai.provider', 'gemini'));
-        $apiKey = trim((string) (config('laravel-crm.outreach_ai.api_key') ?? ''));
+        $apiKey = trim((string) (config('laravel-crm.outreach_ai.api_key') ?: config('laravel-crm.agent.gemini_api_key') ?: ''));
 
         if ($apiKey !== '') {
             try {
@@ -166,7 +166,7 @@ class OutreachAssetGeneratorService
         array $phaseMeta,
         string $brandPersona
     ): ?array {
-        $model = (string) config('laravel-crm.outreach_ai.gemini_model', 'gemini-2.5-flash');
+        $model = trim((string) (config('laravel-crm.outreach_ai.model') ?: 'gemini-2.5-flash'));
         $url = "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$apiKey}";
 
         $resp = Http::timeout(25)->post($url, [
@@ -206,7 +206,7 @@ class OutreachAssetGeneratorService
         array $phaseMeta,
         string $brandPersona
     ): ?array {
-        $model = (string) config('laravel-crm.outreach_ai.openai_model', 'gpt-4o-mini');
+        $model = trim((string) (config('laravel-crm.outreach_ai.model') ?: 'gpt-4o-mini'));
 
         $resp = Http::timeout(25)
             ->withToken($apiKey)
