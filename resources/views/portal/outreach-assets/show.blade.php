@@ -4,10 +4,7 @@
         'https://calendly.com/khuzwayomuzikayise/automated-growth-systems-consultation-30-minutes'
     );
     $engineKey = strtolower((string) ($asset->engine ?? 'general'));
-    $logoFile = __DIR__.'/../../../assets/techfusion_automata_logo.png';
-    $logoDataUri = file_exists($logoFile)
-        ? 'data:image/png;base64,'.base64_encode((string) file_get_contents($logoFile))
-        : '';
+    $logoDataUri = (string) ($logoDataUri ?? '');
 
     $isP0 = $asset->phase_number <= 1 || $asset->campaign_track === \VentureDrake\LaravelCrm\Models\OutreachAsset::TRACK_PRE_MEETING_WARMUP;
     $dateLabel = strtoupper(($asset->generated_at ?? now())->format('M Y'));

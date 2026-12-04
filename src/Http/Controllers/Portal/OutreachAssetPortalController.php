@@ -35,11 +35,17 @@ class OutreachAssetPortalController extends Controller
             }
         }
 
+        $logoFile = dirname(__DIR__, 4).'/resources/assets/techfusion_automata_logo.png';
+        $logoDataUri = File::exists($logoFile)
+            ? 'data:image/png;base64,'.base64_encode(File::get($logoFile))
+            : '';
+
         return view('laravel-crm::portal.outreach-assets.show', [
             'asset' => $asset,
             'content' => $asset->content_json ?? [],
             'imageUrl' => $asset->imageUrl(),
             'hasPdfFile' => $this->resolveStorageFile($asset->pdf_path) !== null,
+            'logoDataUri' => $logoDataUri,
         ]);
     }
 
