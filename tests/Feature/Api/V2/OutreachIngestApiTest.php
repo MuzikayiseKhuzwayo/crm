@@ -246,3 +246,22 @@ test('multi-platform ingest upserts all leads, tracks pipeline stages, suppresse
 
     expect(Lead::where('user_owner_id', $tfOwner->id)->count())->toBe(3);
 });
+
+test('ingest rejects social URLs longer than 255 characters with HTTP 422', function () {
+    $admin = ingestApiUser(['name' => 'Muzikayise Khuzwayo']);
+    $headers = ingestApiHeaders($admin);
+
+    $overlongFacebookUrl = 'https://www.facebook.com/'.str_repeat('a', 240);
+
+    $res = $this->withHeaders($headers)->postJson('/crm/api/v2/outreach/ingest', [
+        'leads' => [
+            [
+                'company' => 'Overlong Clinic',
+                'facebook' => $overlongFacebookUrl,
+            ],
+        ],
+    ]);
+
+    $res->assertStatus(422)
+        ->assertJsonValidationErrors(['leads.0.facebook']);
+});
