@@ -840,6 +840,8 @@ class LinkedinOutreachService
                     'team_id' => $recipient->team_id ?? $campaign->team_id,
                     'linkedin_campaign_id' => $campaign->id,
                     'linkedin_campaign_recipient_id' => $recipient->id,
+                    'platform' => $campaign->effectivePlatform(),
+                    'account_key' => $campaign->effectiveAccountKey(),
                     'action' => LinkedinOutreachEvent::ACTION_REPLY_RECEIVED,
                     'step' => (int) $recipient->current_step,
                     'payload' => array_merge($metadata, [
@@ -905,6 +907,8 @@ class LinkedinOutreachService
                     'team_id' => $recipient->team_id ?? $campaign->team_id,
                     'linkedin_campaign_id' => $campaign->id,
                     'linkedin_campaign_recipient_id' => $recipient->id,
+                    'platform' => $campaign->effectivePlatform(),
+                    'account_key' => $campaign->effectiveAccountKey(),
                     'action' => LinkedinOutreachEvent::ACTION_ACCEPTED,
                     'step' => (int) $recipient->current_step + 1,
                     'payload' => array_merge($metadata, ['error_code' => $code, 'message' => $errorMessage]),
@@ -989,6 +993,8 @@ class LinkedinOutreachService
                     'team_id' => $recipient->team_id ?? $campaign->team_id,
                     'linkedin_campaign_id' => $campaign->id,
                     'linkedin_campaign_recipient_id' => $recipient->id,
+                    'platform' => $campaign->effectivePlatform(),
+                    'account_key' => $campaign->effectiveAccountKey(),
                     'action' => LinkedinOutreachEvent::ACTION_REPLY_RECEIVED,
                     'step' => (int) $recipient->current_step,
                     'payload' => array_merge($metadata, [
@@ -1025,6 +1031,8 @@ class LinkedinOutreachService
                     'team_id' => $recipient->team_id ?? $campaign->team_id,
                     'linkedin_campaign_id' => $campaign->id,
                     'linkedin_campaign_recipient_id' => $recipient->id,
+                    'platform' => $campaign->effectivePlatform(),
+                    'account_key' => $campaign->effectiveAccountKey(),
                     'action' => LinkedinOutreachEvent::ACTION_SKIPPED,
                     'step' => (int) $recipient->current_step,
                     'payload' => array_merge($metadata, [

@@ -402,5 +402,48 @@ test('failTask records platform and account_key on step_already_sent events and 
         'reply_snippet' => 'Yes, send it over!',
     ]);
 
-    expect($leadB->notes()->latest('id')->first()?->content)->toContain('Facebook reply detected');
+    $replyEvent = LinkedinOutreachEvent::query()
+        ->where('linkedin_campaign_recipient_id', $recipients[1]->id)
+        ->where('action', LinkedinOutreachEvent::ACTION_REPLY_RECEIVED)
+        ->first();
+
+    expect($replyEvent)->not->toBeNull()
+        ->and($replyEvent->platform)->toBe('facebook')
+        ->and($replyEvent->account_key)->toBe('techfusion_automata')
+        ->and($leadB->notes()->latest('id')->first()?->content)->toContain('Facebook reply detected');
+
+    $leadC = Lead::create(['title' => 'Lead C', 'lead_status_id' => 1, 'facebook' => 'https://www.facebook.com/lead.c']);
+    $leadD = Lead::create(['title' => 'Lead D', 'lead_status_id' => 1, 'facebook' => 'https://www.facebook.com/lead.d']);
+    $leadE = Lead::create(['title' => 'Lead E', 'lead_status_id' => 1, 'facebook' => 'https://www.facebook.com/lead.e']);
+    $extraRecipients = $service->enrollLeads($campaign, collect([$leadC, $leadD, $leadE]))['recipients'];
+
+    $taskC = $service->claimNextTask(null, 'fb-worker', 300, null, 'techfusion', ['facebook']);
+    $service->failTask($extraRecipients[0]->fresh(), $taskC['lease_token'], 'closed_warm', 'Will circle back next week');
+    $warmEvent = LinkedinOutreachEvent::query()
+        ->where('linkedin_campaign_recipient_id', $extraRecipients[0]->id)
+        ->where('action', LinkedinOutreachEvent::ACTION_REPLY_RECEIVED)
+        ->first();
+    expect($warmEvent)->not->toBeNull()
+        ->and($warmEvent->platform)->toBe('facebook')
+        ->and($warmEvent->account_key)->toBe('techfusion_automata');
+
+    $taskD = $service->claimNextTask(null, 'fb-worker', 300, null, 'techfusion', ['facebook']);
+    $service->failTask($extraRecipients[1]->fresh(), $taskD['lease_token'], 'closed_cold', 'Not interested');
+    $coldEvent = LinkedinOutreachEvent::query()
+        ->where('linkedin_campaign_recipient_id', $extraRecipients[1]->id)
+        ->where('action', LinkedinOutreachEvent::ACTION_SKIPPED)
+        ->first();
+    expect($coldEvent)->not->toBeNull()
+        ->and($coldEvent->platform)->toBe('facebook')
+        ->and($coldEvent->account_key)->toBe('techfusion_automata');
+
+    $taskE = $service->claimNextTask(null, 'fb-worker', 300, null, 'techfusion', ['facebook']);
+    $service->failTask($extraRecipients[2]->fresh(), $taskE['lease_token'], 'already_connected', 'Already connected');
+    $acceptedEvent = LinkedinOutreachEvent::query()
+        ->where('linkedin_campaign_recipient_id', $extraRecipients[2]->id)
+        ->where('action', LinkedinOutreachEvent::ACTION_ACCEPTED)
+        ->first();
+    expect($acceptedEvent)->not->toBeNull()
+        ->and($acceptedEvent->platform)->toBe('facebook')
+        ->and($acceptedEvent->account_key)->toBe('techfusion_automata');
 });

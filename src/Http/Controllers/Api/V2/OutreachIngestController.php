@@ -407,9 +407,14 @@ class OutreachIngestController extends ApiController
                 );
 
                 $displayName = trim($firstName.' '.($lastName ?? ''));
-                $leadTitle = $this->cleanString($item['title'] ?? null)
-                    ?? ($companyName && $role ? "{$companyName} - {$role}"
-                        : ($companyName ? "{$companyName} - {$displayName}" : "{$displayName} - Lead"));
+                $leadTitle = mb_substr(
+                    $this->cleanString($item['title'] ?? null)
+                        ?? ($companyName && $role ? "{$companyName} - {$role}"
+                            : ($companyName ? "{$companyName} - {$displayName}" : "{$displayName} - Lead")),
+                    0,
+                    255,
+                    'UTF-8'
+                );
 
                 $description = $this->cleanString($item['description'] ?? null);
 
@@ -656,7 +661,7 @@ class OutreachIngestController extends ApiController
         }
 
         if ($first === null) {
-            $first = $companyName ? "{$companyName} Team" : 'Prospect';
+            $first = $companyName ? mb_substr("{$companyName} Team", 0, 255, 'UTF-8') : 'Prospect';
         }
 
         return [$first, $last];

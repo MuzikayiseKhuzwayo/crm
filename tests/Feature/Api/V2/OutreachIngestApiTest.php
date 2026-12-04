@@ -313,3 +313,28 @@ test('ingest rejects social URLs longer than 255 characters with HTTP 422', func
     $res->assertStatus(422)
         ->assertJsonValidationErrors(['leads.0.facebook']);
 });
+
+test('ingest truncates synthesized person first_name and lead title to 255 characters', function () {
+    $admin = ingestApiUser(['name' => 'Muzikayise Khuzwayo']);
+    $headers = ingestApiHeaders($admin);
+
+    $longCompany = str_repeat('C', 253);
+    $longRole = str_repeat('R', 50);
+
+    $res = $this->withHeaders($headers)->postJson('/crm/api/v2/outreach/ingest', [
+        'leads' => [
+            [
+                'company' => $longCompany,
+                'role' => $longRole,
+            ],
+        ],
+    ]);
+
+    $res->assertOk()->assertJsonPath('data.summary.leads_created', 1);
+
+    $person = Person::latest('id')->firstOrFail();
+    $lead = Lead::latest('id')->firstOrFail();
+
+    expect(mb_strlen((string) $person->first_name, 'UTF-8'))->toBe(255)
+        ->and(mb_strlen((string) $lead->title, 'UTF-8'))->toBe(255);
+});
