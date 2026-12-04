@@ -131,6 +131,8 @@ class OutreachAssetController extends ApiController
             'rendered_html' => ['nullable', 'string'],
             'content_json' => ['nullable', 'array'],
             'pdf_base64' => ['nullable', 'string'],
+            'image_base64' => ['nullable', 'string'],
+            'image_filename' => ['nullable', 'string', 'max:255'],
             'filename' => ['nullable', 'string', 'max:255'],
         ]);
 
@@ -161,6 +163,23 @@ class OutreachAssetController extends ApiController
             $pdfRelativePath = 'outreach-assets/'.strtolower($validated['engine']).'/'.$safeName;
         }
 
+        $imageRelativePath = null;
+        if (! empty($validated['image_base64'])) {
+            $imgBinary = base64_decode($validated['image_base64'], true);
+            if ($imgBinary === false) {
+                return response()->json(['message' => 'Invalid base64 payload for image_base64.'], 422);
+            }
+            $dir = storage_path('app/outreach-assets/'.strtolower($validated['engine']));
+            File::ensureDirectoryExists($dir);
+            $imgExt = strtolower(pathinfo((string) ($validated['image_filename'] ?? 'asset.png'), PATHINFO_EXTENSION)) ?: 'png';
+            if (! in_array($imgExt, ['png', 'jpg', 'jpeg', 'webp'], true)) {
+                $imgExt = 'png';
+            }
+            $safeImg = Str::slug(pathinfo((string) ($validated['image_filename'] ?? $validated['title']), PATHINFO_FILENAME)).'-'.Str::random(6).'.'.$imgExt;
+            File::put($dir.'/'.$safeImg, $imgBinary);
+            $imageRelativePath = 'outreach-assets/'.strtolower($validated['engine']).'/'.$safeImg;
+        }
+
         $matchQuery = OutreachAsset::query()
             ->where('campaign_track', $track)
             ->where('phase_key', $validated['phase_key']);
@@ -185,8 +204,15 @@ class OutreachAssetController extends ApiController
         $asset->brand_persona = $validated['brand_persona'] ?? LinkedinCampaign::PERSONA_TECHFUSION_AUTOMATA;
         $asset->source = OutreachAsset::SOURCE_UPLOADED;
         $asset->status = OutreachAsset::STATUS_READY;
+        $contentJson = is_array($asset->content_json) ? $asset->content_json : [];
         if (isset($validated['content_json'])) {
-            $asset->content_json = $validated['content_json'];
+            $contentJson = array_merge($contentJson, $validated['content_json']);
+        }
+        if ($imageRelativePath !== null) {
+            $contentJson['image_path'] = $imageRelativePath;
+        }
+        if (! empty($contentJson)) {
+            $asset->content_json = $contentJson;
         }
         if (isset($validated['rendered_html'])) {
             $asset->rendered_html = $validated['rendered_html'];
@@ -215,6 +241,7 @@ class OutreachAssetController extends ApiController
             'status' => $asset->status,
             'source' => $asset->source,
             'public_url' => $asset->publicUrl(),
+            'image_url' => $asset->imageUrl(),
             'pdf_url' => $asset->pdfUrl(),
             'view_count' => $asset->view_count,
             'download_count' => $asset->download_count,

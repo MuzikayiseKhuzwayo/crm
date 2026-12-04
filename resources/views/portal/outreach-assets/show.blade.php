@@ -6,30 +6,30 @@
     <title>{{ $asset->title }} — Techfusion Automata</title>
     <style>
         :root {
-            color-scheme: light dark;
-            --bg: light-dark(oklch(98.5% 0.004 240), oklch(15% 0.012 240));
-            --surface: light-dark(oklch(100% 0 0), oklch(19% 0.014 240));
-            --border: light-dark(oklch(89% 0.008 240), oklch(30% 0.016 240));
-            --text: light-dark(oklch(20% 0.015 240), oklch(94% 0.008 240));
-            --muted: light-dark(oklch(46% 0.015 240), oklch(70% 0.012 240));
-            --accent: light-dark(oklch(55% 0.14 190), oklch(72% 0.14 190));
+            color-scheme: dark;
+            --bg: oklch(13% 0.012 250);
+            --surface: oklch(17% 0.014 250);
+            --border: oklch(28% 0.016 250);
+            --text: oklch(95% 0.008 250);
+            --muted: oklch(68% 0.012 250);
+            --accent: oklch(72% 0.14 185);
         }
         * { box-sizing: border-box; }
         body {
             margin: 0;
-            padding: 32px 16px 64px;
+            padding: 24px 16px 56px;
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
             background: var(--bg);
             color: var(--text);
             line-height: 1.6;
         }
         .shell {
-            max-width: 780px;
+            max-width: 960px;
             margin: 0 auto;
             background: var(--surface);
             border: 1px solid var(--border);
-            border-radius: 12px;
-            padding: 36px 40px;
+            border-radius: 14px;
+            padding: 24px 28px;
         }
         .topbar {
             display: flex;
@@ -37,8 +37,8 @@
             align-items: center;
             gap: 16px;
             flex-wrap: wrap;
-            padding-bottom: 20px;
-            margin-bottom: 24px;
+            padding-bottom: 18px;
+            margin-bottom: 22px;
             border-bottom: 1px solid var(--border);
         }
         .brand {
@@ -48,10 +48,15 @@
             text-transform: uppercase;
             color: var(--accent);
         }
-        .meta {
-            font-size: 13px;
-            color: var(--muted);
-            margin-top: 4px;
+        .title {
+            font-size: 19px;
+            font-weight: 600;
+            margin: 4px 0 0;
+        }
+        .actions {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
         }
         .btn {
             display: inline-flex;
@@ -62,28 +67,60 @@
             border: 1px solid var(--accent);
             color: var(--accent);
             text-decoration: none;
-            font-size: 14px;
+            font-size: 13px;
             font-weight: 600;
         }
-        h1 { font-size: 26px; line-height: 1.25; margin: 0 0 14px; }
-        h2 { font-size: 17px; margin: 28px 0 10px; }
+        .btn-solid {
+            background: var(--accent);
+            color: oklch(14% 0.015 250);
+        }
+        .visual-frame {
+            border-radius: 10px;
+            overflow: hidden;
+            border: 1px solid var(--border);
+            background: oklch(10% 0.01 250);
+        }
+        .visual-frame img {
+            display: block;
+            width: 100%;
+            height: auto;
+        }
+        .pdf-frame {
+            width: 100%;
+            height: 82vh;
+            min-height: 640px;
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            background: #ffffff;
+        }
+        details.text-companion {
+            margin-top: 20px;
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 14px 18px;
+            background: var(--bg);
+        }
+        details.text-companion summary {
+            cursor: pointer;
+            font-size: 13px;
+            font-weight: 600;
+            color: var(--muted);
+        }
+        h1 { font-size: 24px; line-height: 1.25; margin: 0 0 14px; }
+        h2 { font-size: 17px; margin: 24px 0 10px; }
         p { margin: 0 0 14px; }
         ul, ol { margin: 0 0 16px; padding-left: 22px; }
         li { margin-bottom: 8px; }
-        .guarantee {
-            margin: 24px 0;
-            padding: 16px 18px;
-            border-radius: 8px;
-            border: 1px solid var(--border);
-            background: var(--bg);
-            font-size: 14px;
-        }
         .footer {
-            margin-top: 32px;
+            margin-top: 24px;
             padding-top: 16px;
             border-top: 1px solid var(--border);
             font-size: 13px;
             color: var(--muted);
+            display: flex;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 8px;
         }
     </style>
 </head>
@@ -92,12 +129,29 @@
         <header class="topbar">
             <div>
                 <div class="brand">Techfusion Automata &middot; Executive Briefing</div>
-                <div class="meta">{{ str_replace('_', ' ', ucfirst($asset->campaign_track)) }} &middot; {{ str_replace('_', ' ', $asset->phase_key) }}</div>
+                <div class="title">{{ $asset->title }}</div>
             </div>
-            <a class="btn" href="{{ $asset->pdfUrl() }}">Download PDF</a>
+            <div class="actions">
+                @if(!empty($imageUrl))
+                    <a class="btn" href="{{ $imageUrl }}" download="{{ ($asset->slug ?: 'asset').'.png' }}">Download PNG</a>
+                @endif
+                <a class="btn btn-solid" href="{{ $asset->pdfUrl() }}">Download PDF</a>
+            </div>
         </header>
 
-        @if(!empty($asset->rendered_html))
+        @if(!empty($imageUrl))
+            <div class="visual-frame">
+                <img src="{{ $imageUrl }}" alt="{{ $asset->title }}" loading="eager">
+            </div>
+            @if(!empty($asset->rendered_html))
+                <details class="text-companion">
+                    <summary>View copy-paste text version</summary>
+                    <div style="margin-top: 14px;">{!! $asset->rendered_html !!}</div>
+                </details>
+            @endif
+        @elseif(!empty($hasPdfFile))
+            <iframe class="pdf-frame" src="{{ $asset->pdfUrl() }}#view=FitH" title="{{ $asset->title }}"></iframe>
+        @elseif(!empty($asset->rendered_html))
             {!! $asset->rendered_html !!}
         @else
             <h1>{{ $content['headline'] ?? $asset->title }}</h1>
@@ -105,7 +159,8 @@
         @endif
 
         <footer class="footer">
-            Prepared by Techfusion Automata (Pty) Ltd &middot; Questions: <a href="mailto:muzikhuzwayo@techfusion-ventures.xyz" style="color: inherit;">muzikhuzwayo@techfusion-ventures.xyz</a>
+            <span>Prepared by Techfusion Automata (Pty) Ltd</span>
+            <span>Direct reply: <a href="mailto:muzikhuzwayo@techfusion-ventures.xyz" style="color: var(--accent);">muzikhuzwayo@techfusion-ventures.xyz</a></span>
         </footer>
     </main>
 </body>

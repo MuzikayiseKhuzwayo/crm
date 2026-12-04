@@ -38,6 +38,32 @@ class OutreachAssetPortalController extends Controller
         return view('laravel-crm::portal.outreach-assets.show', [
             'asset' => $asset,
             'content' => $asset->content_json ?? [],
+            'imageUrl' => $asset->imageUrl(),
+            'hasPdfFile' => $this->resolveStorageFile($asset->pdf_path) !== null,
+        ]);
+    }
+
+    public function image(OutreachAsset $asset)
+    {
+        if (! $asset->isReady()) {
+            abort(404);
+        }
+
+        $fullPath = $this->resolveStorageFile($asset->imagePath());
+        if (! $fullPath) {
+            abort(404);
+        }
+
+        $ext = strtolower(pathinfo($fullPath, PATHINFO_EXTENSION));
+        $mime = match ($ext) {
+            'jpg', 'jpeg' => 'image/jpeg',
+            'webp' => 'image/webp',
+            default => 'image/png',
+        };
+
+        return response()->file($fullPath, [
+            'Content-Type' => $mime,
+            'Cache-Control' => 'public, max-age=86400',
         ]);
     }
 
@@ -49,26 +75,43 @@ class OutreachAssetPortalController extends Controller
 
         $asset->increment('download_count');
 
-        if ($asset->pdf_path) {
-            $fullPath = str_starts_with($asset->pdf_path, '/') || preg_match('/^[A-Za-z]:[\\\\\/]/', $asset->pdf_path)
-                ? $asset->pdf_path
-                : storage_path('app/'.ltrim($asset->pdf_path, '/'));
+        $fullPdf = $this->resolveStorageFile($asset->pdf_path);
+        if ($fullPdf) {
+            $filename = ($asset->slug ?: 'briefing').'.pdf';
 
-            if (File::exists($fullPath)) {
-                $filename = ($asset->slug ?: 'briefing').'.pdf';
+            return response()->file($fullPdf, [
+                'Content-Type' => 'application/pdf',
+                'Content-Disposition' => 'inline; filename="'.$filename.'"',
+            ]);
+        }
 
-                return response()->file($fullPath, [
-                    'Content-Type' => 'application/pdf',
-                    'Content-Disposition' => 'inline; filename="'.$filename.'"',
-                ]);
-            }
+        $imageDataUri = null;
+        $fullImage = $this->resolveStorageFile($asset->imagePath());
+        if ($fullImage) {
+            $ext = strtolower(pathinfo($fullImage, PATHINFO_EXTENSION));
+            $mime = $ext === 'jpg' || $ext === 'jpeg' ? 'image/jpeg' : 'image/png';
+            $imageDataUri = 'data:'.$mime.';base64,'.base64_encode(File::get($fullImage));
         }
 
         $pdf = Pdf::loadView('laravel-crm::portal.outreach-assets.pdf', [
             'asset' => $asset,
             'content' => $asset->content_json ?? [],
+            'imageDataUri' => $imageDataUri,
         ]);
 
         return $pdf->stream(($asset->slug ?: 'briefing').'.pdf');
+    }
+
+    protected function resolveStorageFile(?string $path): ?string
+    {
+        if (! $path) {
+            return null;
+        }
+
+        $fullPath = str_starts_with($path, '/') || preg_match('/^[A-Za-z]:[\\\\\/]/', $path)
+            ? $path
+            : storage_path('app/'.ltrim($path, '/'));
+
+        return File::exists($fullPath) ? $fullPath : null;
     }
 }

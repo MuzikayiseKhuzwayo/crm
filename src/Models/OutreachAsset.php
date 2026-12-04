@@ -186,6 +186,18 @@ class OutreachAsset extends Model
         return $this->publicUrl().'/pdf';
     }
 
+    public function imagePath(): ?string
+    {
+        $path = is_array($this->content_json) ? ($this->content_json['image_path'] ?? null) : null;
+
+        return is_string($path) && trim($path) !== '' ? trim($path) : null;
+    }
+
+    public function imageUrl(): ?string
+    {
+        return $this->imagePath() !== null ? $this->publicUrl().'/image' : null;
+    }
+
     /**
      * @return array<string, array<string, mixed>>
      */

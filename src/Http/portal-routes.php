@@ -40,6 +40,9 @@ Route::prefix('assets')->group(function () {
     Route::get('{asset:external_id}', 'VentureDrake\LaravelCrm\Http\Controllers\Portal\OutreachAssetPortalController@show')
         ->name('laravel-crm.portal.outreach-assets.show');
 
+    Route::get('{asset:external_id}/image', 'VentureDrake\LaravelCrm\Http\Controllers\Portal\OutreachAssetPortalController@image')
+        ->name('laravel-crm.portal.outreach-assets.image');
+
     Route::get('{asset:external_id}/pdf', 'VentureDrake\LaravelCrm\Http\Controllers\Portal\OutreachAssetPortalController@pdf')
         ->name('laravel-crm.portal.outreach-assets.pdf');
 });
