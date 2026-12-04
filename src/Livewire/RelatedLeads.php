@@ -33,6 +33,7 @@ class RelatedLeads extends Component
     public function initializeRelayQueue(): void
     {
         if ($this->model) {
+            $this->authorize('update', $this->model);
             app(AccountRelayService::class)->initializeOrganizationBasket($this->model);
             $this->success("Account Relay Basket initialized for {$this->model->name}.");
             $this->dispatch('related-leads-updated');

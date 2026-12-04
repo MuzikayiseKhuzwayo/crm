@@ -56,7 +56,7 @@ it('automatically advances cold lead to connected/dm stage when connection reque
 
 it('automatically advances lead to call scheduled when booking call task is completed', function () {
     $stage1 = $this->stages->firstWhere('order', 1);
-    $stage4 = $this->stages->firstWhere('order', 4);
+    $stageCallScheduled = $this->stages->firstWhere('name', 'Call Scheduled');
 
     $lead = Lead::create([
         'external_id' => Uuid::uuid4()->toString(),
@@ -77,12 +77,12 @@ it('automatically advances lead to call scheduled when booking call task is comp
 
     $task->update(['completed_at' => now()]);
 
-    expect($lead->fresh()->pipeline_stage_id)->toBe($stage4->id);
+    expect($lead->fresh()->pipeline_stage_id)->toBe($stageCallScheduled->id);
 });
 
 it('automatically advances lead to proposal sent when proposal task is completed', function () {
     $stage2 = $this->stages->firstWhere('order', 2);
-    $stage5 = $this->stages->firstWhere('order', 5);
+    $stageProposal = $this->stages->firstWhere('name', 'Proposal Sent');
 
     $lead = Lead::create([
         'external_id' => Uuid::uuid4()->toString(),
@@ -103,7 +103,7 @@ it('automatically advances lead to proposal sent when proposal task is completed
 
     $task->update(['completed_at' => now()]);
 
-    expect($lead->fresh()->pipeline_stage_id)->toBe($stage5->id);
+    expect($lead->fresh()->pipeline_stage_id)->toBe($stageProposal->id);
 });
 
 it('does not regress lead stage when an earlier stage task is completed afterwards', function () {
@@ -135,7 +135,7 @@ it('does not regress lead stage when an earlier stage task is completed afterwar
 
 it('advances person open lead stage when task attached to person is completed', function () {
     $stage1 = $this->stages->firstWhere('order', 1);
-    $stage2 = $this->stages->firstWhere('order', 2);
+    $stageConnected = $this->stages->firstWhere('name', 'Connected / DM Sent');
 
     $person = Person::create([
         'external_id' => Uuid::uuid4()->toString(),
@@ -163,12 +163,12 @@ it('advances person open lead stage when task attached to person is completed', 
 
     $task->update(['completed_at' => now()]);
 
-    expect($lead->fresh()->pipeline_stage_id)->toBe($stage2->id);
+    expect($lead->fresh()->pipeline_stage_id)->toBe($stageConnected->id);
 });
 
 it('syncs existing leads with completed tasks using sync-lead-stages command', function () {
     $stage1 = $this->stages->firstWhere('order', 1);
-    $stage3 = $this->stages->firstWhere('order', 3);
+    $stageEngaged = $this->stages->firstWhere('name', 'Engaged / Qualified');
 
     $lead = Lead::create([
         'external_id' => Uuid::uuid4()->toString(),
@@ -199,7 +199,7 @@ it('syncs existing leads with completed tasks using sync-lead-stages command', f
         ->expectsOutputToContain('Sync completed')
         ->assertExitCode(0);
 
-    expect($lead->fresh()->pipeline_stage_id)->toBe($stage3->id);
+    expect($lead->fresh()->pipeline_stage_id)->toBe($stageEngaged->id);
 });
 
 it('refreshes LeadShow livewire component when task is completed', function () {

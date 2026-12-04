@@ -443,7 +443,8 @@ test('no file reaches a Dcblogdev class without gating on XeroIntegration', func
                 continue;
             }
 
-            $path = str_replace($root.'/', '', $file->getPathname());
+            $normalizedRoot = str_replace('\\', '/', $root);
+            $path = str_replace($normalizedRoot.'/', '', str_replace('\\', '/', $file->getPathname()));
 
             // The gate itself is the one place allowed to name the classes.
             if ($path === 'src/Support/XeroIntegration.php') {

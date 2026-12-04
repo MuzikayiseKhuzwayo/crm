@@ -2,6 +2,7 @@
 
 namespace VentureDrake\LaravelCrm\Livewire\BusinessDevelopment;
 
+use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Livewire\Component;
 use Mary\Traits\Toast;
 use VentureDrake\LaravelCrm\Models\Deal;
@@ -9,6 +10,7 @@ use VentureDrake\LaravelCrm\Services\BusinessDevelopment\HandoffGateService;
 
 class HandoffGateModal extends Component
 {
+    use AuthorizesRequests;
     use Toast;
 
     public Deal $deal;
@@ -38,6 +40,8 @@ class HandoffGateModal extends Component
 
     public function submitGate(HandoffGateService $gateService)
     {
+        $this->authorize('update', $this->deal);
+
         if ($this->action === 'approve') {
             $gateService->approveGate($this->deal, $this->selectedGate, auth()->id());
             $this->success("Handoff gate [{$this->selectedGate}] approved.");

@@ -2,6 +2,7 @@
 
 namespace VentureDrake\LaravelCrm\Livewire\BusinessDevelopment;
 
+use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Support\Str;
 use Livewire\Component;
 use Mary\Traits\Toast;
@@ -10,6 +11,7 @@ use VentureDrake\LaravelCrm\Models\Deal;
 
 class ContractTelemetryCard extends Component
 {
+    use AuthorizesRequests;
     use Toast;
 
     public Deal $deal;
@@ -58,6 +60,8 @@ class ContractTelemetryCard extends Component
 
     public function save()
     {
+        $this->authorize('update', $this->deal);
+
         $contract = $this->deal->contract ?? new Contract;
 
         if (! $contract->exists) {

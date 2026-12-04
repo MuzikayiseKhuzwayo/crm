@@ -2,6 +2,7 @@
 
 namespace VentureDrake\LaravelCrm\Livewire\BusinessDevelopment;
 
+use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Livewire\Component;
 use Mary\Traits\Toast;
 use VentureDrake\LaravelCrm\Models\Deal;
@@ -9,6 +10,7 @@ use VentureDrake\LaravelCrm\Services\BusinessDevelopment\DeriskingPlaybookServic
 
 class DeriskingPlaybookWidget extends Component
 {
+    use AuthorizesRequests;
     use Toast;
 
     public Deal $deal;
@@ -38,6 +40,8 @@ class DeriskingPlaybookWidget extends Component
 
     public function save(DeriskingPlaybookService $service)
     {
+        $this->authorize('update', $this->deal);
+
         $service->updateNarrative(
             $this->deal,
             $this->problemStatement,

@@ -212,7 +212,8 @@ test('thumbnail prefers a host override over the packaged artwork', function () 
 
     $this->app->usePublicPath($publicPath);
 
-    expect(PdfTemplateRegistry::thumbnailFile('modern'))->toBe($override);
+    expect(str_replace('\\', '/', (string) PdfTemplateRegistry::thumbnailFile('modern')))
+        ->toBe(str_replace('\\', '/', $override));
 
     $response = $this->get(route('laravel-crm.settings.templates.thumbnail', ['slug' => 'modern']));
 

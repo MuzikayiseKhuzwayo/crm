@@ -490,6 +490,8 @@ class TaskIndex extends Component
 
     public function releaseAllStandby(): void
     {
+        $this->authorize('viewAny', Lead::class);
+
         $count = app(AccountRelayService::class)->bulkActivateStandbyLeads();
 
         if ($count > 0) {

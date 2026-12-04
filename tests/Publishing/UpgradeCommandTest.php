@@ -413,7 +413,10 @@ test('an unreadable published view is skipped without derailing the scan', funct
     } finally {
         chmod($unreadable, 0644);
     }
-})->skip(fn () => posix_geteuid() === 0, 'root ignores the read bit');
+})->skip(
+    fn () => PHP_OS_FAMILY === 'Windows' || (function_exists('posix_geteuid') && posix_geteuid() === 0),
+    'Windows and root ignore the POSIX read bit'
+);
 
 test('the drift list is capped but the count is not', function () {
     // A host that published on an older release and never re-published has every

@@ -45,6 +45,8 @@ class LeadShow extends Component
 
     public function updateStage(int $stageId): void
     {
+        $this->authorize('update', $this->lead);
+
         $stage = PipelineStage::find($stageId);
         if ($stage) {
             $this->lead->update([
@@ -73,6 +75,8 @@ class LeadShow extends Component
 
     public function createStageTask(string $type): void
     {
+        $this->authorize('update', $this->lead);
+
         $playbookService = app(SalesPlaybookService::class);
         $brand = $playbookService->detectBrand($this->lead);
         $isTechfusion = ($brand === SalesPlaybookService::BRAND_TECHFUSION);
@@ -233,6 +237,8 @@ class LeadShow extends Component
 
     public function initializeRelayQueue(): void
     {
+        $this->authorize('update', $this->lead);
+
         if ($this->lead->organization) {
             try {
                 app(AccountRelayService::class)->initializeOrganizationBasket($this->lead->organization);
@@ -247,6 +253,8 @@ class LeadShow extends Component
 
     public function rotateRelay(string $reason = 'unresponsive'): void
     {
+        $this->authorize('update', $this->lead);
+
         if (! $this->lead->organization) {
             return;
         }
@@ -271,6 +279,8 @@ class LeadShow extends Component
 
     public function activateFromStandby(): void
     {
+        $this->authorize('update', $this->lead);
+
         try {
             $relayService = app(AccountRelayService::class);
             $relayService->activateStandbyLead($this->lead);
@@ -289,6 +299,8 @@ class LeadShow extends Component
 
     public function activateAllCompanyStandby(): void
     {
+        $this->authorize('update', $this->lead);
+
         if (! $this->lead->organization) {
             return;
         }

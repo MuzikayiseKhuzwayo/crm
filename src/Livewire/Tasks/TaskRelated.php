@@ -189,6 +189,7 @@ class TaskRelated extends Component
         if (! $lead) {
             return;
         }
+        $this->authorize('update', $lead);
 
         app(AccountRelayService::class)->activateStandbyLead($lead);
         $this->model->refresh();

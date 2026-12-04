@@ -6,6 +6,7 @@ use VentureDrake\LaravelCrm\Livewire\Deals\DealCreate;
 use VentureDrake\LaravelCrm\Livewire\Deals\DealIndex;
 use VentureDrake\LaravelCrm\Livewire\Deals\DealShow;
 use VentureDrake\LaravelCrm\Models\Deal;
+use VentureDrake\LaravelCrm\Services\BusinessDevelopment\HandoffGateService;
 
 /**
  * Render-stub subclasses.
@@ -99,6 +100,11 @@ it('forbids marking a deal won without the edit permission', function () {
 it('allows marking a deal won with the edit permission', function () {
     $this->actingAsUserWithPermissions(['view crm deals', 'edit crm deals']);
     $record = Deal::create(['title' => 'Authz deal']);
+
+    $gateService = app(HandoffGateService::class);
+    foreach (HandoffGateService::REQUIRED_GATES as $gateType) {
+        $gateService->approveGate($record, $gateType);
+    }
 
     Livewire::test(AuthzDealShow::class, ['deal' => $record])
         ->call('won', $record->id)
