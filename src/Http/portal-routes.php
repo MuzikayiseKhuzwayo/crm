@@ -37,6 +37,9 @@ Route::prefix('purchase-orders')->group(function () {
 });
 
 Route::prefix('assets')->group(function () {
+    Route::get('brand-logo.png', 'VentureDrake\LaravelCrm\Http\Controllers\Portal\OutreachAssetPortalController@brandLogo')
+        ->name('laravel-crm.portal.outreach-assets.brand-logo');
+
     Route::get('{asset:external_id}', 'VentureDrake\LaravelCrm\Http\Controllers\Portal\OutreachAssetPortalController@show')
         ->name('laravel-crm.portal.outreach-assets.show');
 

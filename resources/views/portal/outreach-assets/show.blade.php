@@ -48,7 +48,42 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{{ $asset->title }} — Techfusion Automata</title>
+    <title>{{ $ogTitle ?? ($asset->title.' — Techfusion Automata') }}</title>
+    <meta name="description" content="{{ $ogDescription ?? 'Bespoke diagnostic briefing prepared by Techfusion Automata.' }}">
+    <link rel="canonical" href="{{ $canonicalUrl ?? $asset->publicUrl() }}">
+
+    {{-- Browser tab logo / favicon --}}
+    @php($faviconHref = $brandLogoUrl ?? '/p/assets/brand-logo.png')
+    <link rel="icon" type="image/png" href="{{ $faviconHref }}">
+    <link rel="shortcut icon" type="image/png" href="{{ $faviconHref }}">
+    <link rel="apple-touch-icon" href="{{ $faviconHref }}">
+    <meta name="theme-color" content="#0a0b0e">
+
+    {{-- Open Graph (Facebook, Instagram, LinkedIn, WhatsApp) --}}
+    <meta property="og:type" content="article">
+    <meta property="og:site_name" content="Techfusion Automata">
+    <meta property="og:url" content="{{ $canonicalUrl ?? $asset->publicUrl() }}">
+    <meta property="og:title" content="{{ $ogTitle ?? ($asset->title.' — Techfusion Automata') }}">
+    <meta property="og:description" content="{{ $ogDescription ?? 'Bespoke diagnostic briefing prepared by Techfusion Automata.' }}">
+    @if(!empty($ogImageUrl))
+        <meta property="og:image" content="{{ $ogImageUrl }}">
+        <meta property="og:image:secure_url" content="{{ $ogImageUrl }}">
+        <meta property="og:image:type" content="{{ $ogImageMime ?? 'image/png' }}">
+        @if(!empty($ogImageWidth) && !empty($ogImageHeight))
+            <meta property="og:image:width" content="{{ $ogImageWidth }}">
+            <meta property="og:image:height" content="{{ $ogImageHeight }}">
+        @endif
+        <meta property="og:image:alt" content="{{ $asset->title }}">
+    @endif
+
+    {{-- X / Twitter Card --}}
+    <meta name="twitter:card" content="{{ $twitterCard ?? 'summary_large_image' }}">
+    <meta name="twitter:title" content="{{ $ogTitle ?? ($asset->title.' — Techfusion Automata') }}">
+    <meta name="twitter:description" content="{{ $ogDescription ?? 'Bespoke diagnostic briefing prepared by Techfusion Automata.' }}">
+    @if(!empty($ogImageUrl))
+        <meta name="twitter:image" content="{{ $ogImageUrl }}">
+        <meta name="twitter:image:alt" content="{{ $asset->title }}">
+    @endif
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; }
         html, body {

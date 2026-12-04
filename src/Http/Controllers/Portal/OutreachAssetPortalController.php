@@ -3,49 +3,109 @@
 namespace VentureDrake\LaravelCrm\Http\Controllers\Portal;
 
 use Barryvdh\DomPDF\Facade\Pdf;
+use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Str;
 use Throwable;
 use VentureDrake\LaravelCrm\Models\OutreachAsset;
 use VentureDrake\LaravelCrm\Services\Agent\TelegramBotService;
 
 class OutreachAssetPortalController extends Controller
 {
-    public function show(OutreachAsset $asset)
+    public function brandLogo()
+    {
+        $logoFile = $this->brandLogoPath();
+        if (! File::exists($logoFile)) {
+            abort(404);
+        }
+
+        return response()->file($logoFile, [
+            'Content-Type' => 'image/png',
+            'Cache-Control' => 'public, max-age=86400',
+        ]);
+    }
+
+    public function show(Request $request, OutreachAsset $asset)
     {
         if (! $asset->isReady()) {
             abort(404);
         }
 
-        $isFirstView = $asset->first_viewed_at === null;
-        $asset->increment('view_count');
-        $asset->forceFill([
-            'first_viewed_at' => $asset->first_viewed_at ?? now(),
-            'last_viewed_at' => now(),
-        ])->saveQuietly();
+        if (! $this->isLinkPreviewCrawler($request)) {
+            $isFirstView = $asset->first_viewed_at === null;
+            $asset->increment('view_count');
+            $asset->forceFill([
+                'first_viewed_at' => $asset->first_viewed_at ?? now(),
+                'last_viewed_at' => now(),
+            ])->saveQuietly();
 
-        if ($isFirstView && config('laravel-crm.agent.telegram_bot_token') && config('laravel-crm.agent.telegram_admin_chat_id')) {
-            try {
-                $leadLabel = $asset->lead?->title ?: $asset->title;
-                (new TelegramBotService)->sendAlertToAdmin(
-                    "Outreach Asset Opened: *{$asset->title}*\nLead: {$leadLabel}\nTrack: `{$asset->campaign_track}` / `{$asset->phase_key}`\nURL: {$asset->publicUrl()}"
-                );
-            } catch (Throwable) {
-                // Never block public asset view if Telegram alert fails.
+            if ($isFirstView && config('laravel-crm.agent.telegram_bot_token') && config('laravel-crm.agent.telegram_admin_chat_id')) {
+                try {
+                    $leadLabel = $asset->lead?->title ?: $asset->title;
+                    (new TelegramBotService)->sendAlertToAdmin(
+                        "Outreach Asset Opened: *{$asset->title}*\nLead: {$leadLabel}\nTrack: `{$asset->campaign_track}` / `{$asset->phase_key}`\nURL: {$asset->publicUrl()}"
+                    );
+                } catch (Throwable) {
+                    // Never block public asset view if Telegram alert fails.
+                }
             }
         }
 
-        $logoFile = dirname(__DIR__, 4).'/resources/assets/techfusion_automata_logo.png';
+        $logoFile = $this->brandLogoPath();
         $logoDataUri = File::exists($logoFile)
             ? 'data:image/png;base64,'.base64_encode(File::get($logoFile))
             : '';
 
+        $content = $asset->content_json ?? [];
+        $canonicalUrl = $request->url();
+        $brandLogoUrl = route('laravel-crm.portal.outreach-assets.brand-logo');
+
+        $fullImage = $this->resolveStorageFile($asset->imagePath());
+        $imageExt = $fullImage ? strtolower(pathinfo($fullImage, PATHINFO_EXTENSION)) : '';
+        $hasRasterAssetImage = $fullImage !== null && in_array($imageExt, ['png', 'jpg', 'jpeg', 'webp'], true);
+
+        if ($hasRasterAssetImage) {
+            $ogImageUrl = route('laravel-crm.portal.outreach-assets.image', ['asset' => $asset->external_id]);
+            $ogImageMime = match ($imageExt) {
+                'jpg', 'jpeg' => 'image/jpeg',
+                'webp' => 'image/webp',
+                default => 'image/png',
+            };
+            $dims = @getimagesize($fullImage);
+            $ogImageWidth = is_array($dims) ? (int) ($dims[0] ?? 0) : null;
+            $ogImageHeight = is_array($dims) ? (int) ($dims[1] ?? 0) : null;
+            $twitterCard = 'summary_large_image';
+        } else {
+            $ogImageUrl = $brandLogoUrl;
+            $ogImageMime = 'image/png';
+            $dims = File::exists($logoFile) ? @getimagesize($logoFile) : false;
+            $ogImageWidth = is_array($dims) ? (int) ($dims[0] ?? 0) : null;
+            $ogImageHeight = is_array($dims) ? (int) ($dims[1] ?? 0) : null;
+            $twitterCard = 'summary';
+        }
+
+        $ogTitle = trim((string) ($content['headline'] ?? $asset->title)).' — Techfusion Automata';
+        $rawSummary = trim(strip_tags((string) ($content['executive_summary'] ?? '')));
+        $ogDescription = $rawSummary !== ''
+            ? Str::limit(preg_replace('/\s+/', ' ', $rawSummary) ?? $rawSummary, 190, '...')
+            : 'Bespoke diagnostic briefing prepared by Techfusion Automata.';
+
         return view('laravel-crm::portal.outreach-assets.show', [
             'asset' => $asset,
-            'content' => $asset->content_json ?? [],
+            'content' => $content,
             'imageUrl' => $asset->imageUrl(),
             'hasPdfFile' => $this->resolveStorageFile($asset->pdf_path) !== null,
             'logoDataUri' => $logoDataUri,
+            'brandLogoUrl' => $brandLogoUrl,
+            'canonicalUrl' => $canonicalUrl,
+            'ogTitle' => $ogTitle,
+            'ogDescription' => $ogDescription,
+            'ogImageUrl' => $ogImageUrl,
+            'ogImageMime' => $ogImageMime,
+            'ogImageWidth' => $ogImageWidth ?: null,
+            'ogImageHeight' => $ogImageHeight ?: null,
+            'twitterCard' => $twitterCard,
         ]);
     }
 
@@ -109,6 +169,40 @@ class OutreachAssetPortalController extends Controller
         ]);
 
         return $pdf->stream(($asset->slug ?: 'briefing').'.pdf');
+    }
+
+    protected function brandLogoPath(): string
+    {
+        return dirname(__DIR__, 4).'/resources/assets/techfusion_automata_logo.png';
+    }
+
+    protected function isLinkPreviewCrawler(Request $request): bool
+    {
+        $ua = strtolower((string) $request->userAgent());
+        if ($ua === '') {
+            return false;
+        }
+
+        foreach ([
+            'twitterbot',
+            'facebookexternalhit',
+            'facebot',
+            'instagram',
+            'linkedinbot',
+            'whatsapp',
+            'slackbot',
+            'telegrambot',
+            'discordbot',
+            'applebot',
+            'pinterest',
+            'embedly',
+        ] as $needle) {
+            if (str_contains($ua, $needle)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     protected function resolveStorageFile(?string $path): ?string
