@@ -274,10 +274,45 @@ class LinkedinCampaignRecipient extends Model
                 : null;
         }
 
-        $reserved = ['sharer', 'share', 'watch', 'groups', 'events', 'marketplace', 'login', 'pages', 'reel', 'photo', 'before', 'after'];
+        $reserved = [
+            'sharer',
+            'share',
+            'watch',
+            'groups',
+            'events',
+            'marketplace',
+            'index.marketplace',
+            'login',
+            'pages',
+            'reel',
+            'reels',
+            'photo',
+            'before',
+            'after',
+            'messages',
+            'friends',
+            'notifications',
+            'bookmarks',
+            'settings',
+            'recover',
+            'reg',
+            'checkpoint',
+            'help',
+            'stories',
+            'privacy',
+            'policies',
+            'legal',
+            'about',
+            'dialog',
+            'plugins',
+            'ads',
+            'business',
+            'gaming',
+            'hashtag',
+        ];
         $handle = strtolower(trim(rawurldecode(ltrim($first, '@'))));
 
-        if (! self::isValidNormalizedHandle($handle) || in_array($handle, $reserved, true)) {
+        if (! self::isValidNormalizedHandle($handle) || str_ends_with($handle, '.php') || in_array($handle, $reserved, true)) {
             return null;
         }
 

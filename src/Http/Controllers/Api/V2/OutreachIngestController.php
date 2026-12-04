@@ -124,7 +124,10 @@ class OutreachIngestController extends ApiController
             $query->where('brand_persona', trim((string) $request->query('brand_persona')));
         }
         if ($request->filled('account_key')) {
-            $query->where('account_key', trim((string) $request->query('account_key')));
+            $expandedAccountKeys = LinkedinOutreachService::expandAccountKeyFilter((string) $request->query('account_key'));
+            if ($expandedAccountKeys !== null) {
+                $query->whereIn('account_key', $expandedAccountKeys);
+            }
         }
         if ($request->filled('status')) {
             $query->where('status', strtolower(trim((string) $request->query('status'))));

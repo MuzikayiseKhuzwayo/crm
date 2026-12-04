@@ -44,6 +44,8 @@ test('normalizeProfileUrl normalizes handles and URLs across all 5 platforms', f
     'facebook username url' => ['facebook', 'https://www.facebook.com/Jane.Founder/?ref=bookmarks', 'jane.founder'],
     'facebook profile.php id' => ['facebook', 'https://www.facebook.com/profile.php?id=1000849201', 'id:1000849201'],
     'facebook groups rejected' => ['facebook', 'https://www.facebook.com/groups/saas', null],
+    'facebook index.marketplace rejected' => ['facebook', 'https://www.facebook.com/index.marketplace/', null],
+    'facebook php endpoint rejected' => ['facebook', 'https://www.facebook.com/login.php', null],
     'skool @handle url' => ['skool', 'https://www.skool.com/@alex-hormozi/about?ref=1', 'alex-hormozi'],
     'skool bare handle' => ['skool', '@founder_jane', 'founder_jane'],
     'skool discovery rejected' => ['skool', 'https://www.skool.com/discovery', null],
@@ -354,4 +356,51 @@ test('multi-platform update migration is idempotent and reversible', function ()
         ->and(Schema::hasColumns($prefix.'linkedin_outreach_events', ['platform', 'account_key']))->toBeTrue()
         ->and(Schema::hasColumns($prefix.'linkedin_outreach_messages', ['platform', 'account_key']))->toBeTrue()
         ->and(Schema::hasColumns($prefix.'linkedin_templates', ['platform', 'account_key']))->toBeTrue();
+});
+
+test('failTask records platform and account_key on step_already_sent events and reply_detected notes', function () {
+    $campaign = LinkedinCampaign::create([
+        'name' => 'Facebook DM Flow',
+        'platform' => LinkedinCampaign::PLATFORM_FACEBOOK,
+        'account_key' => 'techfusion_automata',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'min_delay_seconds' => 0,
+        'max_delay_seconds' => 0,
+        'active_days' => [1, 2, 3, 4, 5, 6, 7],
+        'active_start_hour' => 0,
+        'active_end_hour' => 24,
+        'timezone' => 'UTC',
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'dm', 'delay_hours' => 0, 'body' => 'Hi {{first_name}}'],
+            ['step' => 2, 'action' => 'dm', 'delay_hours' => 24, 'body' => 'Follow up {{first_name}}'],
+        ],
+    ]);
+
+    $leadA = Lead::create(['title' => 'Lead A', 'lead_status_id' => 1, 'facebook' => 'https://www.facebook.com/lead.a']);
+    $leadB = Lead::create(['title' => 'Lead B', 'lead_status_id' => 1, 'facebook' => 'https://www.facebook.com/lead.b']);
+
+    $service = new LinkedinOutreachService;
+    $recipients = $service->enrollLeads($campaign, collect([$leadA, $leadB]))['recipients'];
+
+    $taskA = $service->claimNextTask(null, 'fb-worker', 300, null, 'techfusion', ['facebook']);
+    $service->failTask($recipients[0]->fresh(), $taskA['lease_token'], 'step_already_sent', 'Already sent in Messenger', [
+        'prior_outbound_count' => 1,
+        'last_outbound_snippet' => 'Hi there',
+    ]);
+
+    $reconciledEvent = LinkedinOutreachEvent::query()
+        ->where('linkedin_campaign_recipient_id', $recipients[0]->id)
+        ->where('action', LinkedinOutreachEvent::ACTION_STEP_RECONCILED)
+        ->first();
+
+    expect($reconciledEvent)->not->toBeNull()
+        ->and($reconciledEvent->platform)->toBe('facebook')
+        ->and($reconciledEvent->account_key)->toBe('techfusion_automata');
+
+    $taskB = $service->claimNextTask(null, 'fb-worker', 300, null, 'techfusion', ['facebook']);
+    $service->failTask($recipients[1]->fresh(), $taskB['lease_token'], 'reply_detected', 'Prospect replied', [
+        'reply_snippet' => 'Yes, send it over!',
+    ]);
+
+    expect($leadB->notes()->latest('id')->first()?->content)->toContain('Facebook reply detected');
 });

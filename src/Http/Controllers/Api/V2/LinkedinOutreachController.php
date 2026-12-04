@@ -504,8 +504,9 @@ class LinkedinOutreachController extends ApiController
             if ($platform !== null && $platform !== '') {
                 $query->where('platform', strtolower($platform));
             }
-            if ($accountKey !== null && $accountKey !== '') {
-                $query->where('account_key', $accountKey);
+            $expandedAccountKeys = LinkedinOutreachService::expandAccountKeyFilter($accountKey);
+            if ($expandedAccountKeys !== null) {
+                $query->whereIn('account_key', $expandedAccountKeys);
             }
         }
 

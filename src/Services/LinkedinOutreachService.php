@@ -786,6 +786,8 @@ class LinkedinOutreachService
                     'team_id' => $recipient->team_id ?? $campaign->team_id,
                     'linkedin_campaign_id' => $campaign->id,
                     'linkedin_campaign_recipient_id' => $recipient->id,
+                    'platform' => $campaign->effectivePlatform(),
+                    'account_key' => $campaign->effectiveAccountKey(),
                     'action' => LinkedinOutreachEvent::ACTION_STEP_RECONCILED,
                     'step' => $reconciledStep,
                     'payload' => array_merge($metadata, [
@@ -879,7 +881,8 @@ class LinkedinOutreachService
                     'occurred_at' => $now,
                 ]);
 
-                $noteContent = "[{$campaign->name}] LinkedIn reply detected";
+                $platformLabel = $this->platformDisplayName($campaign->effectivePlatform());
+                $noteContent = "[{$campaign->name}] {$platformLabel} reply detected";
                 if ($snippet !== '') {
                     $noteContent .= ":\n\n\"{$snippet}\"";
                 }
@@ -1124,10 +1127,11 @@ class LinkedinOutreachService
 
                 $platform = $campaign->effectivePlatform();
                 $accountKey = $campaign->effectiveAccountKey();
+                $expandedAccountKeys = self::expandAccountKeyFilter($accountKey);
 
                 $activeCampaigns = $this->teamCampaignsQuery($campaign->team_id)
                     ->where('platform', $platform)
-                    ->where('account_key', $accountKey)
+                    ->whereIn('account_key', $expandedAccountKeys ?? [$accountKey])
                     ->where('status', LinkedinCampaign::STATUS_ACTIVE)
                     ->get();
 
@@ -1215,8 +1219,12 @@ class LinkedinOutreachService
     ): array {
         $targetPlatform = strtolower(trim((string) ($platform ?: LinkedinCampaign::PLATFORM_LINKEDIN)));
         $normalizedAccountKey = $accountKey !== null && trim($accountKey) !== '' ? trim($accountKey) : null;
+        $expandedAccountKeys = self::expandAccountKeyFilter($normalizedAccountKey);
+        $fallbackAccountKey = ($normalizedAccountKey !== null && $expandedAccountKeys !== null)
+            ? $normalizedAccountKey
+            : 'default';
 
-        return DB::transaction(function () use ($teamId, $acceptedSlugs, $replies, $outbound, $targetPlatform, $normalizedAccountKey): array {
+        return DB::transaction(function () use ($teamId, $acceptedSlugs, $replies, $outbound, $targetPlatform, $expandedAccountKeys, $fallbackAccountKey): array {
             $now = now();
             $acceptedCount = 0;
             $repliedCount = 0;
@@ -1225,10 +1233,10 @@ class LinkedinOutreachService
             $fallbackMatchedCount = 0;
 
             $campaignIdsFilter = null;
-            if ($normalizedAccountKey !== null) {
+            if ($expandedAccountKeys !== null) {
                 $campaignIdsFilter = $this->teamCampaignsQuery($teamId)
                     ->where('platform', $targetPlatform)
-                    ->where('account_key', $normalizedAccountKey)
+                    ->whereIn('account_key', $expandedAccountKeys)
                     ->pluck('id')
                     ->all();
 
@@ -1360,7 +1368,7 @@ class LinkedinOutreachService
                                 'lead' => $resolved['lead'],
                                 'person' => $resolved['person'],
                                 'platform' => $targetPlatform,
-                                'account_key' => $normalizedAccountKey ?? 'default',
+                                'account_key' => $fallbackAccountKey,
                                 'activity_type' => OutreachActivity::TYPE_MESSAGE_RECEIVED,
                                 'actor' => OutreachActivity::ACTOR_LEAD,
                                 'direction' => OutreachActivity::DIRECTION_INBOUND,
@@ -1530,7 +1538,7 @@ class LinkedinOutreachService
                             'lead' => $resolved['lead'],
                             'person' => $resolved['person'],
                             'platform' => $targetPlatform,
-                            'account_key' => $normalizedAccountKey ?? 'default',
+                            'account_key' => $fallbackAccountKey,
                             'activity_type' => OutreachActivity::TYPE_MESSAGE_SENT,
                             'actor' => OutreachActivity::ACTOR_USER,
                             'direction' => OutreachActivity::DIRECTION_OUTBOUND,

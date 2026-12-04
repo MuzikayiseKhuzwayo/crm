@@ -6,7 +6,9 @@ use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\LeadStatus;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
+use VentureDrake\LaravelCrm\Models\OutreachPost;
 use VentureDrake\LaravelCrm\Models\Person;
+use VentureDrake\LaravelCrm\Services\LinkedinOutreachService;
 use VentureDrake\LaravelCrm\Tests\Stubs\User;
 
 function outreachApiUser(array $attributes = []): User
@@ -325,7 +327,7 @@ test('account_key aliases (techfusion -> techfusion_automata), wildcard all, and
         'user_owner_id' => $user->id,
     ]);
 
-    app(\VentureDrake\LaravelCrm\Services\LinkedinOutreachService::class)->enrollLeads($campaign, collect([$lead]));
+    app(LinkedinOutreachService::class)->enrollLeads($campaign, collect([$lead]));
 
     // 1. Mismatched key ('default') reports available_account_keys and active_campaigns_other_accounts_count
     $this->getJson('/crm/api/v2/outreach/status?worker_id=w1&account_key=default&platforms=facebook', $headers)
@@ -357,4 +359,53 @@ test('account_key aliases (techfusion -> techfusion_automata), wildcard all, and
         ->assertJsonPath('data.platform', 'facebook')
         ->assertJsonPath('data.account_key', 'techfusion_automata')
         ->assertJsonPath('data.action', 'dm');
+
+    // 5. Sync inbox with alias ('techfusion') and wildcard ('all') resolves 'techfusion_automata' campaigns
+    $this->postJson('/crm/api/v2/outreach/inbox/sync', [
+        'platform' => 'facebook',
+        'account_key' => 'techfusion',
+        'replies' => [
+            ['slug' => 'portugalrealtyestate', 'snippet' => 'Sounds good, tell us more'],
+        ],
+    ], $headers)
+        ->assertOk()
+        ->assertJsonPath('data.replied', 1);
+
+    // 6. Scheduled posts claim + circuit-breaker reset + ingest campaign listing also honor account_key aliases and wildcard 'all'
+    $post = OutreachPost::create([
+        'platform' => LinkedinCampaign::PLATFORM_FACEBOOK,
+        'account_key' => 'techfusion_automata',
+        'status' => OutreachPost::STATUS_SCHEDULED,
+        'body' => 'Scheduled post for techfusion_automata',
+        'scheduled_at' => now()->subMinute(),
+    ]);
+
+    $this->postJson('/crm/api/v2/outreach/posts/claim', [
+        'worker_id' => 'w1',
+        'account_key' => 'techfusion',
+        'platforms' => ['facebook'],
+    ], $headers)
+        ->assertOk()
+        ->assertJsonPath('data.post_id', $post->external_id)
+        ->assertJsonPath('data.account_key', 'techfusion_automata');
+
+    $this->getJson('/crm/api/v2/outreach/campaigns?account_key=techfusion', $headers)
+        ->assertOk()
+        ->assertJsonCount(1, 'data');
+
+    $campaign->update([
+        'status' => LinkedinCampaign::STATUS_CIRCUIT_BROKEN,
+        'circuit_broken_at' => now(),
+        'circuit_broken_reason' => 'rate_limited',
+    ]);
+
+    $this->postJson('/crm/api/v2/outreach/circuit-breaker/reset', [
+        'platform' => 'facebook',
+        'account_key' => 'techfusion',
+        'resume' => true,
+    ], $headers)
+        ->assertOk()
+        ->assertJsonPath('data.reset_count', 1);
+
+    expect($campaign->fresh()->status)->toBe(LinkedinCampaign::STATUS_ACTIVE);
 });

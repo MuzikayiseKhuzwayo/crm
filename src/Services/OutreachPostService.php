@@ -75,8 +75,9 @@ class OutreachPostService
             ->orderBy('scheduled_at', 'asc')
             ->orderBy('id', 'asc');
 
-        if ($accountKey !== null && trim($accountKey) !== '') {
-            $query->where('account_key', trim($accountKey));
+        $expandedAccountKeys = LinkedinOutreachService::expandAccountKeyFilter($accountKey);
+        if ($expandedAccountKeys !== null) {
+            $query->whereIn('account_key', $expandedAccountKeys);
         }
 
         if ($platforms !== null && count($platforms) > 0) {
