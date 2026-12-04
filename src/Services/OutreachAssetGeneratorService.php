@@ -2,7 +2,9 @@
 
 namespace VentureDrake\LaravelCrm\Services;
 
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
 use Throwable;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
@@ -79,6 +81,14 @@ class OutreachAssetGeneratorService
         try {
             [$content, $source] = $this->buildStructuredContent($context, $engine, $track, $phaseKey, $phaseMeta, $brandPersona);
             $content = $this->applyGuardrailsToContent($content);
+
+            $generateVisual = (bool) ($options['generate_visual'] ?? true);
+            if ($generateVisual) {
+                $imagePath = $this->generateBrandedVisual($asset, $content, $context, $engine, $phaseMeta, $brandPersona);
+                if ($imagePath !== null) {
+                    $content['image_path'] = $imagePath;
+                }
+            }
 
             $asset->content_json = $content;
             $asset->source = $source;
@@ -363,6 +373,173 @@ class OutreachAssetGeneratorService
             .'<div class="guarantee"><strong>Performance Guarantee:</strong> '.$e((string) ($content['guarantee_note'] ?? '')).'</div>'
             .'<p class="cta">'.$e((string) ($content['next_step_cta'] ?? '')).'</p>'
             .'</article>';
+    }
+
+    /**
+     * Generate a branded Techfusion Automata executive visual (Gemini PNG primary, branded SVG fallback)
+     * so every AI-generated asset renders with visual branding matching local themed assets.
+     *
+     * @param  array<string, mixed>  $content
+     * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>  $phaseMeta
+     */
+    protected function generateBrandedVisual(
+        OutreachAsset $asset,
+        array $content,
+        array $context,
+        string $engine,
+        array $phaseMeta,
+        string $brandPersona
+    ): ?string {
+        $dir = storage_path('app/outreach-assets/'.strtolower($engine));
+        File::ensureDirectoryExists($dir);
+
+        $slugBase = Str::slug(Str::limit(($context['company'] ?: 'prospect').'-'.$asset->phase_key, 70, ''));
+        $apiKey = trim((string) (config('laravel-crm.outreach_ai.api_key') ?: config('laravel-crm.agent.gemini_api_key') ?: ''));
+
+        if ($apiKey !== '') {
+            try {
+                $pngBytes = $this->callGeminiImage($apiKey, $content, $context, $engine, $phaseMeta, $brandPersona);
+                if ($pngBytes !== null && strlen($pngBytes) > 1000) {
+                    $filename = $slugBase.'-'.Str::random(6).'.png';
+                    File::put($dir.'/'.$filename, $pngBytes);
+
+                    return 'outreach-assets/'.strtolower($engine).'/'.$filename;
+                }
+            } catch (Throwable) {
+                // Fall back to deterministic branded SVG visual.
+            }
+        }
+
+        $svg = $this->buildBrandedSvgCard($content, $context, $engine, $phaseMeta);
+        $filename = $slugBase.'-'.Str::random(6).'.svg';
+        File::put($dir.'/'.$filename, $svg);
+
+        return 'outreach-assets/'.strtolower($engine).'/'.$filename;
+    }
+
+    /**
+     * @param  array<string, mixed>  $content
+     * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>  $phaseMeta
+     */
+    protected function callGeminiImage(
+        string $apiKey,
+        array $content,
+        array $context,
+        string $engine,
+        array $phaseMeta,
+        string $brandPersona
+    ): ?string {
+        $imageModel = trim((string) (config('laravel-crm.outreach_ai.image_model') ?: 'gemini-2.5-flash-image'));
+        $url = "https://generativelanguage.googleapis.com/v1beta/models/{$imageModel}:generateContent?key={$apiKey}";
+
+        $company = $context['company'] ?: 'Prospect';
+        $findings = array_slice((array) ($content['key_findings'] ?? []), 0, 3);
+        $actions = array_slice((array) ($content['action_checklist'] ?? []), 0, 3);
+
+        $prompt = "Design a crisp, high-contrast executive one-page infographic briefing card (16:10 landscape, dark obsidian #090D16 background, slate #121A2B elevated cards with subtle 1px #1F2D46 borders, electric teal #05B3A9 accents, crisp white sans-serif typography, institutional Techfusion Automata (Pty) Ltd header badge).\n"
+            ."Include ONLY this exact legible text, cleanly laid out in structured cards with zero spelling errors and no watermarks:\n"
+            ."HEADER: TECHFUSION AUTOMATA | EXECUTIVE BRIEFING ({$engine})\n"
+            ."TITLE: {$phaseMeta['label']} — {$company}\n"
+            .'SUBTITLE: '.Str::limit((string) ($content['executive_summary'] ?? ''), 140)."\n"
+            ."LEFT COLUMN (VERIFIED FINDINGS):\n- ".implode("\n- ", array_map(fn ($f) => Str::limit((string) $f, 95), $findings))."\n"
+            ."RIGHT COLUMN (IMMEDIATE ACTION PLAN):\n1. ".implode("\n2. ", array_map(fn ($a) => Str::limit((string) $a, 95), $actions))."\n"
+            .'FOOTER GUARANTEE BAR: '.Str::limit((string) ($content['guarantee_note'] ?? ''), 120);
+
+        $resp = Http::timeout(45)->post($url, [
+            'contents' => [[
+                'role' => 'user',
+                'parts' => [['text' => $prompt]],
+            ]],
+            'generationConfig' => [
+                'responseModalities' => ['IMAGE'],
+            ],
+        ]);
+
+        if (! $resp->successful()) {
+            return null;
+        }
+
+        $parts = $resp->json('candidates.0.content.parts') ?? [];
+        foreach ($parts as $part) {
+            $b64 = $part['inlineData']['data'] ?? $part['inline_data']['data'] ?? null;
+            if (is_string($b64) && $b64 !== '') {
+                $decoded = base64_decode($b64, true);
+                if ($decoded !== false) {
+                    return $decoded;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Deterministic branded Techfusion Automata obsidian-and-teal SVG executive card fallback.
+     *
+     * @param  array<string, mixed>  $content
+     * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>  $phaseMeta
+     */
+    protected function buildBrandedSvgCard(array $content, array $context, string $engine, array $phaseMeta): string
+    {
+        $esc = fn (string $s): string => htmlspecialchars($s, ENT_XML1 | ENT_QUOTES, 'UTF-8');
+        $company = Str::limit((string) ($context['company'] ?: 'Prospect'), 58);
+        $phaseLabel = Str::limit((string) ($phaseMeta['label'] ?? 'Executive Briefing'), 64);
+        $summary = Str::limit((string) ($content['executive_summary'] ?? ''), 135);
+        $guarantee = Str::limit((string) ($content['guarantee_note'] ?? ''), 125);
+
+        $findings = array_slice((array) ($content['key_findings'] ?? []), 0, 3);
+        $actions = array_slice((array) ($content['action_checklist'] ?? []), 0, 3);
+
+        $findingNodes = '';
+        foreach ($findings as $i => $f) {
+            $y = 310 + ($i * 92);
+            $lines = explode("\n", wordwrap(Str::limit((string) $f, 115), 48, "\n"));
+            $t1 = $esc($lines[0] ?? '');
+            $t2 = $esc($lines[1] ?? '');
+            $findingNodes .= '<rect x="64" y="'.($y - 26).'" width="510" height="76" rx="10" fill="#131C2E" stroke="#22324F" stroke-width="1"/>'
+                .'<circle cx="90" cy="'.($y + 4).'" r="10" fill="#05B3A9"/>'
+                .'<text x="90" y="'.($y + 8).'" text-anchor="middle" fill="#09101A" font-size="11" font-weight="700">'.($i + 1).'</text>'
+                .'<text x="112" y="'.$y.'" fill="#F1F5F9" font-size="14" font-weight="600">'.$t1.'</text>'
+                .'<text x="112" y="'.($y + 22).'" fill="#94A3B8" font-size="13">'.$t2.'</text>';
+        }
+
+        $actionNodes = '';
+        foreach ($actions as $i => $a) {
+            $y = 310 + ($i * 92);
+            $lines = explode("\n", wordwrap(Str::limit((string) $a, 115), 48, "\n"));
+            $t1 = $esc($lines[0] ?? '');
+            $t2 = $esc($lines[1] ?? '');
+            $actionNodes .= '<rect x="626" y="'.($y - 26).'" width="510" height="76" rx="10" fill="#131C2E" stroke="#22324F" stroke-width="1"/>'
+                .'<rect x="646" y="'.($y - 6).'" width="22" height="22" rx="6" fill="#0E3B3A" stroke="#05B3A9" stroke-width="1"/>'
+                .'<text x="657" y="'.($y + 9).'" text-anchor="middle" fill="#5EEAD4" font-size="11" font-weight="700">'.($i + 1).'</text>'
+                .'<text x="682" y="'.$y.'" fill="#F1F5F9" font-size="14" font-weight="600">'.$t1.'</text>'
+                .'<text x="682" y="'.($y + 22).'" fill="#94A3B8" font-size="13">'.$t2.'</text>';
+        }
+
+        return '<?xml version="1.0" encoding="UTF-8"?>'
+            .'<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="760" viewBox="0 0 1200 760">'
+            .'<defs><linearGradient id="accent" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#05B3A9"/><stop offset="100%" stop-color="#38BDF8"/></linearGradient></defs>'
+            .'<rect width="1200" height="760" fill="#090D16"/>'
+            .'<rect x="0" y="0" width="1200" height="6" fill="url(#accent)"/>'
+            .'<rect x="64" y="42" width="290" height="30" rx="15" fill="#0D2A2E" stroke="#05B3A9" stroke-width="1"/>'
+            .'<text x="209" y="61" text-anchor="middle" fill="#5EEAD4" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" font-weight="700" letter-spacing="1.4">TECHFUSION AUTOMATA · '.strtoupper($esc($engine)).'</text>'
+            .'<text x="64" y="122" fill="#F8FAFC" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="30" font-weight="700">'.$esc($phaseLabel).'</text>'
+            .'<text x="64" y="158" fill="#5EEAD4" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="20" font-weight="600">Prepared for '.$esc($company).'</text>'
+            .'<text x="64" y="192" fill="#94A3B8" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="14">'.$esc($summary).'</text>'
+            .'<line x1="64" y1="220" x2="1136" y2="220" stroke="#1E293B" stroke-width="1"/>'
+            .'<text x="64" y="260" fill="#5EEAD4" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" font-weight="700" letter-spacing="1.2">VERIFIED FINDINGS</text>'
+            .'<text x="626" y="260" fill="#5EEAD4" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" font-weight="700" letter-spacing="1.2">IMMEDIATE ACTION PLAN</text>'
+            .$findingNodes
+            .$actionNodes
+            .'<rect x="64" y="600" width="1072" height="74" rx="12" fill="#0D2026" stroke="#05B3A9" stroke-width="1"/>'
+            .'<text x="88" y="628" fill="#5EEAD4" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" font-weight="700" letter-spacing="1">WRITTEN PERFORMANCE GUARANTEE</text>'
+            .'<text x="88" y="654" fill="#F1F5F9" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="14" font-weight="600">'.$esc($guarantee).'</text>'
+            .'<text x="64" y="722" fill="#64748B" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12">Techfusion Automata (Pty) Ltd · muzikhuzwayo@techfusion-ventures.xyz</text>'
+            .'<text x="1136" y="722" text-anchor="end" fill="#64748B" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12">crm.techfusion-alchemy.xyz</text>'
+            .'</svg>';
     }
 
     /**

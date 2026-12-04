@@ -58,6 +58,7 @@ class OutreachAssetPortalController extends Controller
         $mime = match ($ext) {
             'jpg', 'jpeg' => 'image/jpeg',
             'webp' => 'image/webp',
+            'svg' => 'image/svg+xml',
             default => 'image/png',
         };
 
@@ -89,8 +90,10 @@ class OutreachAssetPortalController extends Controller
         $fullImage = $this->resolveStorageFile($asset->imagePath());
         if ($fullImage) {
             $ext = strtolower(pathinfo($fullImage, PATHINFO_EXTENSION));
-            $mime = $ext === 'jpg' || $ext === 'jpeg' ? 'image/jpeg' : 'image/png';
-            $imageDataUri = 'data:'.$mime.';base64,'.base64_encode(File::get($fullImage));
+            if ($ext !== 'svg') {
+                $mime = $ext === 'jpg' || $ext === 'jpeg' ? 'image/jpeg' : 'image/png';
+                $imageDataUri = 'data:'.$mime.';base64,'.base64_encode(File::get($fullImage));
+            }
         }
 
         $pdf = Pdf::loadView('laravel-crm::portal.outreach-assets.pdf', [

@@ -118,11 +118,15 @@ test('generating full 7-phase outreach and pre-meeting warmup tracks works with 
     $imgResp = $this->get('/p/assets/'.$upload->json('data.id').'/image');
     $imgResp->assertOk()->assertHeader('Content-Type', 'image/png');
 
-    // 4. Public portal view increments view_count and renders branded HTML + 10s Calendly booking modal
+    // 4. Public portal view increments view_count and renders branded HTML + 10s Calendly booking modal + visual image
     $phase0Uuid = $gen7->json('data.0.id');
+    expect($gen7->json('data.0.image_url'))->toContain('/p/assets/'.$phase0Uuid.'/image');
+    $this->get('/p/assets/'.$phase0Uuid.'/image')->assertOk();
+
     $portal = $this->get('/p/assets/'.$phase0Uuid);
     $portal->assertOk()
         ->assertSee('Portugal Realty')
+        ->assertSee('/p/assets/'.$phase0Uuid.'/image')
         ->assertSee('id="tf-booking-modal"', false)
         ->assertSee('https://calendly.com/khuzwayomuzikayise/automated-growth-systems-consultation-30-minutes');
 
