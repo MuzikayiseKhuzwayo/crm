@@ -66,10 +66,35 @@ class LinkedinOutreachController extends ApiController
             ->orderBy('id')
             ->get();
 
-        $circuitBrokenCampaign = $this->scopedCampaignsQuery($teamId, $accountKey, $platforms)
+        $circuitBrokenCampaigns = $this->scopedCampaignsQuery($teamId, $accountKey, $platforms)
             ->where('status', LinkedinCampaign::STATUS_CIRCUIT_BROKEN)
             ->orderByDesc('circuit_broken_at')
-            ->first();
+            ->get();
+
+        $activePlatformsSet = [];
+        foreach ($activeCampaigns as $activeCampaign) {
+            $activePlatformsSet[$activeCampaign->effectivePlatform()] = true;
+        }
+
+        $circuitBrokenPlatforms = [];
+        $seenBrokenPlatforms = [];
+        foreach ($circuitBrokenCampaigns as $brokenCampaign) {
+            $brokenPlatform = $brokenCampaign->effectivePlatform();
+            if (isset($activePlatformsSet[$brokenPlatform]) || isset($seenBrokenPlatforms[$brokenPlatform])) {
+                continue;
+            }
+            $seenBrokenPlatforms[$brokenPlatform] = true;
+            $circuitBrokenPlatforms[] = [
+                'platform' => $brokenPlatform,
+                'reason' => $brokenCampaign->circuit_broken_reason,
+                'campaign_id' => $brokenCampaign->external_id,
+                'campaign_name' => $brokenCampaign->name,
+                'circuit_broken_at' => $brokenCampaign->circuit_broken_at?->toIso8601String(),
+            ];
+        }
+
+        $allScopedCircuitBroken = $activeCampaigns->isEmpty() && $circuitBrokenCampaigns->isNotEmpty();
+        $primaryCircuitBrokenCampaign = $allScopedCircuitBroken ? $circuitBrokenCampaigns->first() : null;
 
         $actionFilter = $this->normalizeActionFilter($request->query('action_filter'));
 
@@ -205,8 +230,9 @@ class LinkedinOutreachController extends ApiController
                     'min_delay_seconds' => (int) $activeCampaigns->min('min_delay_seconds'),
                 ],
                 'next_eligible_at' => $anyAllowed ? null : $earliestNextEligible?->toIso8601String(),
-                'circuit_broken' => $circuitBrokenCampaign !== null,
-                'circuit_broken_reason' => $circuitBrokenCampaign?->circuit_broken_reason,
+                'circuit_broken' => $allScopedCircuitBroken,
+                'circuit_broken_reason' => $primaryCircuitBrokenCampaign?->circuit_broken_reason,
+                'circuit_broken_platforms' => $circuitBrokenPlatforms,
             ],
         ]);
     }

@@ -409,3 +409,80 @@ test('account_key aliases (techfusion -> techfusion_automata), wildcard all, and
 
     expect($campaign->fresh()->status)->toBe(LinkedinCampaign::STATUS_ACTIVE);
 });
+
+test('/crm/api/v2/outreach/status isolates a circuit-broken platform so active platforms continue running', function () {
+    $user = outreachApiUser();
+    $headers = outreachApiHeaders($user);
+
+    $skoolCampaign = LinkedinCampaign::create([
+        'name' => 'Techfusion Skool',
+        'platform' => LinkedinCampaign::PLATFORM_SKOOL,
+        'account_key' => 'techfusion_automata',
+        'status' => LinkedinCampaign::STATUS_CIRCUIT_BROKEN,
+        'circuit_broken_at' => now(),
+        'circuit_broken_reason' => 'rate_limited',
+        'active_days' => [1, 2, 3, 4, 5, 6, 7],
+        'active_start_hour' => 0,
+        'active_end_hour' => 24,
+        'timezone' => 'UTC',
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'dm', 'body' => 'Hey {{first_name}}'],
+        ],
+    ]);
+
+    $linkedinCampaign = LinkedinCampaign::create([
+        'name' => 'Techfusion LinkedIn',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'techfusion_automata',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'min_delay_seconds' => 0,
+        'max_delay_seconds' => 0,
+        'active_days' => [1, 2, 3, 4, 5, 6, 7],
+        'active_start_hour' => 0,
+        'active_end_hour' => 24,
+        'timezone' => 'UTC',
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'body' => 'Hi {{first_name}}'],
+        ],
+    ]);
+
+    $liRecipient = LinkedinCampaignRecipient::create([
+        'linkedin_campaign_id' => $linkedinCampaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'linkedin_url' => 'https://www.linkedin.com/in/active-li-prospect/',
+        'profile_url' => 'https://www.linkedin.com/in/active-li-prospect/',
+        'normalized_linkedin_slug' => 'active-li-prospect',
+        'normalized_handle' => 'active-li-prospect',
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+        'next_action_at' => now()->subMinute(),
+    ]);
+
+    // Multi-platform status should NOT trip global circuit_broken while LinkedIn is active
+    $this->getJson('/crm/api/v2/outreach/status?worker_id=w1&account_key=techfusion&platforms=skool,linkedin', $headers)
+        ->assertOk()
+        ->assertJsonPath('data.circuit_broken', false)
+        ->assertJsonPath('data.circuit_broken_reason', null)
+        ->assertJsonPath('data.active_campaigns_count', 1)
+        ->assertJsonPath('data.due_tasks_count', 1)
+        ->assertJsonCount(1, 'data.circuit_broken_platforms')
+        ->assertJsonPath('data.circuit_broken_platforms.0.platform', 'skool')
+        ->assertJsonPath('data.circuit_broken_platforms.0.reason', 'rate_limited')
+        ->assertJsonPath('data.circuit_broken_platforms.0.campaign_id', $skoolCampaign->external_id);
+
+    // Scoped strictly to skool: circuit_broken MUST still be true
+    $this->getJson('/crm/api/v2/outreach/status?worker_id=w1&account_key=techfusion&platforms=skool', $headers)
+        ->assertOk()
+        ->assertJsonPath('data.circuit_broken', true)
+        ->assertJsonPath('data.circuit_broken_reason', 'rate_limited')
+        ->assertJsonPath('data.active_campaigns_count', 0);
+
+    // LinkedIn task claim still succeeds while Skool is circuit-broken
+    $this->postJson('/crm/api/v2/outreach/tasks/claim', [
+        'worker_id' => 'w1',
+        'account_key' => 'techfusion',
+        'platforms' => ['skool', 'linkedin'],
+    ], $headers)
+        ->assertOk()
+        ->assertJsonPath('data.recipient_external_id', $liRecipient->external_id)
+        ->assertJsonPath('data.platform', 'linkedin');
+});
