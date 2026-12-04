@@ -1,7 +1,7 @@
 @php
     $bookingUrl = config(
         'laravel-crm.outreach_assets.booking_url',
-        'https://calendly.com/khuzwayomuzikayise/automated-growth-systems-consultation-30-minutes'
+        'https://calendly.com/muzikhuzwayo-techfusion-ventures/30min'
     );
     $engineKey = strtolower((string) ($asset->engine ?? 'general'));
     $logoDataUri = (string) ($logoDataUri ?? '');
@@ -404,22 +404,13 @@
 <body>
     <main class="canvas">
         @if(!empty($imageUrl))
-            <header class="topbar">
-                <div class="brand-lockup">
-                    @if($logoDataUri !== '')
-                        <img src="{{ $logoDataUri }}" alt="Techfusion Automata" class="brand-logo" />
-                    @endif
-                    <div>
-                        <div class="brand-name">Techfusion Automata</div>
-                        <div class="brand-sub">AI Systems &amp; Automation Architecture</div>
-                    </div>
-                </div>
+            <div class="topbar" style="padding-bottom: 14px; margin-bottom: 16px; justify-content: flex-end;">
                 <div class="topbar-right">
-                    <button type="button" class="btn btn-solid" id="open-booking-modal">Book Live Walkthrough</button>
+                    <button type="button" class="btn btn-solid" id="open-booking-modal">Book 30-Min Walkthrough</button>
                     <a class="btn" href="{{ $imageUrl }}" download="{{ ($asset->slug ?: 'asset').'.png' }}">Download PNG</a>
                     <a class="btn" href="{{ $asset->pdfUrl() }}">Download PDF</a>
                 </div>
-            </header>
+            </div>
             <div class="visual-frame">
                 <img src="{{ $imageUrl }}" alt="{{ $asset->title }}" loading="eager">
             </div>
@@ -430,21 +421,21 @@
                 </details>
             @endif
         @elseif(!empty($hasPdfFile))
-            <header class="topbar">
+            <div class="topbar" style="padding-bottom: 14px; margin-bottom: 16px;">
                 <div class="brand-lockup">
                     @if($logoDataUri !== '')
                         <img src="{{ $logoDataUri }}" alt="Techfusion Automata" class="brand-logo" />
                     @endif
                     <div>
-                        <div class="brand-name">Techfusion Automata</div>
-                        <div class="brand-sub">AI Systems &amp; Automation Architecture</div>
+                        <div class="brand-name">{{ $asset->title }}</div>
+                        <div class="brand-sub">Techfusion Automata &middot; Executive Assessment PDF</div>
                     </div>
                 </div>
                 <div class="topbar-right">
-                    <button type="button" class="btn btn-solid" id="open-booking-modal">Book Live Walkthrough</button>
+                    <button type="button" class="btn btn-solid" id="open-booking-modal">Book 30-Min Walkthrough</button>
                     <a class="btn" href="{{ $asset->pdfUrl() }}">Download PDF</a>
                 </div>
-            </header>
+            </div>
             <iframe class="pdf-frame" src="{{ $asset->pdfUrl() }}#view=FitH" title="{{ $asset->title }}"></iframe>
         @else
             <header class="topbar">

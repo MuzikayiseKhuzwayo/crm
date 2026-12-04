@@ -126,7 +126,7 @@ test('generating full 7-phase outreach and pre-meeting warmup tracks works with 
         ->assertSee('BESPOKE DIAGNOSTIC BRIEFING')
         ->assertSee('sec-card', false)
         ->assertSee('id="tf-booking-modal"', false)
-        ->assertSee('https://calendly.com/khuzwayomuzikayise/automated-growth-systems-consultation-30-minutes');
+        ->assertSee('https://calendly.com/muzikhuzwayo-techfusion-ventures/30min');
 
     $asset = OutreachAsset::where('external_id', $phase0Uuid)->first();
     expect($asset->view_count)->toBe(1);
