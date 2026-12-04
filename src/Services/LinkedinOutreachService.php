@@ -488,19 +488,22 @@ class LinkedinOutreachService
             if ($isConnect || $isEngagement) {
                 $stepNumber = isset($result['completed_step']) ? max($taskStep, (int) $result['completed_step']) : $taskStep;
             } else {
+                $stepNumber = $taskStep;
+
                 if (isset($result['completed_step'])) {
                     // Never regress current_step below the claimed step (e.g. from a local quick-reply label).
-                    $stepNumber = max($taskStep, (int) $result['completed_step']);
-                } elseif (isset($result['prior_outbound_count'])) {
+                    $stepNumber = max($stepNumber, (int) $result['completed_step']);
+                }
+
+                if (isset($result['prior_outbound_count'])) {
                     // LinkedIn displays a Step 1 connect note as an outbound message in the thread.
                     $priorDmCount = (int) $result['prior_outbound_count'];
                     if ($recipient->connect_sent_at !== null && $priorDmCount > 0) {
                         $priorDmCount--;
                     }
-                    $stepNumber = max($taskStep, $this->resolveStepForDmCount($campaign, $priorDmCount + 1));
-                } else {
-                    $stepNumber = $taskStep;
+                    $stepNumber = max($stepNumber, $this->resolveStepForDmCount($campaign, $priorDmCount + 1));
                 }
+
                 $maxStep = $this->getMaxStep($campaign);
                 if ($maxStep > 0) {
                     $stepNumber = min($stepNumber, $maxStep);

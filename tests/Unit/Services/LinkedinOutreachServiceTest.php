@@ -1558,3 +1558,96 @@ test('syncInboxEvents outbound sync clears stale lease, attempt_count, and error
         ->and($recipient->last_error_code)->toBeNull()
         ->and($recipient->last_error_message)->toBeNull();
 });
+
+test('completeTask honors prior_outbound_count alongside completed_step when thread has prior manual DMs', function () {
+    $now = Carbon::parse('2026-12-04 11:50:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    $service = new LinkedinOutreachService;
+
+    $xCampaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'X Prior Outbound Campaign',
+        'platform' => LinkedinCampaign::PLATFORM_X,
+        'account_key' => 'techfusion_automata',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'min_delay_seconds' => 0,
+        'max_delay_seconds' => 0,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'dm', 'body' => 'DM 1', 'delay_hours' => 0],
+            ['step' => 2, 'action' => 'follow_up', 'body' => 'DM 2', 'delay_hours' => 72],
+            ['step' => 3, 'action' => 'follow_up', 'body' => 'DM 3', 'delay_hours' => 72],
+            ['step' => 4, 'action' => 'follow_up', 'body' => 'DM 4', 'delay_hours' => 96],
+        ],
+    ]);
+
+    $xRecipient = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $xCampaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_X,
+        'linkedin_url' => '',
+        'profile_url' => 'https://x.com/lukerangewalker',
+        'normalized_handle' => 'lukerangewalker',
+        'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+        'current_step' => 0,
+        'lease_token' => 'tok-x-prior',
+        'lease_expires_at' => $now->copy()->addMinutes(5),
+    ]);
+
+    // Worker sends a quick-reply (completed_step=1) after detecting 2 prior manual outbound DMs.
+    $service->completeTask($xRecipient, 'tok-x-prior', [
+        'sent_text' => 'Sharing the Pixel, Attribution & UTM Kit...',
+        'completed_step' => 1,
+        'prior_outbound_count' => 2,
+    ]);
+
+    $xRecipient->refresh();
+    expect($xRecipient->current_step)->toBe(3)
+        ->and($xRecipient->status)->toBe(LinkedinCampaignRecipient::STATUS_IN_SEQUENCE)
+        ->and($xRecipient->next_action_at->equalTo($now->copy()->addHours(96)))->toBeTrue()
+        ->and(LinkedinOutreachEvent::where('linkedin_campaign_recipient_id', $xRecipient->id)
+            ->where('action', LinkedinOutreachEvent::ACTION_DM_SENT)
+            ->value('step'))->toBe(3);
+
+    // LinkedIn recipient with a Step 1 connect note + 1 prior manual DM (prior_outbound_count=2)
+    // must advance to Step 3 (DM 2), not Step 2 or Step 4.
+    $liCampaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'LI Prior Outbound Campaign',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'techfusion_automata',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'min_delay_seconds' => 0,
+        'max_delay_seconds' => 0,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'body' => 'Connect'],
+            ['step' => 2, 'action' => 'dm', 'body' => 'DM 1', 'delay_hours' => 4],
+            ['step' => 3, 'action' => 'follow_up', 'body' => 'DM 2', 'delay_hours' => 72],
+            ['step' => 4, 'action' => 'follow_up', 'body' => 'DM 3', 'delay_hours' => 96],
+        ],
+    ]);
+
+    $liRecipient = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $liCampaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'linkedin_url' => 'https://www.linkedin.com/in/li-prior-outbound/',
+        'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+        'current_step' => 1,
+        'connect_sent_at' => $now->copy()->subDays(2),
+        'connected_at' => $now->copy()->subDay(),
+        'lease_token' => 'tok-li-prior',
+        'lease_expires_at' => $now->copy()->addMinutes(5),
+    ]);
+
+    $service->completeTask($liRecipient, 'tok-li-prior', [
+        'sent_text' => 'Custom DM sent after 1 manual DM',
+        'completed_step' => 2,
+        'prior_outbound_count' => 2,
+    ]);
+
+    $liRecipient->refresh();
+    expect($liRecipient->current_step)->toBe(3)
+        ->and($liRecipient->status)->toBe(LinkedinCampaignRecipient::STATUS_IN_SEQUENCE)
+        ->and($liRecipient->next_action_at->equalTo($now->copy()->addHours(96)))->toBeTrue();
+});
