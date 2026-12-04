@@ -4,6 +4,24 @@
         'https://calendly.com/khuzwayomuzikayise/automated-growth-systems-consultation-30-minutes'
     );
     $engineKey = strtolower((string) ($asset->engine ?? 'general'));
+    $logoFile = __DIR__.'/../../../assets/techfusion_automata_logo.png';
+    $logoDataUri = file_exists($logoFile)
+        ? 'data:image/png;base64,'.base64_encode((string) file_get_contents($logoFile))
+        : '';
+
+    $isP0 = $asset->phase_number <= 1 || $asset->campaign_track === \VentureDrake\LaravelCrm\Models\OutreachAsset::TRACK_PRE_MEETING_WARMUP;
+    $dateLabel = strtoupper(($asset->generated_at ?? now())->format('M Y'));
+    $pillText = $asset->campaign_track === \VentureDrake\LaravelCrm\Models\OutreachAsset::TRACK_PRE_MEETING_WARMUP
+        ? 'PRE-MEETING · '.strtoupper(str_replace('pre_meeting_', '', $asset->phase_key)).' · '.$dateLabel
+        : 'STEP '.max(1, (int) $asset->phase_number).'/7 · '.($isP0 ? 'P0 DIAGNOSTIC' : 'VALUE ASSET').' · '.$dateLabel;
+
+    $companyName = is_array($asset->context_snapshot ?? null)
+        ? trim((string) ($asset->context_snapshot['company'] ?? ''))
+        : '';
+    $eyebrow = 'BESPOKE DIAGNOSTIC BRIEFING'.($companyName !== '' ? ' · PREPARED FOR '.strtoupper($companyName) : '');
+    $heroTitle = (string) ($content['headline'] ?? $asset->title);
+    $heroIntro = (string) ($content['executive_summary'] ?? '');
+
     $modalCopy = match ($engineKey) {
         'property' => [
             'eyebrow' => 'Before you spend another euro on Meta ads',
@@ -35,92 +53,239 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ $asset->title }} — Techfusion Automata</title>
     <style>
-        :root {
-            color-scheme: dark;
-            --bg: oklch(13% 0.012 250);
-            --surface: oklch(17% 0.014 250);
-            --surface-elevated: oklch(20% 0.016 250);
-            --border: oklch(28% 0.016 250);
-            --text: oklch(95% 0.008 250);
-            --muted: oklch(70% 0.012 250);
-            --accent: oklch(72% 0.14 185);
-            --accent-ink: oklch(14% 0.015 250);
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        html, body {
+            background: #0a0b0e;
+            color: #e4e4e7;
+            font-family: 'Segoe UI', Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+            -webkit-font-smoothing: antialiased;
+            font-variant-numeric: tabular-nums;
+            min-height: 100vh;
         }
-        * { box-sizing: border-box; }
         body {
-            margin: 0;
-            padding: 24px 16px 56px;
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-            background: var(--bg);
-            color: var(--text);
-            line-height: 1.6;
+            background-color: #0a0b0e;
+            background-image:
+                radial-gradient(ellipse 70% 35% at 88% 0%, rgba(228, 228, 231, 0.075), transparent 65%),
+                linear-gradient(rgba(255, 255, 255, 0.028) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(255, 255, 255, 0.028) 1px, transparent 1px);
+            background-size: 100% 100%, 36px 36px, 36px 36px;
+            padding: 36px 20px 56px;
         }
-        .shell {
-            max-width: 960px;
+        .canvas {
+            max-width: 1080px;
             margin: 0 auto;
-            background: var(--surface);
-            border: 1px solid var(--border);
-            border-radius: 14px;
-            padding: 24px 28px;
         }
+
+        /* Exact render_asset_image.py Brand Bar */
         .topbar {
             display: flex;
-            justify-content: space-between;
             align-items: center;
+            justify-content: space-between;
             gap: 16px;
             flex-wrap: wrap;
-            padding-bottom: 18px;
-            margin-bottom: 22px;
-            border-bottom: 1px solid var(--border);
+            padding-bottom: 22px;
+            border-bottom: 1px solid #222630;
+            margin-bottom: 28px;
         }
-        .brand {
-            font-size: 12px;
-            font-weight: 700;
-            letter-spacing: 0.08em;
-            text-transform: uppercase;
-            color: var(--accent);
-        }
-        .title {
-            font-size: 19px;
-            font-weight: 600;
-            margin: 4px 0 0;
-        }
-        .actions {
+        .brand-lockup {
             display: flex;
+            align-items: center;
+            gap: 14px;
+        }
+        .brand-logo {
+            width: 40px;
+            height: 40px;
+            object-fit: contain;
+            filter: drop-shadow(0 0 8px rgba(228, 228, 231, 0.18));
+        }
+        .brand-name {
+            font-size: 15px;
+            font-weight: 700;
+            letter-spacing: 0.16em;
+            color: #f4f4f5;
+            text-transform: uppercase;
+            line-height: 1.2;
+        }
+        .brand-sub {
+            font-size: 11px;
+            letter-spacing: 0.14em;
+            color: #71717a;
+            text-transform: uppercase;
+            margin-top: 3px;
+        }
+        .topbar-right {
+            display: flex;
+            align-items: center;
             gap: 10px;
             flex-wrap: wrap;
+        }
+        .top-pill {
+            font-family: 'Cascadia Code', Consolas, monospace;
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 0.14em;
+            text-transform: uppercase;
+            color: #d4d4d8;
+            background: rgba(228, 228, 231, 0.06);
+            border: 1px solid #323746;
+            padding: 7px 13px;
+            border-radius: 6px;
+            white-space: nowrap;
+        }
+        .top-pill.p0 {
+            color: #fca5a5;
+            background: rgba(239, 68, 68, 0.08);
+            border-color: rgba(239, 68, 68, 0.35);
         }
         .btn {
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            height: 36px;
-            padding: 0 16px;
-            border-radius: 8px;
-            border: 1px solid var(--border);
-            background: transparent;
-            color: var(--text);
+            height: 34px;
+            padding: 0 14px;
+            border-radius: 6px;
+            border: 1px solid #323746;
+            background: rgba(228, 228, 231, 0.04);
+            color: #e4e4e7;
             text-decoration: none;
-            font-size: 13px;
+            font-size: 12.5px;
             font-weight: 600;
             cursor: pointer;
         }
-        .btn:hover { border-color: var(--accent); color: var(--accent); }
+        .btn:hover { border-color: #f4f4f5; color: #ffffff; }
         .btn:focus-visible, .modal-close:focus-visible {
-            outline: 2px solid var(--accent);
+            outline: 2px solid #f4f4f5;
             outline-offset: 2px;
         }
         .btn-solid {
-            background: var(--accent);
-            border-color: var(--accent);
-            color: var(--accent-ink);
+            background: #f4f4f5;
+            border-color: #f4f4f5;
+            color: #0a0b0e;
         }
-        .btn-solid:hover { opacity: 0.92; color: var(--accent-ink); }
+        .btn-solid:hover { background: #ffffff; color: #0a0b0e; }
+
+        /* Hero Header */
+        .hero { margin-bottom: 24px; }
+        .eyebrow {
+            font-size: 11.5px;
+            font-weight: 600;
+            letter-spacing: 0.16em;
+            text-transform: uppercase;
+            color: #a1a1aa;
+            margin-bottom: 10px;
+        }
+        .hero-title {
+            font-size: 30px;
+            font-weight: 700;
+            line-height: 1.2;
+            letter-spacing: -0.02em;
+            color: #ffffff;
+            margin-bottom: 12px;
+        }
+        .hero-intro {
+            font-size: 15px;
+            line-height: 1.58;
+            color: #b4b8c2;
+        }
+
+        /* Section Cards (Exact render_asset_image.py) */
+        .sections {
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+        }
+        .sec-card {
+            background: rgba(17, 19, 24, 0.92);
+            border: 1px solid #232732;
+            border-radius: 10px;
+            padding: 20px 24px;
+        }
+        .sec-head {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            margin-bottom: 12px;
+            padding-bottom: 11px;
+            border-bottom: 1px solid #1d2029;
+        }
+        .sec-badge {
+            font-family: 'Cascadia Code', Consolas, monospace;
+            font-size: 11.5px;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            padding: 4px 9px;
+            border-radius: 5px;
+            background: #1e222b;
+            color: #e4e4e7;
+            border: 1px solid #323746;
+            flex-shrink: 0;
+        }
+        .sec-badge.p0 {
+            background: rgba(239, 68, 68, 0.12);
+            color: #fca5a5;
+            border-color: rgba(239, 68, 68, 0.35);
+        }
+        .sec-title {
+            font-size: 17.5px;
+            font-weight: 600;
+            color: #f4f4f5;
+            line-height: 1.3;
+            letter-spacing: -0.01em;
+        }
+        .sec-body {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .sec-para {
+            font-size: 14px;
+            line-height: 1.55;
+            color: #a1a1aa;
+        }
+        .bul-row {
+            display: flex;
+            align-items: flex-start;
+            gap: 11px;
+            font-size: 14.5px;
+            line-height: 1.52;
+            color: #e4e4e7;
+        }
+        .bul-mark {
+            color: #a1a1aa;
+            font-weight: 700;
+            font-size: 16px;
+            line-height: 1.35;
+            flex-shrink: 0;
+            width: 14px;
+            text-align: center;
+        }
+        .chk-text strong { color: #ffffff; font-weight: 600; }
+        .quote-box {
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid #232732;
+            border-left: 3px solid #d4d4d8;
+            border-radius: 6px;
+            padding: 12px 16px;
+            font-size: 14px;
+            font-style: italic;
+            line-height: 1.55;
+            color: #d4d4d8;
+        }
+        code {
+            font-family: 'Cascadia Code', Consolas, monospace;
+            font-size: 12.4px;
+            color: #e4e4e7;
+            background: #171a21;
+            border: 1px solid #2b303c;
+            padding: 1px 6px;
+            border-radius: 4px;
+        }
         .visual-frame {
             border-radius: 10px;
             overflow: hidden;
-            border: 1px solid var(--border);
-            background: oklch(10% 0.01 250);
+            border: 1px solid #232732;
+            background: #0a0b0e;
         }
         .visual-frame img {
             display: block;
@@ -131,41 +296,37 @@
             width: 100%;
             height: 82vh;
             min-height: 640px;
-            border: 1px solid var(--border);
+            border: 1px solid #232732;
             border-radius: 10px;
             background: #ffffff;
         }
         details.text-companion {
-            margin-top: 20px;
-            border: 1px solid var(--border);
+            margin-top: 18px;
+            border: 1px solid #232732;
             border-radius: 10px;
             padding: 14px 18px;
-            background: var(--bg);
+            background: rgba(17, 19, 24, 0.92);
         }
         details.text-companion summary {
             cursor: pointer;
             font-size: 13px;
             font-weight: 600;
-            color: var(--muted);
+            color: #a1a1aa;
         }
-        h1 { font-size: 24px; line-height: 1.25; margin: 0 0 14px; }
-        h2 { font-size: 17px; margin: 24px 0 10px; }
-        p { margin: 0 0 14px; }
-        ul, ol { margin: 0 0 16px; padding-left: 22px; }
-        li { margin-bottom: 8px; }
 
-        /* Conversion Booking Modal (<dialog> native APG keyboard/Escape/backdrop) */
+        /* Conversion Booking Modal (Exact Obsidian/Silver/Crimson Theme) */
         dialog.booking-modal {
             width: min(540px, calc(100vw - 32px));
             padding: 0;
-            border: 1px solid var(--border);
-            border-radius: 14px;
-            background: var(--surface-elevated);
-            color: var(--text);
-            box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+            border: 1px solid #323746;
+            border-radius: 12px;
+            background: #111318;
+            color: #e4e4e7;
+            box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+            margin: auto;
         }
         dialog.booking-modal::backdrop {
-            background: rgba(5, 8, 15, 0.72);
+            background: rgba(5, 6, 10, 0.78);
             backdrop-filter: blur(4px);
         }
         .modal-inner {
@@ -178,10 +339,10 @@
             right: 16px;
             width: 32px;
             height: 32px;
-            border-radius: 8px;
-            border: 1px solid var(--border);
+            border-radius: 6px;
+            border: 1px solid #323746;
             background: transparent;
-            color: var(--muted);
+            color: #a1a1aa;
             font-size: 18px;
             line-height: 1;
             cursor: pointer;
@@ -189,74 +350,79 @@
             align-items: center;
             justify-content: center;
         }
-        .modal-close:hover { color: var(--text); border-color: var(--accent); }
+        .modal-close:hover { color: #ffffff; border-color: #f4f4f5; }
         .modal-eyebrow {
+            font-family: 'Cascadia Code', Consolas, monospace;
             font-size: 11px;
             font-weight: 700;
-            letter-spacing: 0.09em;
+            letter-spacing: 0.12em;
             text-transform: uppercase;
-            color: var(--accent);
+            color: #fca5a5;
             margin-bottom: 10px;
         }
         .modal-hook {
-            font-size: 23px;
+            font-size: 22px;
             font-weight: 700;
-            line-height: 1.22;
+            line-height: 1.24;
+            color: #ffffff;
             margin: 0 0 12px;
             padding-right: 28px;
         }
         .modal-body {
             font-size: 14.5px;
-            color: var(--muted);
+            line-height: 1.58;
+            color: #b4b8c2;
             margin: 0 0 22px;
         }
         .modal-cta {
             width: 100%;
             height: 44px;
             font-size: 15px;
-            border-radius: 10px;
+            border-radius: 8px;
         }
         .modal-reassurance {
             margin-top: 12px;
-            font-size: 12.5px;
-            color: var(--muted);
+            font-size: 12px;
+            color: #a1a1aa;
             text-align: center;
         }
         .modal-footer {
             margin-top: 20px;
             padding-top: 14px;
-            border-top: 1px solid var(--border);
-            font-size: 12.5px;
-            color: var(--muted);
+            border-top: 1px solid #222630;
+            font-size: 12px;
+            color: #71717a;
             display: flex;
             justify-content: space-between;
             flex-wrap: wrap;
             gap: 8px;
         }
         .modal-footer a {
-            color: var(--accent);
+            color: #e4e4e7;
             text-decoration: none;
         }
         .modal-footer a:hover { text-decoration: underline; }
     </style>
 </head>
 <body>
-    <main class="shell">
-        <header class="topbar">
-            <div>
-                <div class="brand">Techfusion Automata &middot; Executive Briefing</div>
-                <div class="title">{{ $asset->title }}</div>
-            </div>
-            <div class="actions">
-                <button type="button" class="btn btn-solid" id="open-booking-modal">Book Live Walkthrough</button>
-                @if(!empty($imageUrl))
-                    <a class="btn" href="{{ $imageUrl }}" download="{{ ($asset->slug ?: 'asset').'.png' }}">Download PNG</a>
-                @endif
-                <a class="btn" href="{{ $asset->pdfUrl() }}">Download PDF</a>
-            </div>
-        </header>
-
+    <main class="canvas">
         @if(!empty($imageUrl))
+            <header class="topbar">
+                <div class="brand-lockup">
+                    @if($logoDataUri !== '')
+                        <img src="{{ $logoDataUri }}" alt="Techfusion Automata" class="brand-logo" />
+                    @endif
+                    <div>
+                        <div class="brand-name">Techfusion Automata</div>
+                        <div class="brand-sub">AI Systems &amp; Automation Architecture</div>
+                    </div>
+                </div>
+                <div class="topbar-right">
+                    <button type="button" class="btn btn-solid" id="open-booking-modal">Book Live Walkthrough</button>
+                    <a class="btn" href="{{ $imageUrl }}" download="{{ ($asset->slug ?: 'asset').'.png' }}">Download PNG</a>
+                    <a class="btn" href="{{ $asset->pdfUrl() }}">Download PDF</a>
+                </div>
+            </header>
             <div class="visual-frame">
                 <img src="{{ $imageUrl }}" alt="{{ $asset->title }}" loading="eager">
             </div>
@@ -267,12 +433,51 @@
                 </details>
             @endif
         @elseif(!empty($hasPdfFile))
+            <header class="topbar">
+                <div class="brand-lockup">
+                    @if($logoDataUri !== '')
+                        <img src="{{ $logoDataUri }}" alt="Techfusion Automata" class="brand-logo" />
+                    @endif
+                    <div>
+                        <div class="brand-name">Techfusion Automata</div>
+                        <div class="brand-sub">AI Systems &amp; Automation Architecture</div>
+                    </div>
+                </div>
+                <div class="topbar-right">
+                    <button type="button" class="btn btn-solid" id="open-booking-modal">Book Live Walkthrough</button>
+                    <a class="btn" href="{{ $asset->pdfUrl() }}">Download PDF</a>
+                </div>
+            </header>
             <iframe class="pdf-frame" src="{{ $asset->pdfUrl() }}#view=FitH" title="{{ $asset->title }}"></iframe>
-        @elseif(!empty($asset->rendered_html))
-            {!! $asset->rendered_html !!}
         @else
-            <h1>{{ $content['headline'] ?? $asset->title }}</h1>
-            <p>{{ $content['executive_summary'] ?? '' }}</p>
+            <header class="topbar">
+                <div class="brand-lockup">
+                    @if($logoDataUri !== '')
+                        <img src="{{ $logoDataUri }}" alt="Techfusion Automata" class="brand-logo" />
+                    @endif
+                    <div>
+                        <div class="brand-name">Techfusion Automata</div>
+                        <div class="brand-sub">AI Systems &amp; Automation Architecture</div>
+                    </div>
+                </div>
+                <div class="topbar-right">
+                    <span class="top-pill {{ $isP0 ? 'p0' : '' }}">{{ $pillText }}</span>
+                    <button type="button" class="btn btn-solid" id="open-booking-modal">Book Live Walkthrough</button>
+                    <a class="btn" href="{{ $asset->pdfUrl() }}">Download PDF</a>
+                </div>
+            </header>
+
+            <section class="hero">
+                <div class="eyebrow">{{ $eyebrow }}</div>
+                <h1 class="hero-title">{{ $heroTitle }}</h1>
+                @if($heroIntro !== '')
+                    <p class="hero-intro">{{ $heroIntro }}</p>
+                @endif
+            </section>
+
+            @if(!empty($asset->rendered_html))
+                {!! $asset->rendered_html !!}
+            @endif
         @endif
     </main>
 
@@ -289,8 +494,8 @@
             <div class="modal-reassurance">{{ $modalCopy['reassurance'] }}</div>
 
             <div class="modal-footer">
-                <span>Prepared by Techfusion Automata (Pty) Ltd</span>
-                <span>Direct reply: <a href="mailto:muzikhuzwayo@techfusion-ventures.xyz">muzikhuzwayo@techfusion-ventures.xyz</a></span>
+                <span>techfusion-ventures.xyz &middot; Techfusion Automata (Pty) Ltd</span>
+                <span><a href="mailto:muzikhuzwayo@techfusion-ventures.xyz">muzikhuzwayo@techfusion-ventures.xyz</a></span>
             </div>
         </div>
     </dialog>
