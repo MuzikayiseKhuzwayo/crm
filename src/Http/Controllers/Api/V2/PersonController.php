@@ -115,6 +115,13 @@ class PersonController extends ApiController
             $touched = true;
         }
 
+        foreach (['linkedin', 'instagram', 'facebook', 'x_handle', 'skool'] as $field) {
+            if ($request->has($field)) {
+                $person->{$field} = $request->input($field);
+                $touched = true;
+            }
+        }
+
         if ($touched) {
             $person->saveQuietly();
         }

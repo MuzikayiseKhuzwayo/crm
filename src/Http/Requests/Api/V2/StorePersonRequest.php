@@ -27,6 +27,11 @@ class StorePersonRequest extends FormRequest
             'description' => ['nullable', 'string'],
             'organization_id' => ['nullable', 'string', 'uuid', ScopedExists::for($prefix.'organizations', 'external_id')],
             'user_owner_id' => ['nullable', 'integer', 'exists:users,id', new OwnerInCurrentTeam],
+            'linkedin' => ['nullable', 'string', 'max:500'],
+            'instagram' => ['nullable', 'string', 'max:500'],
+            'facebook' => ['nullable', 'string', 'max:500'],
+            'x_handle' => ['nullable', 'string', 'max:500'],
+            'skool' => ['nullable', 'string', 'max:500'],
             'labels' => ['nullable', 'array'],
             'labels.*' => ['string', 'uuid', ScopedExists::for($prefix.'labels', 'external_id')],
         ];

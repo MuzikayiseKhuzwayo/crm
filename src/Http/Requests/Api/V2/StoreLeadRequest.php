@@ -28,6 +28,11 @@ class StoreLeadRequest extends FormRequest
             'lead_source_id' => ['nullable', 'string', 'uuid', ScopedExists::for($prefix.'lead_sources', 'external_id')],
             'pipeline_stage_id' => ['nullable', 'string', 'uuid', ScopedExists::for($prefix.'pipeline_stages', 'external_id')],
             'user_owner_id' => ['nullable', 'integer', 'exists:users,id', new OwnerInCurrentTeam],
+            'linkedin' => ['nullable', 'string', 'max:500'],
+            'instagram' => ['nullable', 'string', 'max:500'],
+            'facebook' => ['nullable', 'string', 'max:500'],
+            'x_handle' => ['nullable', 'string', 'max:500'],
+            'skool' => ['nullable', 'string', 'max:500'],
             'labels' => ['nullable', 'array'],
             'labels.*' => ['string', 'uuid', ScopedExists::for($prefix.'labels', 'external_id')],
         ];

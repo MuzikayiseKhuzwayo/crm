@@ -137,8 +137,21 @@ class LeadController extends ApiController
 
     private function applyDirectFields(Lead $lead, FormRequest $request): void
     {
+        $touched = false;
+
         if ($request->filled('expected_close')) {
             $lead->expected_close = $request->input('expected_close');
+            $touched = true;
+        }
+
+        foreach (['linkedin', 'instagram', 'facebook', 'x_handle', 'skool'] as $field) {
+            if ($request->has($field)) {
+                $lead->{$field} = $request->input($field);
+                $touched = true;
+            }
+        }
+
+        if ($touched) {
             $lead->saveQuietly();
         }
     }

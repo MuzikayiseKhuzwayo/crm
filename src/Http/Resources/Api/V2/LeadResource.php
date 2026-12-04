@@ -26,6 +26,11 @@ class LeadResource extends JsonResource
             'converted_at' => $this->converted_at
                 ? Carbon::parse($this->converted_at)->toIso8601String()
                 : null,
+            'linkedin' => $this->linkedin,
+            'instagram' => $this->instagram,
+            'facebook' => $this->facebook,
+            'x_handle' => $this->x_handle,
+            'skool' => $this->skool,
             'created_at' => $this->created_at?->toIso8601String(),
             'updated_at' => $this->updated_at?->toIso8601String(),
             'deleted_at' => $this->deleted_at?->toIso8601String(),

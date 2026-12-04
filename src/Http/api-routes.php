@@ -12,6 +12,7 @@ use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\LinkedinOutreachController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\MonitorController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OrderController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OrganizationController;
+use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachIngestController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachPostController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\PersonController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\ProductController;
@@ -148,6 +149,16 @@ Route::middleware(['auth:sanctum', 'crm-api', 'laravel-crm.api.team'])->group(fu
         ->name('laravel-crm.api.v2.outreach.limits.update');
     Route::post('outreach/draft-comment', [LinkedinOutreachController::class, 'draftComment'])
         ->name('laravel-crm.api.v2.outreach.draft_comment');
+
+    // Multi-Platform Lead Ingest & Campaign Provisioning APIs
+    Route::get('outreach/metadata', [OutreachIngestController::class, 'metadata'])
+        ->name('laravel-crm.api.v2.outreach.metadata');
+    Route::get('outreach/campaigns', [OutreachIngestController::class, 'listCampaigns'])
+        ->name('laravel-crm.api.v2.outreach.campaigns.index');
+    Route::post('outreach/campaigns', [OutreachIngestController::class, 'storeCampaign'])
+        ->name('laravel-crm.api.v2.outreach.campaigns.store');
+    Route::post('outreach/ingest', [OutreachIngestController::class, 'ingest'])
+        ->name('laravel-crm.api.v2.outreach.ingest');
 
     // Wave 2 Scheduled Auto-Nav & Native Posting APIs
     Route::post('outreach/posts/claim', [OutreachPostController::class, 'claim'])
