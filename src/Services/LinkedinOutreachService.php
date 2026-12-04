@@ -230,6 +230,35 @@ class LinkedinOutreachService
      * @param  array<int, string>|null  $platforms
      * @return array<string, mixed>|null
      */
+    /**
+     * Expand an account_key filter into matching DB account_key values.
+     * Returns null when no account_key filtering should be applied (empty, "all", or "*").
+     *
+     * @return array<int, string>|null
+     */
+    public static function expandAccountKeyFilter(?string $accountKey): ?array
+    {
+        if ($accountKey === null) {
+            return null;
+        }
+
+        $trimmed = trim($accountKey);
+        if ($trimmed === '' || in_array(strtolower($trimmed), ['all', '*'], true)) {
+            return null;
+        }
+
+        $aliases = [
+            'techfusion' => ['techfusion', 'techfusion_automata'],
+            'techfusion_automata' => ['techfusion', 'techfusion_automata'],
+            'dubstrata' => ['dubstrata', 'dubstrata_desk'],
+            'dubstrata_desk' => ['dubstrata', 'dubstrata_desk'],
+        ];
+
+        $lower = strtolower($trimmed);
+
+        return $aliases[$lower] ?? [$trimmed];
+    }
+
     public function claimNextTask(
         ?int $teamId,
         string $workerId,
@@ -245,17 +274,17 @@ class LinkedinOutreachService
             $normalizedFilter = null;
         }
 
-        $normalizedAccountKey = $accountKey !== null && trim($accountKey) !== '' ? trim($accountKey) : null;
+        $expandedAccountKeys = self::expandAccountKeyFilter($accountKey);
         $normalizedPlatforms = $this->normalizePlatformsFilter($platforms);
 
-        return DB::transaction(function () use ($teamId, $workerId, $leaseSeconds, $normalizedFilter, $normalizedAccountKey, $normalizedPlatforms): ?array {
+        return DB::transaction(function () use ($teamId, $workerId, $leaseSeconds, $normalizedFilter, $expandedAccountKeys, $normalizedPlatforms): ?array {
             $now = now();
 
             $this->reclaimExpiredLeases($teamId, $now);
 
             $activeCampaigns = $this->teamCampaignsQuery($teamId)
                 ->where('status', LinkedinCampaign::STATUS_ACTIVE)
-                ->when($normalizedAccountKey !== null, fn (Builder $q) => $q->where('account_key', $normalizedAccountKey))
+                ->when($expandedAccountKeys !== null, fn (Builder $q) => $q->whereIn('account_key', $expandedAccountKeys))
                 ->when(! empty($normalizedPlatforms), fn (Builder $q) => $q->whereIn('platform', $normalizedPlatforms))
                 ->get()
                 ->keyBy('id');

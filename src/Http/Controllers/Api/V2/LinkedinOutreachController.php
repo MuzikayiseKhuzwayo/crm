@@ -152,11 +152,27 @@ class LinkedinOutreachController extends ApiController
             ]
             : $remainingToday;
 
+        $allPlatformActiveCampaigns = $this->teamCampaignsQuery($teamId)
+            ->where('status', LinkedinCampaign::STATUS_ACTIVE)
+            ->when(! empty($platforms), fn (Builder $q) => $q->whereIn('platform', $platforms))
+            ->get(['id', 'account_key']);
+
+        $availableAccountKeys = $allPlatformActiveCampaigns
+            ->map(fn (LinkedinCampaign $c): string => $c->effectiveAccountKey())
+            ->unique()
+            ->sort()
+            ->values()
+            ->all();
+
+        $otherAccountsActiveCount = max(0, $allPlatformActiveCampaigns->count() - $activeCampaigns->count());
+
         return response()->json([
             'data' => [
                 'worker_id' => $workerId,
                 'account_key' => $accountKey,
                 'platforms' => $platforms,
+                'available_account_keys' => $availableAccountKeys,
+                'active_campaigns_other_accounts_count' => $otherAccountsActiveCount,
                 'heartbeat_at' => $heartbeatAt?->toIso8601String(),
                 'active_campaigns_count' => $activeCampaigns->count(),
                 'active_campaigns' => $activeCampaigns->map(fn (LinkedinCampaign $campaign): array => [
@@ -866,8 +882,10 @@ class LinkedinOutreachController extends ApiController
      */
     protected function scopedCampaignsQuery(?int $teamId, ?string $accountKey = null, ?array $platforms = null): Builder
     {
+        $expandedAccountKeys = LinkedinOutreachService::expandAccountKeyFilter($accountKey);
+
         return $this->teamCampaignsQuery($teamId)
-            ->when($accountKey !== null && $accountKey !== '', fn (Builder $q) => $q->where('account_key', $accountKey))
+            ->when($expandedAccountKeys !== null, fn (Builder $q) => $q->whereIn('account_key', $expandedAccountKeys))
             ->when(! empty($platforms), fn (Builder $q) => $q->whereIn('platform', $platforms));
     }
 

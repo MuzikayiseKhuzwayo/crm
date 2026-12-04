@@ -290,3 +290,71 @@ test('/crm/api/v2/outreach/draft-comment uses mocked LLM provider and falls back
         ->assertOk()
         ->assertJsonPath('data.draft_text', $liveDraft);
 });
+
+test('account_key aliases (techfusion -> techfusion_automata), wildcard all, and available_account_keys discovery work on status and claim', function () {
+    $user = User::create([
+        'name' => 'Techfusion Operator',
+        'email' => 'tf-alias-'.uniqid().'@example.com',
+        'password' => bcrypt('secret'),
+        'crm_access' => true,
+    ]);
+    $headers = [
+        'Authorization' => 'Bearer '.$user->createToken('worker')->plainTextToken,
+        'Accept' => 'application/json',
+    ];
+
+    $campaign = LinkedinCampaign::create([
+        'name' => 'Techfusion - Property Meta Ads (Facebook)',
+        'platform' => LinkedinCampaign::PLATFORM_FACEBOOK,
+        'account_key' => 'techfusion_automata',
+        'brand_persona' => LinkedinCampaign::PERSONA_TECHFUSION_AUTOMATA,
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'active_days' => [1, 2, 3, 4, 5, 6, 7],
+        'active_start_hour' => 0,
+        'active_end_hour' => 23,
+        'timezone' => 'UTC',
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'dm', 'delay_hours' => 0, 'body' => 'Hi {{first_name}}'],
+        ],
+        'user_owner_id' => $user->id,
+    ]);
+
+    $lead = Lead::create([
+        'title' => 'Portugal Realty',
+        'facebook' => 'https://www.facebook.com/portugalrealtyestate/',
+        'user_owner_id' => $user->id,
+    ]);
+
+    app(\VentureDrake\LaravelCrm\Services\LinkedinOutreachService::class)->enrollLeads($campaign, collect([$lead]));
+
+    // 1. Mismatched key ('default') reports available_account_keys and active_campaigns_other_accounts_count
+    $this->getJson('/crm/api/v2/outreach/status?worker_id=w1&account_key=default&platforms=facebook', $headers)
+        ->assertOk()
+        ->assertJsonPath('data.active_campaigns_count', 0)
+        ->assertJsonPath('data.active_campaigns_other_accounts_count', 1)
+        ->assertJsonPath('data.available_account_keys.0', 'techfusion_automata');
+
+    // 2. Alias ('techfusion') matches 'techfusion_automata' on status AND claim
+    $this->getJson('/crm/api/v2/outreach/status?worker_id=w1&account_key=techfusion&platforms=facebook', $headers)
+        ->assertOk()
+        ->assertJsonPath('data.active_campaigns_count', 1)
+        ->assertJsonPath('data.due_tasks_count', 1)
+        ->assertJsonPath('data.active_campaigns_other_accounts_count', 0);
+
+    // 3. Wildcard ('all') matches all accounts
+    $this->getJson('/crm/api/v2/outreach/status?worker_id=w1&account_key=all&platforms=facebook', $headers)
+        ->assertOk()
+        ->assertJsonPath('data.active_campaigns_count', 1)
+        ->assertJsonPath('data.due_tasks_count', 1);
+
+    // 4. Claim with alias ('techfusion') successfully claims the recipient
+    $this->postJson('/crm/api/v2/outreach/tasks/claim', [
+        'worker_id' => 'w1',
+        'account_key' => 'techfusion',
+        'platforms' => ['facebook'],
+    ], $headers)
+        ->assertOk()
+        ->assertJsonPath('data.platform', 'facebook')
+        ->assertJsonPath('data.account_key', 'techfusion_automata')
+        ->assertJsonPath('data.action', 'dm');
+});
