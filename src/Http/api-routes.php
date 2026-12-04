@@ -12,6 +12,7 @@ use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\LinkedinOutreachController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\MonitorController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OrderController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OrganizationController;
+use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachAssetController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachIngestController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachPostController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\PersonController;
@@ -165,6 +166,16 @@ Route::middleware(['auth:sanctum', 'crm-api', 'laravel-crm.api.team'])->group(fu
         ->name('laravel-crm.api.v2.outreach.campaigns.store');
     Route::post('outreach/ingest', [OutreachIngestController::class, 'ingest'])
         ->name('laravel-crm.api.v2.outreach.ingest');
+
+    // Multi-Phase Outreach & Pre-Meeting Asset Pipeline APIs
+    Route::get('outreach/assets/catalog', [OutreachAssetController::class, 'catalog'])
+        ->name('laravel-crm.api.v2.outreach.assets.catalog');
+    Route::get('outreach/assets', [OutreachAssetController::class, 'index'])
+        ->name('laravel-crm.api.v2.outreach.assets.index');
+    Route::post('outreach/assets/generate', [OutreachAssetController::class, 'generate'])
+        ->name('laravel-crm.api.v2.outreach.assets.generate');
+    Route::post('outreach/assets/upload', [OutreachAssetController::class, 'upload'])
+        ->name('laravel-crm.api.v2.outreach.assets.upload');
 
     // Wave 2 Scheduled Auto-Nav & Native Posting APIs
     Route::post('outreach/posts/claim', [OutreachPostController::class, 'claim'])

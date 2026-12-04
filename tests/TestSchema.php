@@ -1766,5 +1766,39 @@ class TestSchema
                 $table->index(['person_id', 'occurred_at'], 'crm_oa_person_occurred_idx');
             });
         }
+
+        if (! Schema::hasTable($prefix.'outreach_assets')) {
+            Schema::create($prefix.'outreach_assets', function (Blueprint $table) {
+                $table->id();
+                $table->string('external_id')->unique();
+                $table->unsignedBigInteger('team_id')->nullable()->index();
+                $table->unsignedBigInteger('lead_id')->nullable()->index();
+                $table->unsignedBigInteger('linkedin_campaign_id')->nullable()->index();
+                $table->string('engine', 50)->default('general')->index();
+                $table->string('campaign_track', 50)->default('outreach_7_phase')->index();
+                $table->string('phase_key', 60)->index();
+                $table->unsignedTinyInteger('phase_number')->default(0);
+                $table->string('title');
+                $table->string('slug')->nullable()->index();
+                $table->string('status', 30)->default('pending')->index();
+                $table->string('source', 30)->default('ai_generated');
+                $table->string('brand_persona', 60)->default('techfusion_automata')->index();
+                $table->json('context_snapshot')->nullable();
+                $table->json('content_json')->nullable();
+                $table->longText('rendered_html')->nullable();
+                $table->string('pdf_path', 500)->nullable();
+                $table->unsignedInteger('view_count')->default(0);
+                $table->unsignedInteger('download_count')->default(0);
+                $table->timestamp('first_viewed_at')->nullable();
+                $table->timestamp('last_viewed_at')->nullable();
+                $table->timestamp('generated_at')->nullable();
+                $table->text('last_error')->nullable();
+                $table->unsignedBigInteger('user_owner_id')->nullable()->index();
+                $table->unsignedBigInteger('user_created_id')->nullable();
+                $table->unsignedBigInteger('user_updated_id')->nullable();
+                $table->timestamps();
+                $table->softDeletes();
+            });
+        }
     }
 }

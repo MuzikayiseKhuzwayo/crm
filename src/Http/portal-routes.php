@@ -36,6 +36,14 @@ Route::prefix('purchase-orders')->group(function () {
         ->name('laravel-crm.portal.purchase-orders.process');
 });
 
+Route::prefix('assets')->group(function () {
+    Route::get('{asset:external_id}', 'VentureDrake\LaravelCrm\Http\Controllers\Portal\OutreachAssetPortalController@show')
+        ->name('laravel-crm.portal.outreach-assets.show');
+
+    Route::get('{asset:external_id}/pdf', 'VentureDrake\LaravelCrm\Http\Controllers\Portal\OutreachAssetPortalController@pdf')
+        ->name('laravel-crm.portal.outreach-assets.pdf');
+});
+
 /* Portal Auth (self-service login/register for the public feature board) */
 Route::get('login', 'VentureDrake\LaravelCrm\Http\Controllers\Portal\PortalAuthController@showLogin')
     ->name('laravel-crm.portal.login');

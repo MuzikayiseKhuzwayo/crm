@@ -6,6 +6,7 @@ use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\LinkedinTemplate;
 use VentureDrake\LaravelCrm\Models\Organization;
+use VentureDrake\LaravelCrm\Models\OutreachAsset;
 use VentureDrake\LaravelCrm\Models\Person;
 
 class LinkedinMessageRenderer
@@ -162,7 +163,7 @@ class LinkedinMessageRenderer
         $title = $this->resolveTitle($person, $lead, $organization);
         $personalizedOpener = trim((string) ($recipient->personalized_opener ?? ''));
 
-        return [
+        $variables = [
             'first_name' => $firstName,
             'last_name' => $lastName,
             'full_name' => $fullName,
@@ -170,6 +171,66 @@ class LinkedinMessageRenderer
             'title' => $title,
             'personalized_opener' => $personalizedOpener,
         ];
+
+        return array_merge($variables, $this->extractAssetVariables($lead, $recipient));
+    }
+
+    /**
+     * Resolve per-lead (with shared-engine fallback) OutreachAsset portal URLs for
+     * {{asset_url}}, {{phase_0_url}}..{{phase_7_url}}, and {{pre_meeting_*_url}}.
+     *
+     * @return array<string, string>
+     */
+    protected function extractAssetVariables(?Lead $lead, LinkedinCampaignRecipient $recipient): array
+    {
+        $urls = ['asset_url' => ''];
+
+        if (! $lead) {
+            return $urls;
+        }
+
+        $engine = (string) ($recipient->metadata['engine'] ?? '');
+        $leadAssets = OutreachAsset::query()
+            ->where('lead_id', $lead->id)
+            ->where('status', OutreachAsset::STATUS_READY)
+            ->get()
+            ->keyBy('phase_key');
+
+        $sharedAssets = $engine !== ''
+            ? OutreachAsset::query()
+                ->whereNull('lead_id')
+                ->where('engine', strtolower($engine))
+                ->where('status', OutreachAsset::STATUS_READY)
+                ->get()
+                ->keyBy('phase_key')
+            : collect();
+
+        $allPhaseKeys = array_merge(
+            array_keys(OutreachAsset::OUTREACH_PHASES),
+            array_keys(OutreachAsset::PRE_MEETING_PHASES)
+        );
+
+        foreach ($allPhaseKeys as $phaseKey) {
+            /** @var OutreachAsset|null $asset */
+            $asset = $leadAssets->get($phaseKey) ?? $sharedAssets->get($phaseKey);
+            if (! $asset) {
+                continue;
+            }
+            $url = $asset->publicUrl();
+            $urls[$phaseKey.'_url'] = $url;
+            if (preg_match('/^(phase_\d+)_/', $phaseKey, $m)) {
+                $urls[$m[1].'_url'] = $url;
+            }
+            if ($urls['asset_url'] === '' && $phaseKey === 'phase_0_assessment') {
+                $urls['asset_url'] = $url;
+            }
+        }
+
+        if ($urls['asset_url'] === '' && $leadAssets->isNotEmpty()) {
+            $urls['asset_url'] = $leadAssets->first()->publicUrl();
+        }
+
+        return $urls;
     }
 
     public function maxLengthForType(?string $type): int
