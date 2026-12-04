@@ -108,3 +108,40 @@ test('message renderer enforces 300-character limit on connect_note templates', 
         ->and($dmMeta['max_length'])->toBe(8000)
         ->and(mb_strlen($dmMeta['body'], 'UTF-8'))->toBeGreaterThan(300);
 });
+
+test('message renderer resolves nested fallback placeholders cleanly', function () {
+    $renderer = new LinkedinMessageRenderer;
+
+    $withPrimary = $renderer->renderBody(
+        'Checklist: {{phase_1_url|{{asset_url}}}}.',
+        [
+            'phase_1_url' => 'https://crm.example.test/p/assets/phase-1',
+            'asset_url' => 'https://crm.example.test/p/assets/phase-0',
+        ],
+        LinkedinTemplate::TYPE_DM
+    );
+
+    expect($withPrimary['body'])->toBe('Checklist: https://crm.example.test/p/assets/phase-1.');
+
+    $withFallback = $renderer->renderBody(
+        'Checklist: {{phase_1_url|{{asset_url}}}}.',
+        [
+            'phase_1_url' => '',
+            'asset_url' => 'https://crm.example.test/p/assets/phase-0',
+        ],
+        LinkedinTemplate::TYPE_DM
+    );
+
+    expect($withFallback['body'])->toBe('Checklist: https://crm.example.test/p/assets/phase-0.');
+
+    $withBothEmpty = $renderer->renderBody(
+        'Checklist: {{phase_1_url|{{asset_url|https://crm.example.test/fallback}}}}.',
+        [
+            'phase_1_url' => '',
+            'asset_url' => '',
+        ],
+        LinkedinTemplate::TYPE_DM
+    );
+
+    expect($withBothEmpty['body'])->toBe('Checklist: https://crm.example.test/fallback.');
+});

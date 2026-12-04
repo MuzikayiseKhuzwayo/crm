@@ -55,17 +55,31 @@ class LinkedinMessageRenderer
      */
     public function renderBody(string $body, array $variables, ?string $type = null, ?int $spintaxSeed = null): array
     {
-        $rendered = (string) preg_replace_callback(
-            '/\{\{\s*([a-zA-Z0-9_]+)(?:\|([^}]*))?\s*\}\}/',
-            function (array $matches) use ($variables): string {
-                $key = $matches[1];
-                $fallback = isset($matches[2]) ? trim($matches[2]) : '';
-                $value = isset($variables[$key]) ? trim((string) $variables[$key]) : '';
+        $rendered = $body;
+        $maxPasses = 4;
 
-                return $value !== '' ? $value : $fallback;
-            },
-            $body
-        );
+        // Resolve innermost {{var|fallback}} tokens first so nested placeholders like
+        // {{phase_1_url|{{asset_url}}}} never terminate early on the inner closing braces.
+        for ($pass = 0; $pass < $maxPasses; $pass++) {
+            $replaced = false;
+            $next = (string) preg_replace_callback(
+                '/\{\{\s*([a-zA-Z0-9_]+)(?:\|((?:(?!\{\{|\}\}).)*))?\s*\}\}/s',
+                function (array $matches) use ($variables, &$replaced): string {
+                    $replaced = true;
+                    $key = $matches[1];
+                    $fallback = isset($matches[2]) ? trim($matches[2]) : '';
+                    $value = isset($variables[$key]) ? trim((string) $variables[$key]) : '';
+
+                    return $value !== '' ? $value : $fallback;
+                },
+                $rendered
+            );
+
+            $rendered = $next;
+            if (! $replaced || ! str_contains($rendered, '{{')) {
+                break;
+            }
+        }
 
         $rendered = $this->applySpintax($rendered, $spintaxSeed);
         $rendered = $this->normalizeWhitespace($rendered);
