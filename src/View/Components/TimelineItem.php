@@ -160,7 +160,7 @@ class TimelineItem extends Component
 
                             @if($activityType)
                                 <span class="badge badge-sm badge-neutral font-semibold uppercase tracking-wider text-[10px]">
-                                    {{ $activityType }}
+                                    {{ $activityType === 'outreachactivity' ? 'outreach' : $activityType }}
                                 </span>
                             @endif
 

@@ -63,26 +63,32 @@
 
     {{-- ACTIVITY TYPE TABS --}}
     <x-mary-tabs wire:model.live="tab">
-        @foreach(['all' => 'all', 'notes' => 'notes', 'tasks' => 'tasks', 'calls' => 'calls', 'meetings' => 'meetings', 'lunches' => 'lunches', 'files' => 'files'] as $tabName => $langKey)
-            <x-mary-tab name="{{ $tabName }}" label="{{ ucfirst(__('laravel-crm::lang.' . $langKey)) }}">
+        @foreach(['all' => 'All', 'outreach' => 'Outreach', 'notes' => ucfirst(__('laravel-crm::lang.notes')), 'tasks' => ucfirst(__('laravel-crm::lang.tasks')), 'calls' => ucfirst(__('laravel-crm::lang.calls')), 'meetings' => ucfirst(__('laravel-crm::lang.meetings')), 'lunches' => ucfirst(__('laravel-crm::lang.lunches')), 'files' => ucfirst(__('laravel-crm::lang.files'))] as $tabName => $tabLabel)
+            <x-mary-tab name="{{ $tabName }}" label="{{ $tabLabel }}">
                 @if($tab === $tabName)
                     <x-mary-card shadow>
                         @forelse($this->activities as $activity)
                             @php
+                                $isOutreachActivity = $activity->recordable instanceof \VentureDrake\LaravelCrm\Models\OutreachActivity;
                                 $userName = ($activity->causeable_type && $activity->causeable) ? $activity->causeable->name : ($activity->recordable?->createdByUser?->name ?? null);
                                 $activityType = $activity->recordable_type ? strtolower(class_basename($activity->recordable_type)) : null;
                                 $isTaskActivity = ($activity->timelineable instanceof \VentureDrake\LaravelCrm\Models\Task 
                                     || $activity->timelineable_type === \VentureDrake\LaravelCrm\Models\Task::class 
                                     || (method_exists($activity->timelineable, 'getMorphClass') && $activity->timelineable_type === (new \VentureDrake\LaravelCrm\Models\Task)->getMorphClass())
                                     || ($activity->recordable && method_exists($activity->recordable, 'noteable') && $activity->recordable->noteable instanceof \VentureDrake\LaravelCrm\Models\Task));
-                                $title = ($isTaskActivity && $activityType === 'note')
-                                    ? ($userName ? $userName . ' added a note to task' : 'Added a note to task')
-                                    : (($userName ? $userName . ' created a ' : 'Created a ') . ($activityType ?? 'activity'));
+                                $title = $isOutreachActivity
+                                    ? $activity->recordable->headline($activity->recordable->actor === \VentureDrake\LaravelCrm\Models\OutreachActivity::ACTOR_LEAD ? null : $userName)
+                                    : (($isTaskActivity && $activityType === 'note')
+                                        ? ($userName ? $userName . ' added a note to task' : 'Added a note to task')
+                                        : (($userName ? $userName . ' created a ' : 'Created a ') . ($activityType ?? 'activity')));
+                                $displayTime = $isOutreachActivity && $activity->recordable->occurred_at
+                                    ? $activity->recordable->occurred_at
+                                    : $activity->created_at;
                             @endphp
 
                             <x-crm-timeline-item
                                 :title="$title"
-                                :subtitle="$activity->created_at->format('M d, Y h:i A') . ' (' . $activity->created_at->diffForHumans() . ')'"
+                                :subtitle="$displayTime->format('M d, Y h:i A') . ' (' . $displayTime->diffForHumans() . ')'"
                                 :activity="$activity"
                                 :activityType="$activityType"
                                 :first="$loop->first"

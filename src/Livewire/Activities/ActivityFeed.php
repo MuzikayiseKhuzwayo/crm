@@ -17,6 +17,7 @@ use VentureDrake\LaravelCrm\Models\Lunch;
 use VentureDrake\LaravelCrm\Models\Meeting;
 use VentureDrake\LaravelCrm\Models\Note;
 use VentureDrake\LaravelCrm\Models\Organization;
+use VentureDrake\LaravelCrm\Models\OutreachActivity;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\Task;
 use VentureDrake\LaravelCrm\Traits\ResetsPaginationWhenPropsChanges;
@@ -44,6 +45,7 @@ class ActivityFeed extends Component
     public string $datePreset = '';
 
     protected array $activityTypes = [
+        'outreach' => OutreachActivity::class,
         'notes' => Note::class,
         'tasks' => Task::class,
         'calls' => Call::class,

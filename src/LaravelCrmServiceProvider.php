@@ -190,6 +190,8 @@ use VentureDrake\LaravelCrm\Livewire\Monitors\MonitorIndex;
 use VentureDrake\LaravelCrm\Livewire\Monitors\MonitorShow;
 use VentureDrake\LaravelCrm\Livewire\Notes\NoteItem;
 use VentureDrake\LaravelCrm\Livewire\Notes\NoteRelated;
+use VentureDrake\LaravelCrm\Livewire\OutreachActivities\OutreachActivityItem;
+use VentureDrake\LaravelCrm\Livewire\OutreachActivities\OutreachActivityRelated;
 use VentureDrake\LaravelCrm\Livewire\Orders\OrderCreate;
 use VentureDrake\LaravelCrm\Livewire\Orders\OrderEdit;
 use VentureDrake\LaravelCrm\Livewire\Orders\OrderIndex;
@@ -1182,6 +1184,8 @@ class LaravelCrmServiceProvider extends ServiceProvider
 
         Livewire::component('crm-activity-feed', ActivityFeed::class);
         Livewire::component('crm-activity-index', ActivityIndex::class);
+        Livewire::component('crm-outreachactivity-item', OutreachActivityItem::class);
+        Livewire::component('crm-outreachactivity-related', OutreachActivityRelated::class);
         Livewire::component('crm-note-item', NoteItem::class);
         Livewire::component('crm-note-related', NoteRelated::class);
         Livewire::component('crm-call-item', CallItem::class);

@@ -143,6 +143,10 @@ Route::middleware(['auth:sanctum', 'crm-api', 'laravel-crm.api.team'])->group(fu
         ->name('laravel-crm.api.v2.outreach.tasks.fail');
     Route::post('outreach/inbox/sync', [LinkedinOutreachController::class, 'syncInbox'])
         ->name('laravel-crm.api.v2.outreach.inbox.sync');
+    Route::post('outreach/activities/sync', [LinkedinOutreachController::class, 'syncActivities'])
+        ->name('laravel-crm.api.v2.outreach.activities.sync');
+    Route::get('outreach/activities', [LinkedinOutreachController::class, 'activities'])
+        ->name('laravel-crm.api.v2.outreach.activities.index');
     Route::post('outreach/circuit-breaker/reset', [LinkedinOutreachController::class, 'resetCircuitBreaker'])
         ->name('laravel-crm.api.v2.outreach.circuit_breaker.reset');
     Route::post('outreach/limits', [LinkedinOutreachController::class, 'updateLimits'])

@@ -15,6 +15,7 @@ use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachEvent;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachMessage;
 use VentureDrake\LaravelCrm\Models\LinkedinTemplate;
+use VentureDrake\LaravelCrm\Models\OutreachActivity;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\Pipeline;
 use VentureDrake\LaravelCrm\Models\PipelineStage;
@@ -69,12 +70,16 @@ class LinkedinOutreachService
 
     protected LinkedinMessageRenderer $messageRenderer;
 
+    protected OutreachActivityService $outreachActivityService;
+
     public function __construct(
         ?LinkedinSafetyGovernor $safetyGovernor = null,
-        ?LinkedinMessageRenderer $messageRenderer = null
+        ?LinkedinMessageRenderer $messageRenderer = null,
+        ?OutreachActivityService $outreachActivityService = null
     ) {
         $this->safetyGovernor = $safetyGovernor ?? new LinkedinSafetyGovernor;
         $this->messageRenderer = $messageRenderer ?? new LinkedinMessageRenderer;
+        $this->outreachActivityService = $outreachActivityService ?? new OutreachActivityService;
     }
 
     /**
@@ -572,6 +577,51 @@ class LinkedinOutreachService
                 );
             }
 
+            $outreachActivityType = match ($action) {
+                'connect' => OutreachActivity::TYPE_CONNECTION_SENT,
+                'follow' => OutreachActivity::TYPE_FOLLOW,
+                'like_posts' => OutreachActivity::TYPE_LIKE,
+                'comment' => OutreachActivity::TYPE_COMMENT,
+                default => OutreachActivity::TYPE_MESSAGE_SENT,
+            };
+
+            if (! empty($result['thread_messages']) && is_array($result['thread_messages'])) {
+                $this->outreachActivityService->syncThreadTranscript(
+                    $recipient->team_id ?? $campaign->team_id,
+                    $platform,
+                    $accountKey,
+                    $result['thread_messages'],
+                    [
+                        'recipient' => $recipient,
+                        'campaign' => $campaign,
+                        'thread_url' => $result['thread_url'] ?? null,
+                        'source' => OutreachActivity::SOURCE_THREAD_SCRAPE,
+                    ]
+                );
+            }
+
+            $this->outreachActivityService->record([
+                'team_id' => $recipient->team_id ?? $campaign->team_id,
+                'campaign' => $campaign,
+                'recipient' => $recipient,
+                'platform' => $platform,
+                'account_key' => $accountKey,
+                'activity_type' => $outreachActivityType,
+                'actor' => OutreachActivity::ACTOR_USER,
+                'direction' => OutreachActivity::DIRECTION_OUTBOUND,
+                'step' => $stepNumber,
+                'body' => $messagePreview !== '' ? $messagePreview : null,
+                'source' => OutreachActivity::SOURCE_WORKER,
+                'thread_url' => $result['thread_url'] ?? null,
+                'metadata' => array_filter([
+                    'campaign_name' => $campaign->name,
+                    'post_url' => $result['post_url'] ?? null,
+                    'like_count' => $result['like_count'] ?? null,
+                    'timestamp_precision' => 'exact',
+                ], static fn ($v) => $v !== null),
+                'occurred_at' => $now,
+            ]);
+
             $platformLabel = $this->platformDisplayName($platform);
             $actionLabel = match ($action) {
                 'connect' => "{$platformLabel} connection request sent",
@@ -581,12 +631,10 @@ class LinkedinOutreachService
                 default => "{$platformLabel} DM sent",
             };
             $noteContent = "[{$campaign->name}] {$actionLabel} (Step {$stepNumber})";
-
             if ($messagePreview !== '') {
                 $noteContent .= "\n\n{$messagePreview}";
             }
-
-            $this->logCrmNoteAndActivity($recipient, $campaign, $noteContent, $now);
+            $this->logLegacyNoteOnly($recipient, $campaign, $noteContent, $now);
         });
     }
 
@@ -647,6 +695,36 @@ class LinkedinOutreachService
                         $reconciledStep,
                         $now
                     );
+                }
+
+                if (! empty($metadata['thread_messages']) && is_array($metadata['thread_messages'])) {
+                    $this->outreachActivityService->syncThreadTranscript(
+                        $recipient->team_id ?? $campaign->team_id,
+                        $campaign->effectivePlatform(),
+                        $campaign->effectiveAccountKey(),
+                        $metadata['thread_messages'],
+                        [
+                            'recipient' => $recipient,
+                            'campaign' => $campaign,
+                            'thread_url' => $metadata['thread_url'] ?? null,
+                            'source' => OutreachActivity::SOURCE_THREAD_SCRAPE,
+                        ]
+                    );
+                } elseif ($lastOutboundSnippet !== '') {
+                    $this->outreachActivityService->record([
+                        'team_id' => $recipient->team_id ?? $campaign->team_id,
+                        'campaign' => $campaign,
+                        'recipient' => $recipient,
+                        'platform' => $campaign->effectivePlatform(),
+                        'account_key' => $campaign->effectiveAccountKey(),
+                        'activity_type' => OutreachActivity::TYPE_MESSAGE_SENT,
+                        'actor' => OutreachActivity::ACTOR_USER,
+                        'direction' => OutreachActivity::DIRECTION_OUTBOUND,
+                        'step' => $reconciledStep,
+                        'body' => $lastOutboundSnippet,
+                        'source' => OutreachActivity::SOURCE_THREAD_RECONCILE,
+                        'occurred_at' => $now,
+                    ]);
                 }
 
                 $lastDmSentAt = $recipient->last_dm_sent_at ?? $now;
@@ -740,11 +818,43 @@ class LinkedinOutreachService
                     'occurred_at' => $now,
                 ]);
 
+                if (! empty($metadata['thread_messages']) && is_array($metadata['thread_messages'])) {
+                    $this->outreachActivityService->syncThreadTranscript(
+                        $recipient->team_id ?? $campaign->team_id,
+                        $campaign->effectivePlatform(),
+                        $campaign->effectiveAccountKey(),
+                        $metadata['thread_messages'],
+                        [
+                            'recipient' => $recipient,
+                            'campaign' => $campaign,
+                            'thread_url' => $metadata['thread_url'] ?? null,
+                            'source' => OutreachActivity::SOURCE_THREAD_SCRAPE,
+                        ]
+                    );
+                }
+
+                $this->outreachActivityService->record([
+                    'team_id' => $recipient->team_id ?? $campaign->team_id,
+                    'campaign' => $campaign,
+                    'recipient' => $recipient,
+                    'platform' => $campaign->effectivePlatform(),
+                    'account_key' => $campaign->effectiveAccountKey(),
+                    'activity_type' => OutreachActivity::TYPE_MESSAGE_RECEIVED,
+                    'actor' => OutreachActivity::ACTOR_LEAD,
+                    'direction' => OutreachActivity::DIRECTION_INBOUND,
+                    'step' => (int) $recipient->current_step,
+                    'body' => $snippet !== '' ? $snippet : null,
+                    'sender_name' => $metadata['sender_name'] ?? null,
+                    'source' => OutreachActivity::SOURCE_THREAD_RECONCILE,
+                    'thread_url' => $metadata['thread_url'] ?? null,
+                    'occurred_at' => $now,
+                ]);
+
                 $noteContent = "[{$campaign->name}] LinkedIn reply detected";
                 if ($snippet !== '') {
                     $noteContent .= ":\n\n\"{$snippet}\"";
                 }
-                $this->logCrmNoteAndActivity($recipient, $campaign, $noteContent, $now);
+                $this->logLegacyNoteOnly($recipient, $campaign, $noteContent, $now);
 
                 $lead = $this->resolveLead($recipient);
                 if ($lead) {
@@ -770,6 +880,20 @@ class LinkedinOutreachService
                 ]);
 
                 $campaign->increment('accepted_count');
+
+                $this->outreachActivityService->record([
+                    'team_id' => $recipient->team_id ?? $campaign->team_id,
+                    'campaign' => $campaign,
+                    'recipient' => $recipient,
+                    'platform' => $campaign->effectivePlatform(),
+                    'account_key' => $campaign->effectiveAccountKey(),
+                    'activity_type' => OutreachActivity::TYPE_CONNECTION_ACCEPTED,
+                    'actor' => OutreachActivity::ACTOR_LEAD,
+                    'direction' => OutreachActivity::DIRECTION_INBOUND,
+                    'step' => (int) $recipient->current_step + 1,
+                    'source' => OutreachActivity::SOURCE_WORKER,
+                    'occurred_at' => $now,
+                ]);
 
                 if ($firstDmStep !== null) {
                     $delayHours = (int) ($firstDmStep['delay_hours'] ?? 0);
@@ -1068,6 +1192,8 @@ class LinkedinOutreachService
             $acceptedCount = 0;
             $repliedCount = 0;
             $outboundSyncedCount = 0;
+            $activitiesLoggedCount = 0;
+            $fallbackMatchedCount = 0;
 
             $campaignIdsFilter = null;
             if ($normalizedAccountKey !== null) {
@@ -1146,6 +1272,24 @@ class LinkedinOutreachService
                         'occurred_at' => $now,
                     ]);
 
+                    $acceptActivity = $this->outreachActivityService->record([
+                        'team_id' => $recipient->team_id ?? $campaign->team_id,
+                        'campaign' => $campaign,
+                        'recipient' => $recipient,
+                        'platform' => $campaign->effectivePlatform(),
+                        'account_key' => $campaign->effectiveAccountKey(),
+                        'activity_type' => OutreachActivity::TYPE_CONNECTION_ACCEPTED,
+                        'actor' => OutreachActivity::ACTOR_LEAD,
+                        'direction' => OutreachActivity::DIRECTION_INBOUND,
+                        'step' => (int) $recipient->current_step,
+                        'sender_handle' => $recipient->resolvedNormalizedHandle(),
+                        'source' => OutreachActivity::SOURCE_INBOX_SYNC,
+                        'occurred_at' => $now,
+                    ]);
+                    if ($acceptActivity['status'] === 'created') {
+                        $activitiesLoggedCount++;
+                    }
+
                     $this->syncLeadStageForOutreachEvent($recipient, 'connected');
 
                     $acceptedCount++;
@@ -1161,6 +1305,7 @@ class LinkedinOutreachService
 
                 $snippet = trim((string) ($reply['snippet'] ?? ''));
                 $repliedAt = ! empty($reply['replied_at']) ? Carbon::parse($reply['replied_at']) : $now;
+                $timestampPrecision = $reply['timestamp_precision'] ?? (! empty($reply['replied_at']) ? 'parsed' : 'estimated');
 
                 $matchingRecipients = $this->teamRecipientsQuery($teamId)
                     ->where('platform', $targetPlatform)
@@ -1172,21 +1317,51 @@ class LinkedinOutreachService
                         }
                     })
                     ->whereNotIn('status', [
-                        LinkedinCampaignRecipient::STATUS_REPLIED,
                         LinkedinCampaignRecipient::STATUS_SKIPPED,
                         LinkedinCampaignRecipient::STATUS_FAILED,
                     ])
                     ->get();
 
+                if ($matchingRecipients->isEmpty()) {
+                    if ($snippet !== '') {
+                        $resolved = $this->outreachActivityService->resolveTargetByHandle($teamId, $targetPlatform, $slug);
+                        if ($resolved['lead'] || $resolved['person']) {
+                            $fallbackRes = $this->outreachActivityService->record([
+                                'team_id' => $teamId,
+                                'lead' => $resolved['lead'],
+                                'person' => $resolved['person'],
+                                'platform' => $targetPlatform,
+                                'account_key' => $normalizedAccountKey ?? 'default',
+                                'activity_type' => OutreachActivity::TYPE_MESSAGE_RECEIVED,
+                                'actor' => OutreachActivity::ACTOR_LEAD,
+                                'direction' => OutreachActivity::DIRECTION_INBOUND,
+                                'body' => $snippet,
+                                'sender_handle' => $slug,
+                                'source' => OutreachActivity::SOURCE_INBOX_SYNC,
+                                'metadata' => ['timestamp_precision' => $timestampPrecision],
+                                'occurred_at' => $repliedAt,
+                            ]);
+                            if ($fallbackRes['status'] === 'created') {
+                                $activitiesLoggedCount++;
+                                $fallbackMatchedCount++;
+                            }
+                        }
+                    }
+
+                    continue;
+                }
+
                 foreach ($matchingRecipients as $recipient) {
                     $campaign = $this->resolveCampaign($recipient);
+                    $alreadyReplied = $recipient->status === LinkedinCampaignRecipient::STATUS_REPLIED;
 
                     if ($snippet !== '' && $this->isOutboundEchoSnippet($recipient, $campaign, $snippet)) {
                         continue;
                     }
 
+                    $recordedMessage = false;
                     if ($snippet !== '') {
-                        $this->recordMessageIfUnseen(
+                        $recordedMessage = $this->recordMessageIfUnseen(
                             $recipient,
                             $campaign,
                             LinkedinOutreachMessage::DIRECTION_INBOUND,
@@ -1195,6 +1370,49 @@ class LinkedinOutreachService
                             (int) $recipient->current_step,
                             $repliedAt
                         );
+                    }
+
+                    $activityRes = $this->outreachActivityService->record([
+                        'team_id' => $recipient->team_id ?? $campaign->team_id,
+                        'campaign' => $campaign,
+                        'recipient' => $recipient,
+                        'platform' => $campaign->effectivePlatform(),
+                        'account_key' => $campaign->effectiveAccountKey(),
+                        'activity_type' => OutreachActivity::TYPE_MESSAGE_RECEIVED,
+                        'actor' => OutreachActivity::ACTOR_LEAD,
+                        'direction' => OutreachActivity::DIRECTION_INBOUND,
+                        'step' => (int) $recipient->current_step,
+                        'body' => $snippet !== '' ? $snippet : null,
+                        'sender_handle' => $slug,
+                        'source' => OutreachActivity::SOURCE_INBOX_SYNC,
+                        'metadata' => ['timestamp_precision' => $timestampPrecision],
+                        'occurred_at' => $repliedAt,
+                    ]);
+                    if ($activityRes['status'] === 'created') {
+                        $activitiesLoggedCount++;
+                    }
+
+                    if ($alreadyReplied) {
+                        if ($recordedMessage || $activityRes['status'] === 'created') {
+                            LinkedinOutreachEvent::create([
+                                'team_id' => $recipient->team_id ?? $campaign->team_id,
+                                'linkedin_campaign_id' => $campaign->id,
+                                'linkedin_campaign_recipient_id' => $recipient->id,
+                                'platform' => $campaign->effectivePlatform(),
+                                'account_key' => $campaign->effectiveAccountKey(),
+                                'action' => LinkedinOutreachEvent::ACTION_REPLY_RECEIVED,
+                                'step' => (int) $recipient->current_step,
+                                'payload' => [
+                                    'slug' => $slug,
+                                    'snippet' => $snippet,
+                                    'replied_at' => $repliedAt->toIso8601String(),
+                                    'follow_up_reply' => true,
+                                ],
+                                'occurred_at' => $repliedAt,
+                            ]);
+                        }
+
+                        continue;
                     }
 
                     $recipient->update([
@@ -1233,8 +1451,7 @@ class LinkedinOutreachService
                     if ($snippet !== '') {
                         $noteContent .= ":\n\n\"{$snippet}\"";
                     }
-
-                    $this->logCrmNoteAndActivity($recipient, $campaign, $noteContent, $repliedAt);
+                    $this->logLegacyNoteOnly($recipient, $campaign, $noteContent, $repliedAt);
 
                     $lead = $this->resolveLead($recipient);
                     if ($lead) {
@@ -1259,6 +1476,7 @@ class LinkedinOutreachService
                 }
 
                 $sentAt = ! empty($item['sent_at']) ? Carbon::parse($item['sent_at']) : $now;
+                $timestampPrecision = $item['timestamp_precision'] ?? (! empty($item['sent_at']) ? 'parsed' : 'estimated');
 
                 $matchingRecipients = $this->teamRecipientsQuery($teamId)
                     ->where('platform', $targetPlatform)
@@ -1270,15 +1488,44 @@ class LinkedinOutreachService
                         }
                     })
                     ->whereNotIn('status', [
-                        LinkedinCampaignRecipient::STATUS_REPLIED,
-                        LinkedinCampaignRecipient::STATUS_COMPLETED,
                         LinkedinCampaignRecipient::STATUS_SKIPPED,
                         LinkedinCampaignRecipient::STATUS_FAILED,
                     ])
                     ->get();
 
+                if ($matchingRecipients->isEmpty()) {
+                    $resolved = $this->outreachActivityService->resolveTargetByHandle($teamId, $targetPlatform, $slug);
+                    if ($resolved['lead'] || $resolved['person']) {
+                        $fallbackRes = $this->outreachActivityService->record([
+                            'team_id' => $teamId,
+                            'lead' => $resolved['lead'],
+                            'person' => $resolved['person'],
+                            'platform' => $targetPlatform,
+                            'account_key' => $normalizedAccountKey ?? 'default',
+                            'activity_type' => OutreachActivity::TYPE_MESSAGE_SENT,
+                            'actor' => OutreachActivity::ACTOR_USER,
+                            'direction' => OutreachActivity::DIRECTION_OUTBOUND,
+                            'body' => $cleanSnippet,
+                            'sender_handle' => $slug,
+                            'source' => OutreachActivity::SOURCE_INBOX_SYNC,
+                            'metadata' => ['timestamp_precision' => $timestampPrecision],
+                            'occurred_at' => $sentAt,
+                        ]);
+                        if ($fallbackRes['status'] === 'created') {
+                            $activitiesLoggedCount++;
+                            $fallbackMatchedCount++;
+                        }
+                    }
+
+                    continue;
+                }
+
                 foreach ($matchingRecipients as $recipient) {
                     $campaign = $this->resolveCampaign($recipient);
+                    $isPostSequence = in_array($recipient->status, [
+                        LinkedinCampaignRecipient::STATUS_REPLIED,
+                        LinkedinCampaignRecipient::STATUS_COMPLETED,
+                    ], true);
 
                     if ($this->isAlreadyRecordedOutboundSnippet($recipient, $campaign, $cleanSnippet)) {
                         continue;
@@ -1286,9 +1533,11 @@ class LinkedinOutreachService
 
                     $nextDmStep = $this->getNextDmStep($campaign, (int) $recipient->current_step);
                     $maxStep = $this->getMaxStep($campaign);
-                    $newStep = $nextDmStep !== null
-                        ? (int) $nextDmStep['step']
-                        : max((int) $recipient->current_step, $maxStep);
+                    $newStep = $isPostSequence
+                        ? (int) $recipient->current_step
+                        : ($nextDmStep !== null
+                            ? (int) $nextDmStep['step']
+                            : max((int) $recipient->current_step, $maxStep));
 
                     $recorded = $this->recordMessageIfUnseen(
                         $recipient,
@@ -1301,6 +1550,56 @@ class LinkedinOutreachService
                     );
 
                     if (! $recorded) {
+                        continue;
+                    }
+
+                    $outActivityRes = $this->outreachActivityService->record([
+                        'team_id' => $recipient->team_id ?? $campaign->team_id,
+                        'campaign' => $campaign,
+                        'recipient' => $recipient,
+                        'platform' => $campaign->effectivePlatform(),
+                        'account_key' => $campaign->effectiveAccountKey(),
+                        'activity_type' => OutreachActivity::TYPE_MESSAGE_SENT,
+                        'actor' => OutreachActivity::ACTOR_USER,
+                        'direction' => OutreachActivity::DIRECTION_OUTBOUND,
+                        'step' => $newStep,
+                        'body' => $cleanSnippet,
+                        'sender_handle' => $slug,
+                        'source' => OutreachActivity::SOURCE_INBOX_SYNC,
+                        'metadata' => ['timestamp_precision' => $timestampPrecision],
+                        'occurred_at' => $sentAt,
+                    ]);
+                    if ($outActivityRes['status'] === 'created') {
+                        $activitiesLoggedCount++;
+                    }
+
+                    if ($isPostSequence) {
+                        $recipient->update([
+                            'last_dm_sent_at' => $recipient->last_dm_sent_at && $recipient->last_dm_sent_at->gt($sentAt)
+                                ? $recipient->last_dm_sent_at
+                                : $sentAt,
+                        ]);
+
+                        LinkedinOutreachEvent::create([
+                            'team_id' => $recipient->team_id ?? $campaign->team_id,
+                            'linkedin_campaign_id' => $campaign->id,
+                            'linkedin_campaign_recipient_id' => $recipient->id,
+                            'platform' => $campaign->effectivePlatform(),
+                            'account_key' => $campaign->effectiveAccountKey(),
+                            'action' => LinkedinOutreachEvent::ACTION_DM_SENT,
+                            'step' => $newStep,
+                            'payload' => [
+                                'slug' => $slug,
+                                'snippet' => $cleanSnippet,
+                                'sent_at' => $sentAt->toIso8601String(),
+                                'source' => LinkedinOutreachMessage::SOURCE_INBOX_SYNC,
+                                'post_sequence' => true,
+                            ],
+                            'occurred_at' => $sentAt,
+                        ]);
+
+                        $outboundSyncedCount++;
+
                         continue;
                     }
 
@@ -1363,7 +1662,7 @@ class LinkedinOutreachService
 
                     $platformLabel = $this->platformDisplayName($campaign->effectivePlatform());
                     $noteContent = "[{$campaign->name}] {$platformLabel} DM synced from inbox (Step {$newStep})\n\n{$cleanSnippet}";
-                    $this->logCrmNoteAndActivity($recipient, $campaign, $noteContent, $sentAt);
+                    $this->logLegacyNoteOnly($recipient, $campaign, $noteContent, $sentAt);
 
                     $dmNumber = $this->resolveDmNumberForStep($campaign, $newStep);
                     $this->syncLeadStageForOutreachEvent(
@@ -2073,6 +2372,28 @@ class LinkedinOutreachService
         $max = max($min, (int) $campaign->max_delay_seconds);
 
         return $min === $max ? $min : random_int($min, $max);
+    }
+
+    protected function logLegacyNoteOnly(
+        LinkedinCampaignRecipient $recipient,
+        LinkedinCampaign $campaign,
+        string $content,
+        Carbon $notedAt
+    ): void {
+        $lead = $this->resolveLead($recipient);
+        $person = $this->resolvePerson($recipient, $lead);
+        $target = $lead ?? $person;
+
+        if (! $target) {
+            return;
+        }
+
+        $target->notes()->create([
+            'external_id' => Uuid::uuid4()->toString(),
+            'content' => $content,
+            'noted_at' => $notedAt,
+            'team_id' => $recipient->team_id ?? $campaign->team_id,
+        ]);
     }
 
     protected function logCrmNoteAndActivity(

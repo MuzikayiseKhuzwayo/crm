@@ -1,0 +1,614 @@
+<?php
+
+namespace VentureDrake\LaravelCrm\Services;
+
+use Carbon\Carbon;
+use Illuminate\Database\Eloquent\Builder;
+use Ramsey\Uuid\Uuid;
+use VentureDrake\LaravelCrm\Models\Activity;
+use VentureDrake\LaravelCrm\Models\Lead;
+use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
+use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
+use VentureDrake\LaravelCrm\Models\LinkedinOutreachMessage;
+use VentureDrake\LaravelCrm\Models\OutreachActivity;
+use VentureDrake\LaravelCrm\Models\Person;
+use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
+
+class OutreachActivityService
+{
+    /**
+     * Record a first-class OutreachActivity + polymorphic CRM Activity, with idempotent deduplication
+     * and in-place upgrade when a full thread scrape supersedes a truncated inbox snippet.
+     *
+     * @param  array<string, mixed>  $attributes
+     * @return array{status: 'created'|'upgraded'|'deduplicated'|'unmatched', activity: ?OutreachActivity}
+     */
+    public function record(array $attributes): array
+    {
+        $teamId = isset($attributes['team_id']) ? (int) $attributes['team_id'] : null;
+        $platform = strtolower(trim((string) ($attributes['platform'] ?? LinkedinCampaign::PLATFORM_LINKEDIN)));
+        $accountKey = trim((string) ($attributes['account_key'] ?? 'default')) ?: 'default';
+        $activityType = strtolower(trim((string) ($attributes['activity_type'] ?? OutreachActivity::TYPE_MESSAGE_SENT)));
+        $actor = strtolower(trim((string) ($attributes['actor'] ?? OutreachActivity::ACTOR_USER)));
+        $direction = isset($attributes['direction']) && $attributes['direction'] !== null
+            ? strtolower(trim((string) $attributes['direction']))
+            : $this->inferDirection($activityType, $actor);
+
+        /** @var Lead|null $lead */
+        $lead = $attributes['lead'] ?? null;
+        /** @var Person|null $person */
+        $person = $attributes['person'] ?? null;
+        /** @var LinkedinCampaign|null $campaign */
+        $campaign = $attributes['campaign'] ?? null;
+        /** @var LinkedinCampaignRecipient|null $recipient */
+        $recipient = $attributes['recipient'] ?? null;
+
+        if (! $lead && $recipient && $recipient->lead_id) {
+            $lead = Lead::withoutGlobalScope(BelongsToTeamsScope::class)->find($recipient->lead_id);
+        }
+        if (! $person && $lead && $lead->person_id) {
+            $person = Person::withoutGlobalScope(BelongsToTeamsScope::class)->find($lead->person_id);
+        }
+        if (! $person && $recipient && $recipient->person_id) {
+            $person = Person::withoutGlobalScope(BelongsToTeamsScope::class)->find($recipient->person_id);
+        }
+
+        $target = $lead ?? $person;
+        if (! $target) {
+            return ['status' => 'unmatched', 'activity' => null];
+        }
+
+        $rawBody = isset($attributes['body']) ? trim((string) $attributes['body']) : null;
+        if ($rawBody !== null && $rawBody !== '') {
+            $rawBody = LinkedinOutreachMessage::stripSenderPrefix($rawBody);
+        }
+        $body = ($rawBody !== null && $rawBody !== '') ? $rawBody : null;
+
+        $step = isset($attributes['step']) && $attributes['step'] !== null ? (int) $attributes['step'] : null;
+        $source = trim((string) ($attributes['source'] ?? OutreachActivity::SOURCE_WORKER)) ?: OutreachActivity::SOURCE_WORKER;
+        $senderName = isset($attributes['sender_name']) && trim((string) $attributes['sender_name']) !== ''
+            ? trim((string) $attributes['sender_name'])
+            : ($actor === OutreachActivity::ACTOR_LEAD ? ($person?->name ?? null) : null);
+        $senderHandle = isset($attributes['sender_handle']) && trim((string) $attributes['sender_handle']) !== ''
+            ? trim((string) $attributes['sender_handle'])
+            : ($recipient?->resolvedNormalizedHandle());
+        $threadUrl = isset($attributes['thread_url']) && trim((string) $attributes['thread_url']) !== ''
+            ? trim((string) $attributes['thread_url'])
+            : null;
+        $metadata = is_array($attributes['metadata'] ?? null) ? $attributes['metadata'] : [];
+        if ($campaign && ! isset($metadata['campaign_name'])) {
+            $metadata['campaign_name'] = $campaign->name;
+        }
+
+        $occurredAt = $this->parseTimestamp($attributes['occurred_at'] ?? null) ?? now();
+        $fallbackKey = ($recipient?->id ?? $lead?->id ?? $person?->id ?? $senderHandle ?? '0').'|'.($step ?? 0);
+        $contentHash = OutreachActivity::computeContentHash($activityType, $body, $fallbackKey);
+
+        $existing = $this->findExistingDuplicate(
+            $teamId ?? $campaign?->team_id ?? $recipient?->team_id ?? $target->team_id,
+            $lead?->id,
+            $person?->id,
+            $recipient?->id,
+            $platform,
+            $activityType,
+            $contentHash,
+            $body
+        );
+
+        if ($existing) {
+            $upgraded = $this->maybeUpgradeExisting($existing, $body, $source, $occurredAt, $senderName, $threadUrl, $metadata);
+
+            return [
+                'status' => $upgraded ? 'upgraded' : 'deduplicated',
+                'activity' => $existing,
+            ];
+        }
+
+        $effectiveTeamId = $teamId ?? $recipient?->team_id ?? $campaign?->team_id ?? $target->team_id;
+
+        $outreachActivity = OutreachActivity::create([
+            'external_id' => Uuid::uuid4()->toString(),
+            'team_id' => $effectiveTeamId,
+            'lead_id' => $lead?->id,
+            'person_id' => $person?->id,
+            'linkedin_campaign_id' => $campaign?->id,
+            'linkedin_campaign_recipient_id' => $recipient?->id,
+            'platform' => $platform,
+            'account_key' => $accountKey,
+            'activity_type' => $activityType,
+            'actor' => $actor,
+            'direction' => $direction,
+            'step' => $step,
+            'body' => $body,
+            'sender_name' => $senderName,
+            'sender_handle' => $senderHandle,
+            'source' => $source,
+            'thread_url' => $threadUrl,
+            'content_hash' => $contentHash,
+            'metadata' => ! empty($metadata) ? $metadata : null,
+            'occurred_at' => $occurredAt,
+        ]);
+
+        $this->attachTimelineActivity($outreachActivity, $target, $lead, $person, $campaign, $actor, $occurredAt, $effectiveTeamId);
+
+        return ['status' => 'created', 'activity' => $outreachActivity];
+    }
+
+    /**
+     * Ingest a chronological transcript of thread messages for a recipient or Lead/Person handle.
+     *
+     * @param  array<int, array<string, mixed>>  $messages
+     * @param  array<string, mixed>  $context
+     * @return array{created: int, upgraded: int, deduplicated: int, unmatched: int, matched_lead_id: ?int}
+     */
+    public function syncThreadTranscript(
+        ?int $teamId,
+        string $platform,
+        string $accountKey,
+        array $messages,
+        array $context = []
+    ): array {
+        $platform = strtolower(trim($platform)) ?: LinkedinCampaign::PLATFORM_LINKEDIN;
+        $accountKey = trim($accountKey) ?: 'default';
+
+        /** @var LinkedinCampaignRecipient|null $recipient */
+        $recipient = $context['recipient'] ?? null;
+        /** @var LinkedinCampaign|null $campaign */
+        $campaign = $context['campaign'] ?? null;
+        /** @var Lead|null $lead */
+        $lead = $context['lead'] ?? null;
+        /** @var Person|null $person */
+        $person = $context['person'] ?? null;
+
+        if (! $recipient && ! empty($context['recipient_external_id'])) {
+            $recipient = LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->when($teamId !== null, fn (Builder $q) => $q->where('team_id', $teamId))
+                ->where('external_id', (string) $context['recipient_external_id'])
+                ->first();
+        }
+
+        $normalizedHandle = ! empty($context['handle'])
+            ? $this->normalizeHandle($platform, (string) $context['handle'])
+            : ($recipient?->resolvedNormalizedHandle());
+
+        if (! $recipient && $normalizedHandle) {
+            $recipient = LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->when($teamId !== null, fn (Builder $q) => $q->where('team_id', $teamId))
+                ->where('platform', $platform)
+                ->where(function (Builder $q) use ($normalizedHandle, $platform): void {
+                    $q->where('normalized_handle', $normalizedHandle);
+                    if ($platform === LinkedinCampaign::PLATFORM_LINKEDIN) {
+                        $q->orWhere('normalized_linkedin_slug', $normalizedHandle);
+                    }
+                })
+                ->orderByDesc('updated_at')
+                ->first();
+        }
+
+        if ($recipient && ! $campaign) {
+            $campaign = LinkedinCampaign::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->find($recipient->linkedin_campaign_id);
+        }
+
+        if ($recipient) {
+            $lead = $lead ?? ($recipient->lead_id ? Lead::withoutGlobalScope(BelongsToTeamsScope::class)->find($recipient->lead_id) : null);
+            $person = $person ?? ($recipient->person_id ? Person::withoutGlobalScope(BelongsToTeamsScope::class)->find($recipient->person_id) : null);
+        }
+
+        if (! $lead && ! $person && $normalizedHandle) {
+            $resolved = $this->resolveTargetByHandle($teamId, $platform, $normalizedHandle);
+            $lead = $resolved['lead'];
+            $person = $resolved['person'];
+        }
+
+        if (! $lead && ! $person) {
+            return [
+                'created' => 0,
+                'upgraded' => 0,
+                'deduplicated' => 0,
+                'unmatched' => count($messages),
+                'matched_lead_id' => null,
+            ];
+        }
+
+        $counts = [
+            'created' => 0,
+            'upgraded' => 0,
+            'deduplicated' => 0,
+            'unmatched' => 0,
+            'matched_lead_id' => $lead?->id,
+        ];
+
+        $threadUrl = isset($context['thread_url']) ? trim((string) $context['thread_url']) : null;
+        $source = (string) ($context['source'] ?? OutreachActivity::SOURCE_THREAD_SCRAPE);
+
+        foreach ($messages as $idx => $msg) {
+            if (! is_array($msg)) {
+                continue;
+            }
+
+            $body = trim((string) ($msg['body'] ?? $msg['text'] ?? ''));
+            if ($body === '') {
+                continue;
+            }
+
+            $direction = strtolower(trim((string) ($msg['direction'] ?? 'outbound')));
+            $isInbound = $direction === OutreachActivity::DIRECTION_INBOUND;
+            $activityType = $isInbound
+                ? OutreachActivity::TYPE_MESSAGE_RECEIVED
+                : OutreachActivity::TYPE_MESSAGE_SENT;
+            $actor = $isInbound ? OutreachActivity::ACTOR_LEAD : OutreachActivity::ACTOR_USER;
+
+            $occurredAt = $this->parseTimestamp($msg['occurred_at'] ?? null) ?? now();
+            $metadata = array_filter([
+                'raw_timestamp' => $msg['raw_timestamp'] ?? null,
+                'timestamp_precision' => $msg['timestamp_precision'] ?? null,
+                'message_index' => isset($msg['message_index']) ? (int) $msg['message_index'] : $idx,
+            ], static fn ($v) => $v !== null && $v !== '');
+
+            if ($recipient && $campaign) {
+                $this->recordLegacyMessageIfUnseen(
+                    $recipient,
+                    $campaign,
+                    $isInbound ? LinkedinOutreachMessage::DIRECTION_INBOUND : LinkedinOutreachMessage::DIRECTION_OUTBOUND,
+                    LinkedinOutreachMessage::SOURCE_THREAD_RECONCILE,
+                    $body,
+                    (int) $recipient->current_step,
+                    $occurredAt
+                );
+            }
+
+            $res = $this->record([
+                'team_id' => $teamId ?? $recipient?->team_id ?? $campaign?->team_id ?? $lead?->team_id ?? $person?->team_id,
+                'lead' => $lead,
+                'person' => $person,
+                'campaign' => $campaign,
+                'recipient' => $recipient,
+                'platform' => $platform,
+                'account_key' => $accountKey,
+                'activity_type' => $activityType,
+                'actor' => $actor,
+                'direction' => $isInbound ? OutreachActivity::DIRECTION_INBOUND : OutreachActivity::DIRECTION_OUTBOUND,
+                'step' => $recipient ? (int) $recipient->current_step : null,
+                'body' => $body,
+                'sender_name' => $msg['sender_name'] ?? null,
+                'sender_handle' => $msg['sender_handle'] ?? ($isInbound ? $normalizedHandle : null),
+                'source' => $source,
+                'thread_url' => $threadUrl,
+                'metadata' => $metadata,
+                'occurred_at' => $occurredAt,
+            ]);
+
+            $counts[$res['status']]++;
+        }
+
+        return $counts;
+    }
+
+    /**
+     * Fallback handle matcher for non-campaign Leads/People across supported social columns.
+     *
+     * @return array{lead: ?Lead, person: ?Person}
+     */
+    public function resolveTargetByHandle(?int $teamId, string $platform, string $rawHandle): array
+    {
+        $platform = strtolower(trim($platform)) ?: LinkedinCampaign::PLATFORM_LINKEDIN;
+        $normalized = $this->normalizeHandle($platform, $rawHandle);
+
+        if ($normalized === null || $normalized === '') {
+            return ['lead' => null, 'person' => null];
+        }
+
+        $column = $this->socialColumnForPlatform($platform);
+        $likeNeedle = '%'.$normalized.'%';
+
+        $leads = Lead::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->when($teamId !== null, fn (Builder $q) => $q->where('team_id', $teamId))
+            ->whereNotNull($column)
+            ->where($column, 'like', $likeNeedle)
+            ->orderByDesc('updated_at')
+            ->limit(25)
+            ->get();
+
+        foreach ($leads as $lead) {
+            $candidate = $this->normalizeHandle($platform, (string) $lead->{$column});
+            if ($candidate === $normalized) {
+                $person = $lead->person_id
+                    ? Person::withoutGlobalScope(BelongsToTeamsScope::class)->find($lead->person_id)
+                    : null;
+
+                return ['lead' => $lead, 'person' => $person];
+            }
+        }
+
+        $people = Person::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->when($teamId !== null, fn (Builder $q) => $q->where('team_id', $teamId))
+            ->whereNotNull($column)
+            ->where($column, 'like', $likeNeedle)
+            ->orderByDesc('updated_at')
+            ->limit(25)
+            ->get();
+
+        foreach ($people as $person) {
+            $candidate = $this->normalizeHandle($platform, (string) $person->{$column});
+            if ($candidate === $normalized) {
+                $lead = Lead::withoutGlobalScope(BelongsToTeamsScope::class)
+                    ->when($teamId !== null, fn (Builder $q) => $q->where('team_id', $teamId))
+                    ->where('person_id', $person->id)
+                    ->orderByDesc('updated_at')
+                    ->first();
+
+                return ['lead' => $lead, 'person' => $person];
+            }
+        }
+
+        return ['lead' => null, 'person' => null];
+    }
+
+    protected function normalizeHandle(string $platform, string $raw): ?string
+    {
+        $trimmed = trim($raw);
+        if ($trimmed === '') {
+            return null;
+        }
+
+        $normalized = LinkedinCampaignRecipient::normalizeProfileUrl($platform, $trimmed);
+        if ($normalized !== null && $normalized !== '') {
+            return $normalized;
+        }
+
+        if (! str_contains($trimmed, '/') && ! str_contains($trimmed, '://')) {
+            return strtolower(ltrim($trimmed, '@'));
+        }
+
+        return null;
+    }
+
+    protected function findExistingDuplicate(
+        ?int $teamId,
+        ?int $leadId,
+        ?int $personId,
+        ?int $recipientId,
+        string $platform,
+        string $activityType,
+        string $contentHash,
+        ?string $body
+    ): ?OutreachActivity {
+        $baseQuery = OutreachActivity::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->when($teamId !== null, fn (Builder $q) => $q->where('team_id', $teamId))
+            ->where('platform', $platform)
+            ->where('activity_type', $activityType)
+            ->where(function (Builder $q) use ($leadId, $personId, $recipientId): void {
+                if ($recipientId !== null) {
+                    $q->orWhere('linkedin_campaign_recipient_id', $recipientId);
+                }
+                if ($leadId !== null) {
+                    $q->orWhere('lead_id', $leadId);
+                }
+                if ($personId !== null) {
+                    $q->orWhere('person_id', $personId);
+                }
+            });
+
+        $exact = (clone $baseQuery)->where('content_hash', $contentHash)->first();
+        if ($exact) {
+            return $exact;
+        }
+
+        if ($body !== null && mb_strlen($body, 'UTF-8') >= 20) {
+            $normNew = LinkedinOutreachMessage::normalizeForHash($body);
+            if (mb_strlen($normNew, 'UTF-8') >= 16) {
+                $recentCandidates = (clone $baseQuery)
+                    ->whereNotNull('body')
+                    ->orderByDesc('occurred_at')
+                    ->limit(25)
+                    ->get();
+
+                foreach ($recentCandidates as $candidate) {
+                    $normOld = LinkedinOutreachMessage::normalizeForHash((string) $candidate->body);
+                    if ($normOld === '' || mb_strlen($normOld, 'UTF-8') < 16) {
+                        continue;
+                    }
+                    if (str_starts_with($normNew, $normOld) || str_starts_with($normOld, $normNew)) {
+                        return $candidate;
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Upgrade an existing snippet row in-place if the incoming payload has richer text or higher timestamp precision.
+     *
+     * @param  array<string, mixed>  $metadata
+     */
+    protected function maybeUpgradeExisting(
+        OutreachActivity $existing,
+        ?string $body,
+        string $source,
+        Carbon $occurredAt,
+        ?string $senderName,
+        ?string $threadUrl,
+        array $metadata
+    ): bool {
+        $updates = [];
+
+        if ($body !== null && mb_strlen($body, 'UTF-8') > mb_strlen((string) $existing->body, 'UTF-8')) {
+            $updates['body'] = $body;
+            $updates['content_hash'] = OutreachActivity::computeContentHash($existing->activity_type, $body);
+            if ($source === OutreachActivity::SOURCE_THREAD_SCRAPE) {
+                $updates['source'] = $source;
+            }
+        }
+
+        $oldPrecision = $this->precisionRank($existing->metadata['timestamp_precision'] ?? null);
+        $newPrecision = $this->precisionRank($metadata['timestamp_precision'] ?? null);
+        if ($newPrecision > $oldPrecision) {
+            $updates['occurred_at'] = $occurredAt;
+        }
+
+        if ($senderName && ! $existing->sender_name) {
+            $updates['sender_name'] = $senderName;
+        }
+
+        if ($threadUrl && ! $existing->thread_url) {
+            $updates['thread_url'] = $threadUrl;
+        }
+
+        if (! empty($metadata)) {
+            $merged = array_merge($existing->metadata ?? [], $metadata);
+            if ($merged !== ($existing->metadata ?? [])) {
+                $updates['metadata'] = $merged;
+            }
+        }
+
+        if (empty($updates)) {
+            return false;
+        }
+
+        $existing->update($updates);
+
+        if (isset($updates['occurred_at'])) {
+            Activity::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->where('recordable_type', $existing->getMorphClass())
+                ->where('recordable_id', $existing->id)
+                ->update(['created_at' => $occurredAt]);
+        }
+
+        return true;
+    }
+
+    protected function attachTimelineActivity(
+        OutreachActivity $outreachActivity,
+        Lead|Person $target,
+        ?Lead $lead,
+        ?Person $person,
+        ?LinkedinCampaign $campaign,
+        string $actor,
+        Carbon $occurredAt,
+        ?int $teamId
+    ): void {
+        if ($actor === OutreachActivity::ACTOR_LEAD) {
+            $causeModel = $person ?? $lead ?? $target;
+            $causeableType = $causeModel->getMorphClass();
+            $causeableId = $causeModel->id;
+        } else {
+            $causeableType = auth()->user()
+                ? auth()->user()->getMorphClass()
+                : (config('auth.providers.users.model')
+                    ?? (class_exists('VentureDrake\LaravelCrm\Tests\Stubs\User')
+                        ? 'VentureDrake\LaravelCrm\Tests\Stubs\User'
+                        : 'App\Models\User'));
+            $causeableId = auth()->id() ?: ($campaign?->user_owner_id ?: ($target->user_owner_id ?? 1));
+        }
+
+        $activity = new Activity([
+            'causeable_type' => $causeableType,
+            'causeable_id' => $causeableId,
+            'timelineable_type' => $target->getMorphClass(),
+            'timelineable_id' => $target->id,
+            'recordable_type' => $outreachActivity->getMorphClass(),
+            'recordable_id' => $outreachActivity->id,
+            'team_id' => $teamId,
+        ]);
+        $activity->created_at = $occurredAt;
+        $activity->updated_at = $occurredAt;
+        $activity->save();
+    }
+
+    protected function recordLegacyMessageIfUnseen(
+        LinkedinCampaignRecipient $recipient,
+        LinkedinCampaign $campaign,
+        string $direction,
+        string $source,
+        string $body,
+        int $step,
+        Carbon $occurredAt
+    ): void {
+        $cleaned = LinkedinOutreachMessage::stripSenderPrefix($body);
+        if ($cleaned === '') {
+            return;
+        }
+
+        $contentHash = LinkedinOutreachMessage::computeContentHash($cleaned);
+
+        $exists = LinkedinOutreachMessage::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->where('linkedin_campaign_recipient_id', $recipient->id)
+            ->where('direction', $direction)
+            ->where('content_hash', $contentHash)
+            ->exists();
+
+        if ($exists) {
+            return;
+        }
+
+        LinkedinOutreachMessage::create([
+            'team_id' => $recipient->team_id ?? $campaign->team_id,
+            'linkedin_campaign_id' => $campaign->id,
+            'linkedin_campaign_recipient_id' => $recipient->id,
+            'platform' => $campaign->effectivePlatform(),
+            'account_key' => $campaign->effectiveAccountKey(),
+            'direction' => $direction,
+            'step' => $step,
+            'source' => $source,
+            'body_snippet' => mb_substr($cleaned, 0, 2000, 'UTF-8'),
+            'content_hash' => $contentHash,
+            'occurred_at' => $occurredAt,
+        ]);
+    }
+
+    protected function inferDirection(string $activityType, string $actor): ?string
+    {
+        return match ($activityType) {
+            OutreachActivity::TYPE_MESSAGE_SENT,
+            OutreachActivity::TYPE_CONNECTION_SENT,
+            OutreachActivity::TYPE_FOLLOW,
+            OutreachActivity::TYPE_LIKE,
+            OutreachActivity::TYPE_COMMENT => OutreachActivity::DIRECTION_OUTBOUND,
+            OutreachActivity::TYPE_MESSAGE_RECEIVED,
+            OutreachActivity::TYPE_CONNECTION_ACCEPTED => OutreachActivity::DIRECTION_INBOUND,
+            default => $actor === OutreachActivity::ACTOR_LEAD
+                ? OutreachActivity::DIRECTION_INBOUND
+                : OutreachActivity::DIRECTION_OUTBOUND,
+        };
+    }
+
+    protected function socialColumnForPlatform(string $platform): string
+    {
+        return match ($platform) {
+            LinkedinCampaign::PLATFORM_INSTAGRAM => 'instagram',
+            LinkedinCampaign::PLATFORM_FACEBOOK => 'facebook',
+            LinkedinCampaign::PLATFORM_X => 'x_handle',
+            LinkedinCampaign::PLATFORM_SKOOL => 'skool',
+            default => 'linkedin',
+        };
+    }
+
+    protected function precisionRank(?string $precision): int
+    {
+        return match (strtolower((string) $precision)) {
+            'exact' => 3,
+            'parsed' => 2,
+            'estimated' => 1,
+            default => 0,
+        };
+    }
+
+    protected function parseTimestamp(mixed $value): ?Carbon
+    {
+        if ($value instanceof Carbon) {
+            return $value;
+        }
+        if (is_string($value) && trim($value) !== '') {
+            try {
+                return Carbon::parse($value);
+            } catch (\Throwable) {
+                return null;
+            }
+        }
+
+        return null;
+    }
+}

@@ -452,9 +452,13 @@ test('syncInboxEvents promotes accepted connects and halts sequence while markin
         ->and($campaign->fresh()->replied_count)->toBe(1);
 
     $replyNote = Note::where('noteable_id', $leadReplied->id)->first();
+    $replyActivity = \VentureDrake\LaravelCrm\Models\OutreachActivity::where('lead_id', $leadReplied->id)
+        ->where('activity_type', \VentureDrake\LaravelCrm\Models\OutreachActivity::TYPE_MESSAGE_RECEIVED)
+        ->first();
     expect($replyNote)->not->toBeNull()
         ->and($replyNote->content)->toContain('Yes, happy to jump on a quick call Thursday!')
-        ->and(Activity::where('timelineable_id', $leadReplied->id)->where('recordable_id', $replyNote->id)->count())->toBe(1);
+        ->and($replyActivity)->not->toBeNull()
+        ->and(Activity::where('timelineable_id', $leadReplied->id)->where('recordable_id', $replyActivity->id)->count())->toBe(1);
 });
 
 test('syncInboxEvents handles manual outbound DMs idempotently and advances stage and next_action_at', function () {

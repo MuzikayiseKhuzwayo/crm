@@ -6,6 +6,13 @@
                 <livewire:crm-activity-index :$model />
             </div>
         </x-mary-tab>
+        @if($model instanceof \VentureDrake\LaravelCrm\Models\Lead || $model instanceof \VentureDrake\LaravelCrm\Models\Person)
+            <x-mary-tab name="outreach" label="Outreach">
+                <div>
+                    <livewire:crm-outreachactivity-related :$model />
+                </div>
+            </x-mary-tab>
+        @endif
         @if(method_exists($model, 'orders') && $model->orders)
             <x-mary-tab name="orders" label="{{ ucfirst(__('laravel-crm::lang.orders')) }}">
                 <div>

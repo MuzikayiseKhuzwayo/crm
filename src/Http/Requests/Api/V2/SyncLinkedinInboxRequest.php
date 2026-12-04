@@ -24,10 +24,12 @@ class SyncLinkedinInboxRequest extends FormRequest
             'replies.*.slug' => ['required', 'string', 'max:255'],
             'replies.*.snippet' => ['nullable', 'string'],
             'replies.*.replied_at' => ['nullable', 'date'],
+            'replies.*.timestamp_precision' => ['nullable', 'string', 'in:exact,parsed,estimated'],
             'outbound' => ['nullable', 'array'],
             'outbound.*.slug' => ['required', 'string', 'max:255'],
             'outbound.*.snippet' => ['required', 'string'],
             'outbound.*.sent_at' => ['nullable', 'date'],
+            'outbound.*.timestamp_precision' => ['nullable', 'string', 'in:exact,parsed,estimated'],
         ];
     }
 }

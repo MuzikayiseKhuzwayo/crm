@@ -14,24 +14,31 @@ use VentureDrake\LaravelCrm\Http\Requests\Api\V2\DraftOutreachCommentRequest;
 use VentureDrake\LaravelCrm\Http\Requests\Api\V2\FailLinkedinTaskRequest;
 use VentureDrake\LaravelCrm\Http\Requests\Api\V2\ResetLinkedinCircuitBreakerRequest;
 use VentureDrake\LaravelCrm\Http\Requests\Api\V2\SyncLinkedinInboxRequest;
+use VentureDrake\LaravelCrm\Http\Requests\Api\V2\SyncOutreachActivitiesRequest;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachMessage;
+use VentureDrake\LaravelCrm\Models\OutreachActivity;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 use VentureDrake\LaravelCrm\Services\LinkedinOutreachService;
 use VentureDrake\LaravelCrm\Services\LinkedinSafetyGovernor;
+use VentureDrake\LaravelCrm\Services\OutreachActivityService;
 use VentureDrake\LaravelCrm\Services\OutreachCommentDrafter;
 
 class LinkedinOutreachController extends ApiController
 {
     private OutreachCommentDrafterInterface $commentDrafter;
 
+    private OutreachActivityService $activityService;
+
     public function __construct(
         private LinkedinOutreachService $outreachService,
         private LinkedinSafetyGovernor $safetyGovernor,
-        ?OutreachCommentDrafterInterface $commentDrafter = null
+        ?OutreachCommentDrafterInterface $commentDrafter = null,
+        ?OutreachActivityService $activityService = null
     ) {
         $this->commentDrafter = $commentDrafter ?? new OutreachCommentDrafter;
+        $this->activityService = $activityService ?? new OutreachActivityService;
     }
 
     public function status(Request $request): JsonResponse
@@ -308,6 +315,156 @@ class LinkedinOutreachController extends ApiController
                 'replied' => $counts['replied'],
                 'outbound_synced' => $counts['outbound_synced'],
                 'updated_recipients' => $counts['accepted'] + $counts['replied'] + $counts['outbound_synced'],
+            ],
+        ]);
+    }
+
+    public function syncActivities(SyncOutreachActivitiesRequest $request): JsonResponse
+    {
+        $teamId = $this->resolveTeamId($request);
+        $validated = $request->validated();
+
+        $defaultPlatform = strtolower((string) ($validated['platform'] ?? LinkedinCampaign::PLATFORM_LINKEDIN));
+        $defaultAccountKey = $this->resolveAccountKeyFilter($request, $validated['account_key'] ?? null) ?? 'default';
+
+        $created = 0;
+        $upgraded = 0;
+        $deduplicated = 0;
+        $unmatched = 0;
+        $matchedLeadIds = [];
+
+        foreach ($validated['conversations'] ?? [] as $conv) {
+            $platform = strtolower((string) ($conv['platform'] ?? $defaultPlatform));
+            $accountKey = trim((string) ($conv['account_key'] ?? $defaultAccountKey)) ?: 'default';
+
+            $res = $this->activityService->syncThreadTranscript(
+                $teamId,
+                $platform,
+                $accountKey,
+                $conv['messages'] ?? [],
+                [
+                    'recipient_external_id' => $conv['recipient_external_id'] ?? null,
+                    'handle' => $conv['handle'] ?? null,
+                    'thread_url' => $conv['thread_url'] ?? null,
+                    'source' => OutreachActivity::SOURCE_THREAD_SCRAPE,
+                ]
+            );
+
+            $created += $res['created'];
+            $upgraded += $res['upgraded'];
+            $deduplicated += $res['deduplicated'];
+            $unmatched += $res['unmatched'];
+            if ($res['matched_lead_id'] !== null) {
+                $matchedLeadIds[$res['matched_lead_id']] = true;
+            }
+        }
+
+        foreach ($validated['events'] ?? [] as $evt) {
+            $platform = strtolower((string) ($evt['platform'] ?? $defaultPlatform));
+            $accountKey = trim((string) ($evt['account_key'] ?? $defaultAccountKey)) ?: 'default';
+
+            $recipient = null;
+            if (! empty($evt['recipient_external_id'])) {
+                $recipient = $this->teamRecipientsQuery($teamId)
+                    ->where('external_id', (string) $evt['recipient_external_id'])
+                    ->first();
+            }
+
+            $lead = null;
+            $person = null;
+            $campaign = null;
+
+            if ($recipient) {
+                $campaign = LinkedinCampaign::withoutGlobalScope(BelongsToTeamsScope::class)
+                    ->find($recipient->linkedin_campaign_id);
+            } elseif (! empty($evt['handle'])) {
+                $resolved = $this->activityService->resolveTargetByHandle($teamId, $platform, (string) $evt['handle']);
+                $lead = $resolved['lead'];
+                $person = $resolved['person'];
+            }
+
+            $res = $this->activityService->record([
+                'team_id' => $teamId,
+                'lead' => $lead,
+                'person' => $person,
+                'campaign' => $campaign,
+                'recipient' => $recipient,
+                'platform' => $platform,
+                'account_key' => $accountKey,
+                'activity_type' => $evt['activity_type'],
+                'actor' => $evt['actor'] ?? OutreachActivity::ACTOR_USER,
+                'direction' => $evt['direction'] ?? null,
+                'body' => $evt['body'] ?? null,
+                'sender_name' => $evt['sender_name'] ?? null,
+                'sender_handle' => $evt['sender_handle'] ?? ($evt['handle'] ?? null),
+                'source' => OutreachActivity::SOURCE_WORKER,
+                'thread_url' => $evt['thread_url'] ?? null,
+                'metadata' => $evt['metadata'] ?? [],
+                'occurred_at' => $evt['occurred_at'] ?? null,
+            ]);
+
+            match ($res['status']) {
+                'created' => $created++,
+                'upgraded' => $upgraded++,
+                'deduplicated' => $deduplicated++,
+                default => $unmatched++,
+            };
+
+            if ($res['activity']?->lead_id !== null) {
+                $matchedLeadIds[$res['activity']->lead_id] = true;
+            }
+        }
+
+        return response()->json([
+            'data' => [
+                'created' => $created,
+                'upgraded' => $upgraded,
+                'deduplicated' => $deduplicated,
+                'unmatched' => $unmatched,
+                'matched_leads' => count($matchedLeadIds),
+            ],
+        ]);
+    }
+
+    public function activities(Request $request): JsonResponse
+    {
+        $teamId = $this->resolveTeamId($request);
+        $validated = $request->validate([
+            'lead_id' => ['nullable', 'integer'],
+            'person_id' => ['nullable', 'integer'],
+            'platform' => ['nullable', 'string', 'in:'.implode(',', LinkedinCampaign::PLATFORMS)],
+            'actor' => ['nullable', 'string', 'in:user,lead,system'],
+            'direction' => ['nullable', 'string', 'in:outbound,inbound'],
+            'activity_type' => ['nullable', 'string', 'in:'.implode(',', OutreachActivity::ACTIVITY_TYPES)],
+            'since' => ['nullable', 'date'],
+            'until' => ['nullable', 'date'],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:200'],
+        ]);
+
+        $query = OutreachActivity::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->with(['campaign', 'recipient'])
+            ->when($teamId === null, fn (Builder $q) => $q->whereNull('team_id'), fn (Builder $q) => $q->where('team_id', $teamId))
+            ->when(! empty($validated['lead_id']), fn (Builder $q) => $q->where('lead_id', (int) $validated['lead_id']))
+            ->when(! empty($validated['person_id']), fn (Builder $q) => $q->where('person_id', (int) $validated['person_id']))
+            ->when(! empty($validated['platform']), fn (Builder $q) => $q->where('platform', strtolower($validated['platform'])))
+            ->when(! empty($validated['actor']), fn (Builder $q) => $q->where('actor', strtolower($validated['actor'])))
+            ->when(! empty($validated['direction']), fn (Builder $q) => $q->where('direction', strtolower($validated['direction'])))
+            ->when(! empty($validated['activity_type']), fn (Builder $q) => $q->where('activity_type', strtolower($validated['activity_type'])))
+            ->when(! empty($validated['since']), fn (Builder $q) => $q->where('occurred_at', '>=', Carbon::parse($validated['since'])))
+            ->when(! empty($validated['until']), fn (Builder $q) => $q->where('occurred_at', '<=', Carbon::parse($validated['until'])))
+            ->orderByDesc('occurred_at')
+            ->orderByDesc('id');
+
+        $perPage = (int) ($validated['per_page'] ?? 50);
+        $paginator = $query->paginate($perPage);
+
+        return response()->json([
+            'data' => collect($paginator->items())->map(fn (OutreachActivity $a) => $a->toApiArray())->values()->all(),
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'last_page' => $paginator->lastPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
             ],
         ]);
     }
