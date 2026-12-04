@@ -14,6 +14,7 @@ use VentureDrake\LaravelCrm\Models\Organization;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\Pipeline;
 use VentureDrake\LaravelCrm\Services\NumberGeneratorService;
+use VentureDrake\LaravelCrm\Services\SalesPlaybookService;
 
 class LaravelCrmImportOutreachLeads extends Command
 {
@@ -60,9 +61,11 @@ class LaravelCrmImportOutreachLeads extends Command
         $createdLeads = 0;
         $createdPeople = 0;
         $createdOrgs = 0;
+        $createdTasks = 0;
         $skippedEmpty = 0;
         $skippedDuplicate = 0;
         $seenKeys = [];
+        $playbookService = app(SalesPlaybookService::class);
 
         foreach ($rows as $rawRow) {
             if (! is_array($rawRow)) {
@@ -116,9 +119,11 @@ class LaravelCrmImportOutreachLeads extends Command
                 $defaultSource,
                 $pipeline,
                 $pipelineStage,
+                $playbookService,
                 &$createdLeads,
                 &$createdPeople,
-                &$createdOrgs
+                &$createdOrgs,
+                &$createdTasks
             ): void {
                 $companyName = $this->firstNonEmpty($row, ['company', 'company_name', 'organization']);
                 $role = $this->firstNonEmpty($row, ['role', 'title', 'position', 'job_title']);
@@ -191,7 +196,7 @@ class LaravelCrmImportOutreachLeads extends Command
                     $leadTitle = "{$displayName} - Lead";
                 }
 
-                Lead::create([
+                $lead = Lead::create([
                     'external_id' => Uuid::uuid4()->toString(),
                     'person_id' => $person->id,
                     'organization_id' => $organization?->id,
@@ -211,6 +216,10 @@ class LaravelCrmImportOutreachLeads extends Command
                     'currency' => config('laravel-crm.currency', 'USD'),
                 ]);
                 $createdLeads++;
+
+                if ($playbookService->ensureInitialTaskForLead($lead)) {
+                    $createdTasks++;
+                }
             });
         }
 
@@ -225,6 +234,7 @@ class LaravelCrmImportOutreachLeads extends Command
                 ['Leads Created', $createdLeads],
                 ['People Created', $createdPeople],
                 ['Organizations Created', $createdOrgs],
+                ['Tasks Created', $createdTasks],
                 ['Skipped (Duplicate)', $skippedDuplicate],
                 ['Skipped (Empty / No Handle)', $skippedEmpty],
             ]

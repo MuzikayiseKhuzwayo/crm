@@ -11,6 +11,7 @@ use VentureDrake\LaravelCrm\Models\Organization;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\Pipeline;
 use VentureDrake\LaravelCrm\Services\NumberGeneratorService;
+use VentureDrake\LaravelCrm\Services\SalesPlaybookService;
 
 class LaravelCrmImportLinkedinLeads extends Command
 {
@@ -100,7 +101,9 @@ class LaravelCrmImportLinkedinLeads extends Command
         $leadsCreated = 0;
         $peopleCreated = 0;
         $organizationsCreated = 0;
+        $tasksCreated = 0;
         $skippedCount = 0;
+        $playbookService = app(SalesPlaybookService::class);
 
         $bar = $this->output->createProgressBar($totalProfiles);
         $bar->start();
@@ -130,9 +133,11 @@ class LaravelCrmImportLinkedinLeads extends Command
                 $leadSource,
                 $pipeline,
                 $pipelineStage,
+                $playbookService,
                 &$leadsCreated,
                 &$peopleCreated,
                 &$organizationsCreated,
+                &$tasksCreated,
                 &$skippedCount,
                 $bar
             ) {
@@ -247,7 +252,7 @@ class LaravelCrmImportLinkedinLeads extends Command
                     }
                     $leadDescription = implode("\n", $descParts);
 
-                    Lead::create([
+                    $lead = Lead::create([
                         'external_id' => Uuid::uuid4()->toString(),
                         'person_id' => $person->id,
                         'organization_id' => $organization?->id,
@@ -264,6 +269,10 @@ class LaravelCrmImportLinkedinLeads extends Command
                         'currency' => 'USD',
                     ]);
                     $leadsCreated++;
+
+                    if ($playbookService->ensureInitialTaskForLead($lead)) {
+                        $tasksCreated++;
+                    }
                 }
             });
         }
@@ -282,6 +291,7 @@ class LaravelCrmImportLinkedinLeads extends Command
                 ['Leads Created', $leadsCreated],
                 ['People Created', $peopleCreated],
                 ['Organizations Created', $organizationsCreated],
+                ['Tasks Created', $tasksCreated],
                 ['Skipped (Existing / Empty)', $skippedCount],
             ]
         );

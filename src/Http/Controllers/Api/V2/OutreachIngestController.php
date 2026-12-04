@@ -20,10 +20,14 @@ use VentureDrake\LaravelCrm\Models\PipelineStage;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 use VentureDrake\LaravelCrm\Services\LinkedinOutreachService;
 use VentureDrake\LaravelCrm\Services\NumberGeneratorService;
+use VentureDrake\LaravelCrm\Services\SalesPlaybookService;
 
 class OutreachIngestController extends ApiController
 {
-    public function __construct(private LinkedinOutreachService $outreachService) {}
+    public function __construct(
+        private LinkedinOutreachService $outreachService,
+        private ?SalesPlaybookService $playbookService = null
+    ) {}
 
     public function metadata(Request $request): JsonResponse
     {
@@ -243,6 +247,7 @@ class OutreachIngestController extends ApiController
             'leads_updated' => 0,
             'people_created' => 0,
             'organizations_created' => 0,
+            'tasks_created' => 0,
             'enrolled_by_platform' => [],
             'skipped_no_url' => 0,
             'skipped_duplicate' => 0,
@@ -481,11 +486,22 @@ class OutreachIngestController extends ApiController
                     }
                 }
 
-                // 6. Multi-platform campaign enrollment
-                $enrollments = [];
-                $campaignsMap = is_array($item['campaigns'] ?? null) ? $item['campaigns'] : [];
+                // 6. Mandate / backfill initial playbook task for active non-suppressed leads
                 $isSuppressed = (bool) ($item['suppress_outreach'] ?? false)
                     || ($suppressTerminal && $this->isTerminalStage($stage?->name));
+
+                $initialTask = null;
+                if (! $isSuppressed) {
+                    $playbookService = $this->playbookService ?? app(SalesPlaybookService::class);
+                    $initialTask = $playbookService->ensureInitialTaskForLead($lead);
+                    if ($initialTask) {
+                        $summary['tasks_created']++;
+                    }
+                }
+
+                // 7. Multi-platform campaign enrollment
+                $enrollments = [];
+                $campaignsMap = is_array($item['campaigns'] ?? null) ? $item['campaigns'] : [];
 
                 if ($isSuppressed && ! empty($campaignsMap)) {
                     $summary['suppressed']++;
@@ -571,6 +587,8 @@ class OutreachIngestController extends ApiController
                     'organization_id' => $organization?->external_id,
                     'owner_id' => $rowOwnerId,
                     'pipeline_stage' => $stage?->name,
+                    'task_id' => $initialTask?->external_id,
+                    'task_name' => $initialTask?->name,
                     'enrollments' => $enrollments,
                 ];
             });

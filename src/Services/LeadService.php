@@ -51,6 +51,8 @@ class LeadService
 
         $lead->labels()->sync($request->labels ?? []);
 
+        app(SalesPlaybookService::class)->ensureInitialTaskForLead($lead);
+
         return $lead;
     }
 

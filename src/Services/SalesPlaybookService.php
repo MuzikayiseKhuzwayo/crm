@@ -586,8 +586,20 @@ class SalesPlaybookService
      */
     public function detectBrand(Lead $lead): string
     {
+        $userModel = config('auth.providers.users.model');
+        $resolveUser = static function (?int $id) use ($userModel) {
+            if (! $id) {
+                return null;
+            }
+            if ($userModel && class_exists($userModel)) {
+                return $userModel::find($id);
+            }
+
+            return class_exists(User::class) ? User::find($id) : null;
+        };
+
         // 1. Check lead owner user
-        $owner = $lead->ownerUser ?: ($lead->user_owner_id ? User::find($lead->user_owner_id) : null);
+        $owner = $lead->ownerUser ?: $resolveUser($lead->user_owner_id ? (int) $lead->user_owner_id : null);
         $ownerName = strtolower($owner?->name ?? '');
         $ownerEmail = strtolower($owner?->email ?? '');
 
@@ -600,7 +612,7 @@ class SalesPlaybookService
         }
 
         // 2. Check assigned user
-        $assigned = $lead->assignedToUser ?: ($lead->user_assigned_id ? User::find($lead->user_assigned_id) : null);
+        $assigned = $lead->assignedToUser ?: $resolveUser($lead->user_assigned_id ? (int) $lead->user_assigned_id : null);
         $assignedName = strtolower($assigned?->name ?? '');
         $assignedEmail = strtolower($assigned?->email ?? '');
 
@@ -802,6 +814,9 @@ class SalesPlaybookService
     {
         $rendered = $this->renderTemplate($templateKey, $lead);
 
+        $ownerUserId = $userId ?: ($lead->user_owner_id ?: (auth()->id() ?: 1));
+        $assignedUserId = $userId ?: ($lead->user_assigned_id ?: ($lead->user_owner_id ?: (auth()->id() ?: 1)));
+
         $task = Task::create([
             'external_id' => Uuid::uuid4()->toString(),
             'name' => $rendered['name'],
@@ -809,13 +824,13 @@ class SalesPlaybookService
             'taskable_type' => get_class($lead),
             'taskable_id' => $lead->id,
             'due_at' => now()->addDays($rendered['due_in_days']),
-            'user_owner_id' => $userId ?: (auth()->id() ?: ($lead->user_owner_id ?: 1)),
-            'user_assigned_id' => $userId ?: (auth()->id() ?: ($lead->user_assigned_id ?: 1)),
+            'user_owner_id' => $ownerUserId,
+            'user_assigned_id' => $assignedUserId,
         ]);
 
         $lead->activities()->create([
             'causeable_type' => auth()->user() ? auth()->user()->getMorphClass() : null,
-            'causeable_id' => auth()->id(),
+            'causeable_id' => auth()->id() ?: $ownerUserId,
             'timelineable_type' => $lead->getMorphClass(),
             'timelineable_id' => $lead->id,
             'recordable_type' => $task->getMorphClass(),
@@ -823,6 +838,89 @@ class SalesPlaybookService
         ]);
 
         return $task;
+    }
+
+    /**
+     * Determine whether a lead is eligible for an initial playbook task.
+     */
+    public function isEligibleForInitialTask(Lead $lead): bool
+    {
+        if ($lead->trashed() || $lead->converted_at !== null) {
+            return false;
+        }
+
+        if (in_array($lead->relay_status, ['fallen_off', 'disqualified'], true)) {
+            return false;
+        }
+
+        $stageName = strtolower(trim((string) ($lead->pipelineStage?->name ?? '')));
+        if ($stageName !== '' && $this->matchesKeywords($stageName, [
+            'closed won', 'closed lost', 'disqualified', 'unsubscribed', 'do not contact',
+        ])) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Idempotently ensure a lead has at least one assigned task, creating the
+     * recommended Sales Playbook V2 initial task when none exists.
+     */
+    public function ensureInitialTaskForLead(Lead $lead, bool $force = false, ?int $userId = null): ?Task
+    {
+        if (! $this->isEligibleForInitialTask($lead)) {
+            return null;
+        }
+
+        $existingTasks = Task::where(function ($q) use ($lead) {
+            $q->where('taskable_type', $lead->getMorphClass())
+                ->orWhere('taskable_type', Lead::class);
+        })
+            ->where('taskable_id', $lead->id)
+            ->get();
+
+        if ($existingTasks->isNotEmpty() && ! $force) {
+            return null;
+        }
+
+        $recommendedAngle = $this->detectRecommendedAngle($lead);
+
+        if ($force && $existingTasks->isNotEmpty()) {
+            $existingPlaybookTask = $existingTasks->first(function (Task $task): bool {
+                $name = strtolower((string) $task->name);
+
+                return str_contains($name, 'linkedin note: angle')
+                    || str_contains($name, 'playbook')
+                    || str_contains($name, 'connection request');
+            });
+
+            if ($existingPlaybookTask) {
+                $rendered = $this->renderTemplate($recommendedAngle, $lead);
+                $ownerUserId = $userId ?: ($lead->user_owner_id ?: ($existingPlaybookTask->user_owner_id ?: (auth()->id() ?: 1)));
+                $assignedUserId = $userId ?: ($lead->user_assigned_id ?: ($lead->user_owner_id ?: ($existingPlaybookTask->user_assigned_id ?: $ownerUserId)));
+
+                $existingPlaybookTask->update([
+                    'name' => $rendered['name'],
+                    'description' => $rendered['body'],
+                    'due_at' => now()->addDays($rendered['due_in_days']),
+                    'user_owner_id' => $ownerUserId,
+                    'user_assigned_id' => $assignedUserId,
+                ]);
+
+                return $existingPlaybookTask->fresh();
+            }
+        }
+
+        return $this->createPlaybookTask($lead, $recommendedAngle, $userId);
+    }
+
+    /**
+     * Backwards-compatible entry point used by AutomationController::generatePlaybookTasks().
+     */
+    public function generateTasksForLead(Lead $lead, bool $force = false, ?int $userId = null): ?Task
+    {
+        return $this->ensureInitialTaskForLead($lead, $force, $userId);
     }
 
     /**

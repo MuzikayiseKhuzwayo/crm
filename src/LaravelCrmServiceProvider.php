@@ -1298,6 +1298,11 @@ class LaravelCrmServiceProvider extends ServiceProvider
                     ->daily()
                     ->withoutOverlapping();
 
+                $schedule->command('laravelcrm:generate-playbook-tasks')
+                    ->name('laravelCrmGeneratePlaybookTasks')
+                    ->hourly()
+                    ->withoutOverlapping();
+
                 if (config('laravel-crm.agent.gemini_api_key')) {
                     $schedule->command('laravelcrm:agent-heartbeat')
                         ->name('laravelCrmAgentHeartbeat')
