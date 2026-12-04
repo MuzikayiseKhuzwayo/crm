@@ -277,11 +277,11 @@ class OutreachIngestController extends ApiController
                 $phone = $this->cleanString($item['phone'] ?? null);
 
                 $socials = [
-                    'linkedin' => $this->cleanString($item['linkedin'] ?? null),
-                    'skool' => $this->cleanString($item['skool'] ?? null),
-                    'instagram' => $this->cleanString($item['instagram'] ?? null),
-                    'facebook' => $this->cleanString($item['facebook'] ?? null),
-                    'x_handle' => $this->cleanString($item['x_handle'] ?? null),
+                    'linkedin' => $this->sanitizeSocialUrl($item['linkedin'] ?? null, 'linkedin'),
+                    'skool' => $this->sanitizeSocialUrl($item['skool'] ?? null, 'skool'),
+                    'instagram' => $this->sanitizeSocialUrl($item['instagram'] ?? null, 'instagram'),
+                    'facebook' => $this->sanitizeSocialUrl($item['facebook'] ?? null, 'facebook'),
+                    'x_handle' => $this->sanitizeSocialUrl($item['x_handle'] ?? null, 'x'),
                 ];
 
                 [$firstName, $lastName] = $this->resolvePersonName(
@@ -752,6 +752,33 @@ class OutreachIngestController extends ApiController
         $trimmed = trim((string) $value);
 
         return $trimmed !== '' ? $trimmed : null;
+    }
+
+    protected function sanitizeSocialUrl(mixed $value, string $platform): ?string
+    {
+        $cleaned = $this->cleanString($value);
+        if ($cleaned === null) {
+            return null;
+        }
+
+        if (preg_match('/[\s{}\<\>"\'\\\\;`\x00-\x1F\x7F]/u', $cleaned)) {
+            return null;
+        }
+
+        if (LinkedinCampaignRecipient::normalizeProfileUrl($platform, $cleaned) === null) {
+            return null;
+        }
+
+        if (mb_strlen($cleaned, 'UTF-8') > 255) {
+            $withoutQuery = preg_replace('/[?#].*$/', '', $cleaned);
+            $cleaned = is_string($withoutQuery) ? trim($withoutQuery) : $cleaned;
+
+            if ($cleaned === '' || mb_strlen($cleaned, 'UTF-8') > 255) {
+                return null;
+            }
+        }
+
+        return $cleaned;
     }
 
     protected function formatCampaign(LinkedinCampaign $campaign): array

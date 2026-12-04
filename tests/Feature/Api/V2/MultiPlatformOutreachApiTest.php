@@ -278,5 +278,15 @@ test('/crm/api/v2/outreach/draft-comment uses mocked LLM provider and falls back
 
     $liveDraft = (string) $liveResp->json('data.draft');
     expect(mb_strlen($liveDraft, 'UTF-8'))->toBeLessThanOrEqual(280)
+        ->and($liveResp->json('data.draft_text'))->toBe($liveDraft)
         ->and($liveDraft)->toContain('Regime-conditioned');
+
+    // 3. Extension-compatible /crm/api/v2/outreach/comments/draft alias
+    $this->postJson('/crm/api/v2/outreach/comments/draft', [
+        'recipient_external_id' => $recipient->external_id,
+        'platform' => 'x',
+        'post_text' => 'Orderbook imbalance signals degrade fast during macro announcement volatility.',
+    ], $headers)
+        ->assertOk()
+        ->assertJsonPath('data.draft_text', $liveDraft);
 });

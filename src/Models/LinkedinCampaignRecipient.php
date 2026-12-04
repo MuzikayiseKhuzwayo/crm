@@ -172,6 +172,16 @@ class LinkedinCampaignRecipient extends Model
         };
     }
 
+    protected static function isValidNormalizedHandle(string $handle): bool
+    {
+        if ($handle === '' || mb_strlen($handle, 'UTF-8') > 255) {
+            return false;
+        }
+
+        // Reject scraped CSS/HTML fragments, whitespace, quotes, or control chars.
+        return ! preg_match('/[\s{}\<\>"\'\\\\;`\x00-\x1F\x7F]/u', $handle);
+    }
+
     /**
      * @param  array<int, string>  $allowedHosts
      * @param  array<int, string>  $reservedPaths
@@ -181,7 +191,7 @@ class LinkedinCampaignRecipient extends Model
         if (! str_contains($input, '/') && ! str_contains($input, '.com')) {
             $handle = strtolower(trim(rawurldecode(ltrim($input, '@'))));
 
-            return ($handle !== '' && ! in_array($handle, $reservedPaths, true)) ? $handle : null;
+            return (self::isValidNormalizedHandle($handle) && ! in_array($handle, $reservedPaths, true)) ? $handle : null;
         }
 
         $candidate = preg_match('#^https?://#i', $input) ? $input : 'https://'.ltrim($input, '/');
@@ -211,7 +221,7 @@ class LinkedinCampaignRecipient extends Model
 
         $handle = strtolower(trim(rawurldecode(ltrim($segments[0], '@'))));
 
-        if ($handle === '' || in_array($handle, $reservedPaths, true)) {
+        if (! self::isValidNormalizedHandle($handle) || in_array($handle, $reservedPaths, true)) {
             return null;
         }
 
@@ -223,7 +233,7 @@ class LinkedinCampaignRecipient extends Model
         if (! str_contains($input, '/') && ! str_contains($input, '.com') && ! str_contains($input, '.me')) {
             $handle = strtolower(trim(rawurldecode(ltrim($input, '@'))));
 
-            return $handle !== '' ? $handle : null;
+            return self::isValidNormalizedHandle($handle) ? $handle : null;
         }
 
         $candidate = preg_match('#^https?://#i', $input) ? $input : 'https://'.ltrim($input, '/');
@@ -259,13 +269,15 @@ class LinkedinCampaignRecipient extends Model
             parse_str((string) ($parsed['query'] ?? ''), $queryParams);
             $profileId = trim((string) ($queryParams['id'] ?? ''));
 
-            return $profileId !== '' ? 'id:'.strtolower($profileId) : null;
+            return ($profileId !== '' && self::isValidNormalizedHandle($profileId))
+                ? 'id:'.strtolower($profileId)
+                : null;
         }
 
-        $reserved = ['sharer', 'share', 'watch', 'groups', 'events', 'marketplace', 'login', 'pages', 'reel', 'photo'];
+        $reserved = ['sharer', 'share', 'watch', 'groups', 'events', 'marketplace', 'login', 'pages', 'reel', 'photo', 'before', 'after'];
         $handle = strtolower(trim(rawurldecode(ltrim($first, '@'))));
 
-        if ($handle === '' || in_array($handle, $reserved, true)) {
+        if (! self::isValidNormalizedHandle($handle) || in_array($handle, $reserved, true)) {
             return null;
         }
 
@@ -318,7 +330,11 @@ class LinkedinCampaignRecipient extends Model
 
         $slug = strtolower(trim(rawurldecode($matches[1])));
 
-        return $slug !== '' ? $slug : null;
+        if (! self::isValidNormalizedHandle($slug) || in_array($slug, ['before', 'after'], true)) {
+            return null;
+        }
+
+        return $slug;
     }
 
     public function scopeDueForAction(Builder $query, ?CarbonInterface $now = null): Builder

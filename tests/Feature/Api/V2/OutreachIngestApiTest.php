@@ -247,6 +247,54 @@ test('multi-platform ingest upserts all leads, tracks pipeline stages, suppresse
     expect(Lead::where('user_owner_id', $tfOwner->id)->count())->toBe(3);
 });
 
+test('ingest sanitizes overlong CSS-polluted social URLs without crashing or enrolling garbage handles', function () {
+    $admin = ingestApiUser(['name' => 'Muzikayise Khuzwayo']);
+    $tfOwner = ingestApiUser(['name' => 'Techfusion Automata']);
+    seedLeadPipelineStages();
+
+    $headers = ingestApiHeaders($admin);
+
+    $fbCampaign = LinkedinCampaign::create([
+        'name' => 'Techfusion - Dental (Facebook)',
+        'platform' => LinkedinCampaign::PLATFORM_FACEBOOK,
+        'account_key' => 'techfusion_automata',
+        'brand_persona' => LinkedinCampaign::PERSONA_TECHFUSION_AUTOMATA,
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'user_owner_id' => $tfOwner->id,
+    ]);
+
+    $dirtyCssFacebook = 'https://www.facebook.com/before{content:/';
+
+    $res = $this->withHeaders($headers)->postJson('/crm/api/v2/outreach/ingest', [
+        'owner' => 'Techfusion Automata',
+        'leads' => [
+            [
+                'client_ref' => 'dirty-1',
+                'full_name' => 'Joshua Millsaps',
+                'company' => 'Hickory Dentistry',
+                'instagram' => 'https://www.instagram.com/dr.joshuamillsaps/',
+                'facebook' => $dirtyCssFacebook,
+                'linkedin' => 'https://www.linkedin.com/in/before/',
+                'campaigns' => [
+                    'facebook' => $fbCampaign->external_id,
+                ],
+            ],
+        ],
+    ]);
+
+    $res->assertOk()
+        ->assertJsonPath('data.summary.processed', 1)
+        ->assertJsonPath('data.summary.leads_created', 1)
+        ->assertJsonPath('data.summary.skipped_no_url', 1)
+        ->assertJsonPath('data.results.0.enrollments.facebook.status', 'skipped_no_url');
+
+    $person = Person::where('first_name', 'Joshua')->firstOrFail();
+    expect($person->facebook)->toBeNull()
+        ->and($person->linkedin)->toBeNull()
+        ->and($person->instagram)->toBe('https://www.instagram.com/dr.joshuamillsaps/');
+    expect(LinkedinCampaignRecipient::count())->toBe(0);
+});
+
 test('ingest rejects social URLs longer than 255 characters with HTTP 422', function () {
     $admin = ingestApiUser(['name' => 'Muzikayise Khuzwayo']);
     $headers = ingestApiHeaders($admin);

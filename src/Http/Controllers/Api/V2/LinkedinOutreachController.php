@@ -632,6 +632,7 @@ class LinkedinOutreachController extends ApiController
         return response()->json([
             'data' => [
                 'draft' => $result['draft'],
+                'draft_text' => $result['draft'],
                 'persona' => $result['persona'],
                 'source' => $result['source'],
             ],

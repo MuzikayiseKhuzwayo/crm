@@ -153,6 +153,8 @@ Route::middleware(['auth:sanctum', 'crm-api', 'laravel-crm.api.team'])->group(fu
         ->name('laravel-crm.api.v2.outreach.limits.update');
     Route::post('outreach/draft-comment', [LinkedinOutreachController::class, 'draftComment'])
         ->name('laravel-crm.api.v2.outreach.draft_comment');
+    Route::post('outreach/comments/draft', [LinkedinOutreachController::class, 'draftComment'])
+        ->name('laravel-crm.api.v2.outreach.comments.draft');
 
     // Multi-Platform Lead Ingest & Campaign Provisioning APIs
     Route::get('outreach/metadata', [OutreachIngestController::class, 'metadata'])
