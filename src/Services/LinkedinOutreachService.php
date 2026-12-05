@@ -650,11 +650,12 @@ class LinkedinOutreachService
             };
 
             if (! empty($result['thread_messages']) && is_array($result['thread_messages'])) {
+                $annotatedThreadMessages = $this->annotatePriorThreadMessageSteps($campaign, $recipient, $result['thread_messages']);
                 $this->outreachActivityService->syncThreadTranscript(
                     $recipient->team_id ?? $campaign->team_id,
                     $platform,
                     $accountKey,
-                    $result['thread_messages'],
+                    $annotatedThreadMessages,
                     [
                         'recipient' => $recipient,
                         'campaign' => $campaign,
@@ -762,11 +763,12 @@ class LinkedinOutreachService
                 }
 
                 if (! empty($metadata['thread_messages']) && is_array($metadata['thread_messages'])) {
+                    $annotatedThreadMessages = $this->annotatePriorThreadMessageSteps($campaign, $recipient, $metadata['thread_messages']);
                     $this->outreachActivityService->syncThreadTranscript(
                         $recipient->team_id ?? $campaign->team_id,
                         $campaign->effectivePlatform(),
                         $campaign->effectiveAccountKey(),
-                        $metadata['thread_messages'],
+                        $annotatedThreadMessages,
                         [
                             'recipient' => $recipient,
                             'campaign' => $campaign,
@@ -887,11 +889,12 @@ class LinkedinOutreachService
                 ]);
 
                 if (! empty($metadata['thread_messages']) && is_array($metadata['thread_messages'])) {
+                    $annotatedThreadMessages = $this->annotatePriorThreadMessageSteps($campaign, $recipient, $metadata['thread_messages']);
                     $this->outreachActivityService->syncThreadTranscript(
                         $recipient->team_id ?? $campaign->team_id,
                         $campaign->effectivePlatform(),
                         $campaign->effectiveAccountKey(),
-                        $metadata['thread_messages'],
+                        $annotatedThreadMessages,
                         [
                             'recipient' => $recipient,
                             'campaign' => $campaign,
@@ -1760,7 +1763,7 @@ class LinkedinOutreachService
 
             foreach ($commentReplies as $commentReply) {
                 $slug = $this->normalizeHandleForPlatform($targetPlatform, (string) ($commentReply['slug'] ?? ''));
-                if ($slug === '') {
+                if ($slug === null || $slug === '') {
                     continue;
                 }
 
@@ -2064,6 +2067,57 @@ class LinkedinOutreachService
         $index = max(0, min($dmCount - 1, count($dmSteps) - 1));
 
         return (int) ($dmSteps[$index]['step'] ?? $dmCount);
+    }
+
+    /**
+     * Annotate pre-send scraped thread_messages with their true chronological campaign step
+     * so historical outbound messages are not mis-labeled with the post-completion current_step.
+     *
+     * @param  array<int, mixed>  $threadMessages
+     * @return array<int, mixed>
+     */
+    protected function annotatePriorThreadMessageSteps(
+        LinkedinCampaign $campaign,
+        LinkedinCampaignRecipient $recipient,
+        array $threadMessages
+    ): array {
+        $outboundOrdinal = 0;
+        $lastStep = (int) $recipient->current_step;
+        $hasConnectNote = $recipient->connect_sent_at !== null;
+        $annotated = [];
+
+        foreach ($threadMessages as $msg) {
+            if (! is_array($msg)) {
+                $annotated[] = $msg;
+
+                continue;
+            }
+
+            if (isset($msg['step']) && is_numeric($msg['step'])) {
+                $lastStep = (int) $msg['step'];
+                $annotated[] = $msg;
+
+                continue;
+            }
+
+            $direction = strtolower(trim((string) ($msg['direction'] ?? 'outbound')));
+            if ($direction === LinkedinOutreachMessage::DIRECTION_INBOUND) {
+                $msg['step'] = $lastStep;
+            } else {
+                $outboundOrdinal++;
+                if ($hasConnectNote && $outboundOrdinal === 1) {
+                    $msg['step'] = 0;
+                } else {
+                    $dmOrdinal = $hasConnectNote ? ($outboundOrdinal - 1) : $outboundOrdinal;
+                    $msg['step'] = $this->resolveStepForDmCount($campaign, $dmOrdinal);
+                }
+                $lastStep = (int) $msg['step'];
+            }
+
+            $annotated[] = $msg;
+        }
+
+        return $annotated;
     }
 
     protected function resolveDmNumberForStep(LinkedinCampaign $campaign, int $stepNumber): int

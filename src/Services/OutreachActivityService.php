@@ -246,6 +246,10 @@ class OutreachActivityService
                 'message_index' => isset($msg['message_index']) ? (int) $msg['message_index'] : $idx,
             ], static fn ($v) => $v !== null && $v !== '');
 
+            $msgStep = isset($msg['step']) && is_numeric($msg['step'])
+                ? (int) $msg['step']
+                : ($recipient ? (int) $recipient->current_step : null);
+
             if ($recipient && $campaign) {
                 $this->recordLegacyMessageIfUnseen(
                     $recipient,
@@ -253,7 +257,7 @@ class OutreachActivityService
                     $isInbound ? LinkedinOutreachMessage::DIRECTION_INBOUND : LinkedinOutreachMessage::DIRECTION_OUTBOUND,
                     LinkedinOutreachMessage::SOURCE_THREAD_RECONCILE,
                     $body,
-                    (int) $recipient->current_step,
+                    $msgStep ?? (int) $recipient->current_step,
                     $occurredAt
                 );
             }
@@ -269,7 +273,7 @@ class OutreachActivityService
                 'activity_type' => $activityType,
                 'actor' => $actor,
                 'direction' => $isInbound ? OutreachActivity::DIRECTION_INBOUND : OutreachActivity::DIRECTION_OUTBOUND,
-                'step' => $recipient ? (int) $recipient->current_step : null,
+                'step' => $msgStep,
                 'body' => $body,
                 'sender_name' => $msg['sender_name'] ?? null,
                 'sender_handle' => $msg['sender_handle'] ?? ($isInbound ? $normalizedHandle : null),

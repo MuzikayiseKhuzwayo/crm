@@ -10,6 +10,7 @@ use VentureDrake\LaravelCrm\Models\LinkedinOutreachMessage;
 use VentureDrake\LaravelCrm\Models\LinkedinTemplate;
 use VentureDrake\LaravelCrm\Models\Note;
 use VentureDrake\LaravelCrm\Models\Organization;
+use VentureDrake\LaravelCrm\Models\OutreachActivity;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\Pipeline;
 use VentureDrake\LaravelCrm\Models\PipelineStage;
@@ -435,7 +436,12 @@ test('syncInboxEvents promotes accepted connects and halts sequence while markin
         ]
     );
 
-    expect($result)->toBe(['accepted' => 1, 'replied' => 1, 'outbound_synced' => 0]);
+    expect($result)->toBe([
+        'accepted' => 1,
+        'replied' => 1,
+        'outbound_synced' => 0,
+        'comment_replies_unlocked' => 0,
+    ]);
 
     $acceptedRecipient->refresh();
     expect($acceptedRecipient->status)->toBe(LinkedinCampaignRecipient::STATUS_CONNECTED)
@@ -452,8 +458,8 @@ test('syncInboxEvents promotes accepted connects and halts sequence while markin
         ->and($campaign->fresh()->replied_count)->toBe(1);
 
     $replyNote = Note::where('noteable_id', $leadReplied->id)->first();
-    $replyActivity = \VentureDrake\LaravelCrm\Models\OutreachActivity::where('lead_id', $leadReplied->id)
-        ->where('activity_type', \VentureDrake\LaravelCrm\Models\OutreachActivity::TYPE_MESSAGE_RECEIVED)
+    $replyActivity = OutreachActivity::where('lead_id', $leadReplied->id)
+        ->where('activity_type', OutreachActivity::TYPE_MESSAGE_RECEIVED)
         ->first();
     expect($replyNote)->not->toBeNull()
         ->and($replyNote->content)->toContain('Yes, happy to jump on a quick call Thursday!')
@@ -519,7 +525,12 @@ test('syncInboxEvents handles manual outbound DMs idempotently and advances stag
         ],
     ]);
 
-    expect($first)->toBe(['accepted' => 0, 'replied' => 0, 'outbound_synced' => 1]);
+    expect($first)->toBe([
+        'accepted' => 0,
+        'replied' => 0,
+        'outbound_synced' => 1,
+        'comment_replies_unlocked' => 0,
+    ]);
 
     $recipient->refresh();
     expect($recipient->status)->toBe(LinkedinCampaignRecipient::STATUS_IN_SEQUENCE)
@@ -539,7 +550,12 @@ test('syncInboxEvents handles manual outbound DMs idempotently and advances stag
         ],
     ]);
 
-    expect($second)->toBe(['accepted' => 0, 'replied' => 0, 'outbound_synced' => 0])
+    expect($second)->toBe([
+        'accepted' => 0,
+        'replied' => 0,
+        'outbound_synced' => 0,
+        'comment_replies_unlocked' => 0,
+    ])
         ->and($recipient->fresh()->current_step)->toBe(2)
         ->and(LinkedinOutreachMessage::where('linkedin_campaign_recipient_id', $recipient->id)->count())->toBe(1);
 });
@@ -1650,4 +1666,120 @@ test('completeTask honors prior_outbound_count alongside completed_step when thr
     expect($liRecipient->current_step)->toBe(3)
         ->and($liRecipient->status)->toBe(LinkedinCampaignRecipient::STATUS_IN_SEQUENCE)
         ->and($liRecipient->next_action_at->equalTo($now->copy()->addHours(96)))->toBeTrue();
+});
+
+test('completeTask attributes pre-send thread_messages to their chronological steps rather than post-completion current_step', function () {
+    $now = Carbon::parse('2026-12-04 13:33:43', 'UTC');
+    Carbon::setTestNow($now);
+
+    $service = new LinkedinOutreachService;
+
+    $lead = Lead::create([
+        'team_id' => 1,
+        'title' => 'Salha X Lead',
+        'x_handle' => 'https://x.com/sociallyaziz',
+    ]);
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'X Step Attribution Campaign',
+        'platform' => LinkedinCampaign::PLATFORM_X,
+        'account_key' => 'techfusion_automata',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'min_delay_seconds' => 0,
+        'max_delay_seconds' => 0,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'dm', 'body' => 'DM 1', 'delay_hours' => 0],
+            ['step' => 2, 'action' => 'follow_up', 'body' => 'DM 2', 'delay_hours' => 72],
+            ['step' => 3, 'action' => 'follow_up', 'body' => 'DM 3', 'delay_hours' => 72],
+        ],
+    ]);
+
+    $recipient = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $lead->id,
+        'platform' => LinkedinCampaign::PLATFORM_X,
+        'linkedin_url' => '',
+        'profile_url' => 'https://x.com/sociallyaziz',
+        'normalized_handle' => 'sociallyaziz',
+        'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+        'current_step' => 0,
+        'lease_token' => 'tok-x-thread-steps',
+        'lease_expires_at' => $now->copy()->addMinutes(5),
+    ]);
+
+    $service->completeTask($recipient, 'tok-x-thread-steps', [
+        'sent_text' => 'Sending over the 10-Minute Quick-Fix & Leak Checklist...',
+        'completed_step' => 2,
+        'prior_outbound_count' => 1,
+        'thread_url' => 'https://x.com/sociallyaziz',
+        'thread_messages' => [
+            [
+                'direction' => 'outbound',
+                'body' => 'Hey Salha — pointed a research agent at sociallyaziz.com...',
+                'occurred_at' => '2026-12-04T13:32:33Z',
+                'timestamp_precision' => 'estimated',
+            ],
+        ],
+    ]);
+
+    $priorMsg = LinkedinOutreachMessage::where('linkedin_campaign_recipient_id', $recipient->id)
+        ->where('source', LinkedinOutreachMessage::SOURCE_THREAD_RECONCILE)
+        ->firstOrFail();
+    $workerMsg = LinkedinOutreachMessage::where('linkedin_campaign_recipient_id', $recipient->id)
+        ->where('source', LinkedinOutreachMessage::SOURCE_WORKER)
+        ->firstOrFail();
+
+    expect($priorMsg->step)->toBe(1)
+        ->and($workerMsg->step)->toBe(2)
+        ->and(OutreachActivity::where('linkedin_campaign_recipient_id', $recipient->id)
+            ->where('source', OutreachActivity::SOURCE_THREAD_SCRAPE)
+            ->value('step'))->toBe(1);
+});
+
+test('syncInboxEvents ignores comment_replies with empty or unparseable slugs', function () {
+    $now = Carbon::parse('2026-12-05 06:10:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    $service = new LinkedinOutreachService;
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Skool Warmup Guard',
+        'platform' => LinkedinCampaign::PLATFORM_SKOOL,
+        'account_key' => 'techfusion_automata',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'comment', 'wait_for_reply' => true, 'delay_hours' => 0],
+            ['step' => 2, 'action' => 'dm', 'delay_hours' => 4, 'body' => 'DM'],
+        ],
+    ]);
+
+    $nullHandleRecipient = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_SKOOL,
+        'linkedin_url' => '',
+        'profile_url' => 'https://www.skool.com/@valid-user',
+        'normalized_handle' => null,
+        'status' => LinkedinCampaignRecipient::STATUS_AWAITING_COMMENT_REPLY,
+        'current_step' => 1,
+    ]);
+
+    $result = $service->syncInboxEvents(
+        1,
+        [],
+        [],
+        [],
+        LinkedinCampaign::PLATFORM_SKOOL,
+        'techfusion_automata',
+        [
+            ['slug' => '   ', 'snippet' => 'Empty slug'],
+            ['slug' => 'https://www.skool.com/', 'snippet' => 'Root URL'],
+        ]
+    );
+
+    expect($result['comment_replies_unlocked'])->toBe(0)
+        ->and($nullHandleRecipient->fresh()->status)->toBe(LinkedinCampaignRecipient::STATUS_AWAITING_COMMENT_REPLY);
 });

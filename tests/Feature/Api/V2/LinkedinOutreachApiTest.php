@@ -353,6 +353,7 @@ test('POST linkedin/inbox/sync updates accepted connections, replies, and lead r
         'accepted' => 1,
         'replied' => 1,
         'outbound_synced' => 0,
+        'comment_replies_unlocked' => 0,
         'updated_recipients' => 2,
     ]);
 
@@ -516,6 +517,7 @@ test('API v2 supports step_messages on claim, completed_step on complete, step_a
         'accepted' => 0,
         'replied' => 0,
         'outbound_synced' => 1,
+        'comment_replies_unlocked' => 0,
         'updated_recipients' => 1,
     ]);
     expect($recipient->fresh()->current_step)->toBe(3);
