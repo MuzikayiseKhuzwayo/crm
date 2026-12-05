@@ -18,6 +18,8 @@ class LinkedinCampaignRecipient extends Model
 
     public const STATUS_CONNECT_SENT = 'connect_sent';
 
+    public const STATUS_AWAITING_COMMENT_REPLY = 'awaiting_comment_reply';
+
     public const STATUS_CONNECTED = 'connected';
 
     public const STATUS_IN_SEQUENCE = 'in_sequence';
@@ -34,6 +36,7 @@ class LinkedinCampaignRecipient extends Model
         self::STATUS_QUEUED,
         self::STATUS_LEASED,
         self::STATUS_CONNECT_SENT,
+        self::STATUS_AWAITING_COMMENT_REPLY,
         self::STATUS_CONNECTED,
         self::STATUS_IN_SEQUENCE,
         self::STATUS_REPLIED,
@@ -46,6 +49,7 @@ class LinkedinCampaignRecipient extends Model
         self::STATUS_QUEUED,
         self::STATUS_LEASED,
         self::STATUS_CONNECT_SENT,
+        self::STATUS_AWAITING_COMMENT_REPLY,
         self::STATUS_CONNECTED,
         self::STATUS_IN_SEQUENCE,
     ];

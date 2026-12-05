@@ -855,6 +855,39 @@ class OutreachIngestController extends ApiController
             ];
         }
 
+        if ($platform === LinkedinCampaign::PLATFORM_SKOOL) {
+            return [
+                [
+                    'step' => 1,
+                    'action' => 'comment',
+                    'delay_hours' => 0,
+                    'wait_for_reply' => true,
+                    'tone' => 'open_loop_hook',
+                    'body' => '',
+                ],
+                [
+                    'step' => 2,
+                    'action' => 'comment',
+                    'delay_hours' => 1,
+                    'reply_to_comment' => true,
+                    'tone' => 'dm_bridge',
+                    'body' => '',
+                ],
+                [
+                    'step' => 3,
+                    'action' => 'dm',
+                    'delay_hours' => 4,
+                    'body' => 'Hey {{first_name}}, enjoyed our back-and-forth in the comments! {{personalized_opener}} Happy to drop the breakdown here if useful.',
+                ],
+                [
+                    'step' => 4,
+                    'action' => 'follow_up',
+                    'delay_hours' => 72,
+                    'body' => 'Just floating this back up, {{first_name}} — let me know if you want the quick summary.',
+                ],
+            ];
+        }
+
         return [
             [
                 'step' => 1,

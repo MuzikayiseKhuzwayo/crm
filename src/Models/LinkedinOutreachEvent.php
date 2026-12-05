@@ -20,6 +20,8 @@ class LinkedinOutreachEvent extends Model
 
     public const ACTION_COMMENT_SENT = 'comment_sent';
 
+    public const ACTION_COMMENT_REPLY_DETECTED = 'comment_reply_detected';
+
     public const ACTION_LEVEL_LOCKED = 'level_locked';
 
     public const ACTION_REPLY_RECEIVED = 'reply_received';
@@ -39,6 +41,7 @@ class LinkedinOutreachEvent extends Model
         self::ACTION_FOLLOW_SENT,
         self::ACTION_LIKES_SENT,
         self::ACTION_COMMENT_SENT,
+        self::ACTION_COMMENT_REPLY_DETECTED,
         self::ACTION_LEVEL_LOCKED,
         self::ACTION_REPLY_RECEIVED,
         self::ACTION_SKIPPED,

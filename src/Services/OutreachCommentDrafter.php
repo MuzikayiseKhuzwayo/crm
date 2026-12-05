@@ -83,8 +83,20 @@ class OutreachCommentDrafter implements OutreachCommentDrafterInterface
     /**
      * @param  array<string, string>  $leadContext
      */
-    protected function buildSystemPrompt(string $persona): string
+    protected function buildSystemPrompt(string $persona, string $platform = '', bool $isReplyBridge = false): string
     {
+        if ($platform === LinkedinCampaign::PLATFORM_SKOOL) {
+            if ($isReplyBridge) {
+                return 'You are a helpful peer inside a Skool builder community. '
+                    .'Write a warm Turn-2 reply to someone who just replied to your comment (strictly <= 280 characters, no hashtags, no emojis, no links). '
+                    .'Acknowledge their point in 1 sentence, add 1 concrete takeaway, and offer a relaxed, low-pressure bridge to continue in chat if useful.';
+            }
+
+            return 'You are a helpful peer inside a Skool builder community. '
+                .'Write a concise Turn-1 open-loop comment (strictly <= 280 characters, no hashtags, no emojis, no pitch, no links). '
+                .'Lead with 1 specific, practical observation tied directly to the post and end with 1 low-friction question that invites a quick reply.';
+        }
+
         if ($persona === LinkedinCampaign::PERSONA_DUBSTRATA) {
             return 'You are a senior quantitative researcher and market-microstructure engineer at Dubstrata. '
                 .'Write a single concise, non-salesy, high-signal technical comment (strictly <= 280 characters, no hashtags, no emojis, no pitch, no links) '
@@ -132,9 +144,10 @@ class OutreachCommentDrafter implements OutreachCommentDrafterInterface
 
         $url = "{$baseUrl}/models/{$model}:generateContent?key=".urlencode($apiKey);
 
+        $isReplyBridge = str_contains($postText, '[Reply to @');
         $response = Http::timeout($timeout)->post($url, [
             'systemInstruction' => [
-                'parts' => [['text' => $this->buildSystemPrompt($persona)]],
+                'parts' => [['text' => $this->buildSystemPrompt($persona, $leadContext['platform'] ?? '', $isReplyBridge)]],
             ],
             'contents' => [
                 [
@@ -165,6 +178,7 @@ class OutreachCommentDrafter implements OutreachCommentDrafterInterface
         $model = (string) config('laravel-crm.outreach_ai.model', 'gpt-4o-mini');
         $baseUrl = rtrim((string) (config('laravel-crm.outreach_ai.base_url') ?: 'https://api.openai.com/v1'), '/');
         $timeout = max(3, (int) config('laravel-crm.outreach_ai.timeout_seconds', 15));
+        $isReplyBridge = str_contains($postText, '[Reply to @');
 
         $response = Http::timeout($timeout)
             ->withToken($apiKey)
@@ -173,7 +187,7 @@ class OutreachCommentDrafter implements OutreachCommentDrafterInterface
                 'temperature' => 0.5,
                 'max_tokens' => 120,
                 'messages' => [
-                    ['role' => 'system', 'content' => $this->buildSystemPrompt($persona)],
+                    ['role' => 'system', 'content' => $this->buildSystemPrompt($persona, $leadContext['platform'] ?? '', $isReplyBridge)],
                     ['role' => 'user', 'content' => $this->buildUserPrompt($postText, $leadContext)],
                 ],
             ]);

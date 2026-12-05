@@ -434,6 +434,23 @@ class LinkedinOutreachService
                     $stepMessages = $this->buildStepMessages($campaign, $recipient, $action === 'connect' ? 0 : $taskStep);
                     $outboundCount = $this->countOutboundMessages($recipient);
                     $profileUrl = $recipient->resolvedProfileUrl();
+                    $recipientMetadata = is_array($recipient->metadata) ? $recipient->metadata : [];
+                    $actionConfig = $this->buildActionConfig($nextStep);
+                    $targetUrl = null;
+                    if ($action === 'comment' && ! empty($recipientMetadata['reply_post_url'])) {
+                        $targetUrl = (string) $recipientMetadata['reply_post_url'];
+                    } elseif ($action === 'comment' && ! empty($recipientMetadata['latest_post_url'])) {
+                        $targetUrl = (string) $recipientMetadata['latest_post_url'];
+                    }
+                    if ($action === 'comment' && ! empty($actionConfig['reply_to_comment'])) {
+                        $replyHandle = $recipientMetadata['reply_target_handle'] ?? $recipient->normalized_handle ?? null;
+                        if (is_string($replyHandle) && trim($replyHandle) !== '') {
+                            $actionConfig['reply_to_handle'] = ltrim(trim($replyHandle), '@');
+                        }
+                        if (! empty($recipientMetadata['last_comment_reply_snippet'])) {
+                            $actionConfig['reply_context_snippet'] = (string) $recipientMetadata['last_comment_reply_snippet'];
+                        }
+                    }
 
                     return [
                         'recipient_external_id' => $recipient->external_id,
@@ -443,8 +460,9 @@ class LinkedinOutreachService
                         'brand_persona' => $campaign->brand_persona,
                         'community_url' => $campaign->community_url,
                         'profile_url' => $profileUrl,
+                        'target_url' => $targetUrl,
                         'action' => $action,
-                        'action_config' => $this->buildActionConfig($nextStep),
+                        'action_config' => $actionConfig,
                         'step' => $taskStep,
                         'linkedin_url' => $recipient->linkedin_url,
                         'message_body' => $messageBody,
@@ -453,6 +471,7 @@ class LinkedinOutreachService
                         'lead_stage' => $lead?->pipelineStage?->name,
                         'outbound_messages_count' => $outboundCount,
                         'step_messages' => $stepMessages,
+                        'metadata' => $recipientMetadata,
                     ];
                 }
 
@@ -568,12 +587,25 @@ class LinkedinOutreachService
                 $updates['connect_sent_at'] = $now;
                 $updates['next_action_at'] = null;
             } elseif ($isEngagement) {
-                if ($nextStep !== null) {
-                    $delayHours = (int) ($nextStep['delay_hours'] ?? 24);
-                    $jitterSeconds = $this->computeJitterSeconds($campaign);
+                $waitForReply = $action === 'comment' && ! empty($executedStep['wait_for_reply']);
+                $postUrlFromResult = $result['metadata']['post_url'] ?? $result['post_url'] ?? null;
+                if (is_string($postUrlFromResult) && trim($postUrlFromResult) !== '') {
+                    $existingMeta = is_array($recipient->metadata) ? $recipient->metadata : [];
+                    $existingMeta['commented_post_url'] = trim($postUrlFromResult);
+                    $updates['metadata'] = $existingMeta;
+                }
 
-                    $updates['status'] = LinkedinCampaignRecipient::STATUS_IN_SEQUENCE;
-                    $updates['next_action_at'] = $now->copy()->addHours($delayHours)->addSeconds($jitterSeconds);
+                if ($nextStep !== null) {
+                    if ($waitForReply) {
+                        $updates['status'] = LinkedinCampaignRecipient::STATUS_AWAITING_COMMENT_REPLY;
+                        $updates['next_action_at'] = null;
+                    } else {
+                        $delayHours = (int) ($nextStep['delay_hours'] ?? 24);
+                        $jitterSeconds = $this->computeJitterSeconds($campaign);
+
+                        $updates['status'] = LinkedinCampaignRecipient::STATUS_IN_SEQUENCE;
+                        $updates['next_action_at'] = $now->copy()->addHours($delayHours)->addSeconds($jitterSeconds);
+                    }
                 } else {
                     $updates['status'] = LinkedinCampaignRecipient::STATUS_COMPLETED;
                     $updates['completed_at'] = $now;
@@ -1226,7 +1258,8 @@ class LinkedinOutreachService
         array $replies,
         array $outbound = [],
         ?string $platform = null,
-        ?string $accountKey = null
+        ?string $accountKey = null,
+        array $commentReplies = []
     ): array {
         $targetPlatform = strtolower(trim((string) ($platform ?: LinkedinCampaign::PLATFORM_LINKEDIN)));
         $normalizedAccountKey = $accountKey !== null && trim($accountKey) !== '' ? trim($accountKey) : null;
@@ -1235,11 +1268,12 @@ class LinkedinOutreachService
             ? $normalizedAccountKey
             : 'default';
 
-        return DB::transaction(function () use ($teamId, $acceptedSlugs, $replies, $outbound, $targetPlatform, $expandedAccountKeys, $fallbackAccountKey): array {
+        return DB::transaction(function () use ($teamId, $acceptedSlugs, $replies, $outbound, $commentReplies, $targetPlatform, $expandedAccountKeys, $fallbackAccountKey): array {
             $now = now();
             $acceptedCount = 0;
             $repliedCount = 0;
             $outboundSyncedCount = 0;
+            $commentRepliesUnlockedCount = 0;
             $activitiesLoggedCount = 0;
             $fallbackMatchedCount = 0;
 
@@ -1256,6 +1290,7 @@ class LinkedinOutreachService
                         'accepted' => 0,
                         'replied' => 0,
                         'outbound_synced' => 0,
+                        'comment_replies_unlocked' => 0,
                     ];
                 }
             }
@@ -1723,10 +1758,88 @@ class LinkedinOutreachService
                 }
             }
 
+            foreach ($commentReplies as $commentReply) {
+                $slug = $this->normalizeHandleForPlatform($targetPlatform, (string) ($commentReply['slug'] ?? ''));
+                if ($slug === '') {
+                    continue;
+                }
+
+                $snippet = trim((string) ($commentReply['snippet'] ?? ''));
+                $postUrl = trim((string) ($commentReply['post_url'] ?? ''));
+                $repliedAt = ! empty($commentReply['replied_at'])
+                    ? Carbon::parse((string) $commentReply['replied_at'])
+                    : $now;
+
+                $awaitingRecipients = $this->teamRecipientsQuery($teamId)
+                    ->where('platform', $targetPlatform)
+                    ->when($campaignIdsFilter !== null, fn (Builder $q) => $q->whereIn('linkedin_campaign_id', $campaignIdsFilter))
+                    ->where('status', LinkedinCampaignRecipient::STATUS_AWAITING_COMMENT_REPLY)
+                    ->where('normalized_handle', $slug)
+                    ->get();
+
+                foreach ($awaitingRecipients as $recipient) {
+                    $campaign = $this->resolveCampaign($recipient);
+                    $nextStep = $this->getNextStep($campaign, (int) $recipient->current_step);
+                    $existingMeta = is_array($recipient->metadata) ? $recipient->metadata : [];
+                    $existingMeta['reply_target_handle'] = $slug;
+                    if ($snippet !== '') {
+                        $existingMeta['last_comment_reply_snippet'] = $snippet;
+                    }
+                    if ($postUrl !== '') {
+                        $existingMeta['reply_post_url'] = $postUrl;
+                    }
+                    $existingMeta['comment_reply_detected_at'] = $repliedAt->toIso8601String();
+
+                    if ($nextStep !== null) {
+                        $delayHours = (int) ($nextStep['delay_hours'] ?? 0);
+                        $jitterSeconds = $this->computeJitterSeconds($campaign);
+
+                        $recipient->update([
+                            'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+                            'next_action_at' => $now->copy()->addHours($delayHours)->addSeconds($jitterSeconds),
+                            'attempt_count' => 0,
+                            'last_error_code' => null,
+                            'last_error_message' => null,
+                            'metadata' => $existingMeta,
+                        ]);
+                    } else {
+                        $recipient->update([
+                            'status' => LinkedinCampaignRecipient::STATUS_COMPLETED,
+                            'completed_at' => $now,
+                            'next_action_at' => null,
+                            'attempt_count' => 0,
+                            'last_error_code' => null,
+                            'last_error_message' => null,
+                            'metadata' => $existingMeta,
+                        ]);
+                    }
+
+                    LinkedinOutreachEvent::create([
+                        'team_id' => $recipient->team_id ?? $campaign->team_id,
+                        'linkedin_campaign_id' => $campaign->id,
+                        'linkedin_campaign_recipient_id' => $recipient->id,
+                        'platform' => $campaign->effectivePlatform(),
+                        'account_key' => $campaign->effectiveAccountKey(),
+                        'action' => LinkedinOutreachEvent::ACTION_COMMENT_REPLY_DETECTED,
+                        'step' => (int) $recipient->current_step,
+                        'payload' => [
+                            'slug' => $slug,
+                            'snippet' => $snippet,
+                            'post_url' => $postUrl !== '' ? $postUrl : null,
+                            'replied_at' => $repliedAt->toIso8601String(),
+                        ],
+                        'occurred_at' => $repliedAt,
+                    ]);
+
+                    $commentRepliesUnlockedCount++;
+                }
+            }
+
             return [
                 'accepted' => $acceptedCount,
                 'replied' => $repliedCount,
                 'outbound_synced' => $outboundSyncedCount,
+                'comment_replies_unlocked' => $commentRepliesUnlockedCount,
             ];
         });
     }
@@ -2367,6 +2480,12 @@ class LinkedinOutreachService
             }
             if (! empty($step['prompt_hint'])) {
                 $config['prompt_hint'] = (string) $step['prompt_hint'];
+            }
+            if (! empty($step['wait_for_reply'])) {
+                $config['wait_for_reply'] = true;
+            }
+            if (! empty($step['reply_to_comment'])) {
+                $config['reply_to_comment'] = true;
             }
         }
 

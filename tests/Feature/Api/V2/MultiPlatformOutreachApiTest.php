@@ -553,3 +553,109 @@ test('/crm/api/v2/outreach/status and limits expose and update weekly_dm_limit f
     expect($skoolCampaign->fresh()->weekly_dm_limit)->toBe(8)
         ->and($linkedinCampaign->fresh()->weekly_dm_limit)->toBeNull();
 });
+
+test('skool comment warm-up gate pauses in awaiting_comment_reply and unlocks nested reply on inbox comment_replies sync', function () {
+    $user = outreachApiUser();
+    $headers = outreachApiHeaders($user);
+
+    // 1. Provision Skool campaign via API -> gets 4-step warm-up sequence and default 8/wk DM cap
+    $campRes = $this->postJson('/crm/api/v2/outreach/campaigns', [
+        'name' => 'Skool Comment Warm-Up Funnel',
+        'platform' => 'skool',
+        'account_key' => 'techfusion_automata',
+        'status' => 'active',
+        'warmup_enabled' => false,
+        'min_delay_seconds' => 0,
+        'max_delay_seconds' => 0,
+        'active_days' => [1, 2, 3, 4, 5, 6, 7],
+        'active_start_hour' => 0,
+        'active_end_hour' => 24,
+        'timezone' => 'UTC',
+    ], $headers)->assertCreated();
+
+    $campaign = LinkedinCampaign::where('external_id', $campRes->json('data.id'))->firstOrFail();
+    expect($campaign->weekly_dm_limit)->toBe(8)
+        ->and($campaign->sequence_steps[0]['action'])->toBe('comment')
+        ->and($campaign->sequence_steps[0]['wait_for_reply'])->toBeTrue()
+        ->and($campaign->sequence_steps[1]['action'])->toBe('comment')
+        ->and($campaign->sequence_steps[1]['reply_to_comment'])->toBeTrue()
+        ->and($campaign->sequence_steps[2]['action'])->toBe('dm');
+
+    $recipient = LinkedinCampaignRecipient::create([
+        'linkedin_campaign_id' => $campaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_SKOOL,
+        'linkedin_url' => 'https://www.skool.com/@skool-founder',
+        'profile_url' => 'https://www.skool.com/@skool-founder',
+        'normalized_linkedin_slug' => 'skool-founder',
+        'normalized_handle' => 'skool-founder',
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+        'next_action_at' => now()->subMinute(),
+    ]);
+
+    // 2. Claim & complete Step 1 (comment with wait_for_reply: true)
+    $claim1 = $this->postJson('/crm/api/v2/outreach/tasks/claim', [
+        'worker_id' => 'w-skool',
+        'account_key' => 'techfusion_automata',
+        'platforms' => ['skool'],
+    ], $headers)->assertOk();
+
+    expect($claim1->json('data.action'))->toBe('comment')
+        ->and($claim1->json('data.step'))->toBe(1)
+        ->and($claim1->json('data.action_config.wait_for_reply'))->toBeTrue();
+
+    $this->postJson("/crm/api/v2/outreach/tasks/{$recipient->external_id}/complete", [
+        'lease_token' => $claim1->json('data.lease_token'),
+        'action' => 'comment',
+        'message_preview' => 'Curious how you handle retry storms in that setup?',
+        'metadata' => ['post_url' => 'https://www.skool.com/ai-builders/retry-post'],
+    ], $headers)->assertOk();
+
+    $recipient->refresh();
+    expect($recipient->status)->toBe(LinkedinCampaignRecipient::STATUS_AWAITING_COMMENT_REPLY)
+        ->and($recipient->next_action_at)->toBeNull();
+
+    // 3. Cannot claim Step 2 while awaiting comment reply
+    $this->postJson('/crm/api/v2/outreach/tasks/claim', [
+        'worker_id' => 'w-skool',
+        'account_key' => 'techfusion_automata',
+        'platforms' => ['skool'],
+    ], $headers)
+        ->assertOk()
+        ->assertJsonPath('data', null);
+
+    // 4. Worker syncs Skool notification comment_replies -> unlocks recipient for Turn-2 nested reply
+    $this->postJson('/crm/api/v2/outreach/inbox/sync', [
+        'platform' => 'skool',
+        'account_key' => 'techfusion_automata',
+        'comment_replies' => [
+            [
+                'slug' => '@skool-founder',
+                'snippet' => 'We use dead-letter queues but still see duplicate webhooks!',
+                'post_url' => 'https://www.skool.com/ai-builders/retry-post',
+            ],
+        ],
+    ], $headers)
+        ->assertOk()
+        ->assertJsonPath('data.comment_replies_unlocked', 1);
+
+    $recipient->refresh();
+    expect($recipient->status)->toBe(LinkedinCampaignRecipient::STATUS_IN_SEQUENCE)
+        ->and($recipient->metadata['reply_target_handle'])->toBe('skool-founder')
+        ->and($recipient->metadata['reply_post_url'])->toBe('https://www.skool.com/ai-builders/retry-post');
+
+    // Fast-forward next_action_at to claim Step 2 nested reply
+    $recipient->update(['next_action_at' => now()->subSecond()]);
+
+    $claim2 = $this->postJson('/crm/api/v2/outreach/tasks/claim', [
+        'worker_id' => 'w-skool',
+        'account_key' => 'techfusion_automata',
+        'platforms' => ['skool'],
+    ], $headers)->assertOk();
+
+    expect($claim2->json('data.action'))->toBe('comment')
+        ->and($claim2->json('data.step'))->toBe(2)
+        ->and($claim2->json('data.target_url'))->toBe('https://www.skool.com/ai-builders/retry-post')
+        ->and($claim2->json('data.action_config.reply_to_comment'))->toBeTrue()
+        ->and($claim2->json('data.action_config.reply_to_handle'))->toBe('skool-founder')
+        ->and($claim2->json('data.action_config.reply_context_snippet'))->toBe('We use dead-letter queues but still see duplicate webhooks!');
+});

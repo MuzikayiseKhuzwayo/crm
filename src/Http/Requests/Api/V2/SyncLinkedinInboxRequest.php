@@ -30,6 +30,12 @@ class SyncLinkedinInboxRequest extends FormRequest
             'outbound.*.snippet' => ['required', 'string'],
             'outbound.*.sent_at' => ['nullable', 'date'],
             'outbound.*.timestamp_precision' => ['nullable', 'string', 'in:exact,parsed,estimated'],
+            'comment_replies' => ['nullable', 'array'],
+            'comment_replies.*.slug' => ['required', 'string', 'max:255'],
+            'comment_replies.*.snippet' => ['nullable', 'string'],
+            'comment_replies.*.post_url' => ['nullable', 'string', 'max:500'],
+            'comment_replies.*.replied_at' => ['nullable', 'date'],
+            'comment_replies.*.timestamp_precision' => ['nullable', 'string', 'in:exact,parsed,estimated'],
         ];
     }
 }

@@ -352,15 +352,19 @@ class LinkedinOutreachController extends ApiController
             $validated['replies'] ?? [],
             $validated['outbound'] ?? [],
             $platform,
-            $accountKey
+            $accountKey,
+            $validated['comment_replies'] ?? []
         );
+
+        $commentRepliesUnlocked = (int) ($counts['comment_replies_unlocked'] ?? 0);
 
         return response()->json([
             'data' => [
                 'accepted' => $counts['accepted'],
                 'replied' => $counts['replied'],
                 'outbound_synced' => $counts['outbound_synced'],
-                'updated_recipients' => $counts['accepted'] + $counts['replied'] + $counts['outbound_synced'],
+                'comment_replies_unlocked' => $commentRepliesUnlocked,
+                'updated_recipients' => $counts['accepted'] + $counts['replied'] + $counts['outbound_synced'] + $commentRepliesUnlocked,
             ],
         ]);
     }
