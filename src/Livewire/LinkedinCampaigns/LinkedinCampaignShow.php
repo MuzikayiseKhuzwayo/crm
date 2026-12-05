@@ -209,6 +209,7 @@ class LinkedinCampaignShow extends Component
             'warmup_cap_percent' => $this->warmup_cap_percent,
             'daily_connect_limit' => $this->daily_connect_limit,
             'daily_dm_limit' => $this->daily_dm_limit,
+            'weekly_dm_limit' => $this->weekly_dm_limit,
             'weekly_connect_limit' => $this->weekly_connect_limit,
             'daily_follow_limit' => $this->daily_follow_limit,
             'daily_like_limit' => $this->daily_like_limit,

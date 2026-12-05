@@ -57,6 +57,11 @@ class LinkedinSafetyGovernor
             ->where('occurred_at', '>=', $startOfDayUtc)
             ->count();
 
+        $dmsThisWeek = $this->scopedEventsQuery($campaign->team_id, $platform, $accountKey)
+            ->where('action', LinkedinOutreachEvent::ACTION_DM_SENT)
+            ->where('occurred_at', '>=', $rollingWeekStartUtc)
+            ->count();
+
         $followsToday = $this->scopedEventsQuery($campaign->team_id, $platform, $accountKey)
             ->where('action', LinkedinOutreachEvent::ACTION_FOLLOW_SENT)
             ->where('occurred_at', '>=', $startOfDayUtc)
@@ -75,13 +80,16 @@ class LinkedinSafetyGovernor
         $dailyConnectLimit = $campaign->effectiveLimit((int) $campaign->daily_connect_limit);
         $weeklyConnectLimit = $campaign->effectiveLimit((int) $campaign->weekly_connect_limit);
         $dailyDmLimit = $campaign->effectiveLimit((int) $campaign->daily_dm_limit);
+        $weeklyDmLimit = $campaign->effectiveWeeklyDmLimit();
         $dailyFollowLimit = $campaign->effectiveLimit((int) ($campaign->daily_follow_limit ?? 30));
         $dailyLikeLimit = $campaign->effectiveLimit((int) ($campaign->daily_like_limit ?? 60));
         $dailyCommentLimit = $campaign->effectiveLimit((int) ($campaign->daily_comment_limit ?? 15));
 
         $remainingToday = [
             'connect' => max(0, min($dailyConnectLimit - $connectsToday, $weeklyConnectLimit - $connectsThisWeek)),
-            'dm' => max(0, $dailyDmLimit - $dmsToday),
+            'dm' => $weeklyDmLimit !== null
+                ? max(0, min($dailyDmLimit - $dmsToday, $weeklyDmLimit - $dmsThisWeek))
+                : max(0, $dailyDmLimit - $dmsToday),
             'follow' => max(0, $dailyFollowLimit - $followsToday),
             'like_posts' => max(0, $dailyLikeLimit - $likesToday),
             'comment' => max(0, $dailyCommentLimit - $commentsToday),
@@ -144,6 +152,28 @@ class LinkedinSafetyGovernor
                 );
 
                 return $this->result(false, 'daily_dm_limit_reached', $remainingToday, $nextWindow);
+            }
+
+            if ($weeklyDmLimit !== null && $dmsThisWeek >= $weeklyDmLimit) {
+                $excessOffset = max(0, $dmsThisWeek - max(1, $weeklyDmLimit));
+                $expiringDm = $this->scopedEventsQuery($campaign->team_id, $platform, $accountKey)
+                    ->where('action', LinkedinOutreachEvent::ACTION_DM_SENT)
+                    ->where('occurred_at', '>=', $rollingWeekStartUtc)
+                    ->orderBy('occurred_at', 'asc')
+                    ->orderBy('id', 'asc')
+                    ->skip($excessOffset)
+                    ->first();
+
+                $nextEligible = $expiringDm
+                    ? $this->alignToWorkingWindow(
+                        Carbon::instance($expiringDm->occurred_at)->copy()->addDays(7)->addSecond()->setTimezone($timezone),
+                        $activeDays,
+                        $startHour,
+                        $endHour
+                    )
+                    : $this->nextWorkingWindow($nowLocal->copy()->addDay()->startOfDay(), $activeDays, $startHour, $endHour);
+
+                return $this->result(false, 'weekly_dm_limit_reached', $remainingToday, $nextEligible);
             }
         } elseif ($normalizedAction === 'follow') {
             if ($followsToday >= $dailyFollowLimit) {

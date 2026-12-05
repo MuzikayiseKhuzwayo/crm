@@ -486,3 +486,70 @@ test('/crm/api/v2/outreach/status isolates a circuit-broken platform so active p
         ->assertJsonPath('data.recipient_external_id', $liRecipient->external_id)
         ->assertJsonPath('data.platform', 'linkedin');
 });
+
+test('/crm/api/v2/outreach/status and limits expose and update weekly_dm_limit for skool without capping linkedin', function () {
+    $user = outreachApiUser();
+    $headers = outreachApiHeaders($user);
+
+    $skoolCampaign = LinkedinCampaign::create([
+        'name' => 'Skool Weekly Cap API',
+        'platform' => LinkedinCampaign::PLATFORM_SKOOL,
+        'account_key' => 'techfusion_automata',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'daily_dm_limit' => 20,
+        'active_days' => [1, 2, 3, 4, 5, 6, 7],
+        'active_start_hour' => 0,
+        'active_end_hour' => 24,
+        'timezone' => 'UTC',
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'dm', 'body' => 'Hey {{first_name}}'],
+        ],
+    ]);
+
+    $linkedinCampaign = LinkedinCampaign::create([
+        'name' => 'LinkedIn Uncapped Weekly DM',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'techfusion_automata',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'daily_dm_limit' => 30,
+        'active_days' => [1, 2, 3, 4, 5, 6, 7],
+        'active_start_hour' => 0,
+        'active_end_hour' => 24,
+        'timezone' => 'UTC',
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'dm', 'body' => 'Hi {{first_name}}'],
+        ],
+    ]);
+
+    $this->getJson('/crm/api/v2/outreach/status?worker_id=w1&account_key=techfusion&platforms=skool', $headers)
+        ->assertOk()
+        ->assertJsonPath('data.limits.weekly_dm_limit', 8)
+        ->assertJsonPath('data.remaining_today.dm', 8);
+
+    $this->getJson('/crm/api/v2/outreach/status?worker_id=w1&account_key=techfusion&platforms=linkedin', $headers)
+        ->assertOk()
+        ->assertJsonPath('data.limits.weekly_dm_limit', null)
+        ->assertJsonPath('data.remaining_today.dm', 30);
+
+    $this->postJson('/crm/api/v2/outreach/limits', [
+        'platform' => 'skool',
+        'account_key' => 'techfusion',
+        'weekly_dm_limit' => 10,
+    ], $headers)
+        ->assertOk()
+        ->assertJsonPath('data.updated_count', 1)
+        ->assertJsonPath('data.limits.weekly_dm_limit', 10)
+        ->assertJsonPath('data.remaining_today.dm', 10);
+
+    expect($skoolCampaign->fresh()->weekly_dm_limit)->toBe(10)
+        ->and($linkedinCampaign->fresh()->weekly_dm_limit)->toBeNull();
+
+    // Verify migration is idempotent and reversible
+    $migration = require dirname(__DIR__, 4).'/database/updates/2026_12_05_000001_add_weekly_dm_limit_to_linkedin_campaigns_table.php';
+    $migration->up();
+    $migration->down();
+    $migration->up();
+
+    expect($skoolCampaign->fresh()->weekly_dm_limit)->toBe(8)
+        ->and($linkedinCampaign->fresh()->weekly_dm_limit)->toBeNull();
+});

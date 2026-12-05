@@ -224,6 +224,10 @@ class LinkedinOutreachController extends ApiController
                     'daily_connect_limit' => (int) $activeCampaigns->max('daily_connect_limit'),
                     'weekly_connect_limit' => (int) $activeCampaigns->max('weekly_connect_limit'),
                     'daily_dm_limit' => (int) $activeCampaigns->max('daily_dm_limit'),
+                    'weekly_dm_limit' => $activeCampaigns
+                        ->map(fn (LinkedinCampaign $c): ?int => $c->effectiveWeeklyDmLimit())
+                        ->filter(fn (?int $limit): bool => $limit !== null)
+                        ->min(),
                     'daily_follow_limit' => (int) $activeCampaigns->max('daily_follow_limit'),
                     'daily_like_limit' => (int) $activeCampaigns->max('daily_like_limit'),
                     'daily_comment_limit' => (int) $activeCampaigns->max('daily_comment_limit'),
@@ -568,6 +572,7 @@ class LinkedinOutreachController extends ApiController
             'daily_connect_limit' => ['sometimes', 'integer', 'min:1', 'max:200'],
             'weekly_connect_limit' => ['sometimes', 'integer', 'min:1', 'max:1000'],
             'daily_dm_limit' => ['sometimes', 'integer', 'min:1', 'max:500'],
+            'weekly_dm_limit' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:500'],
             'daily_follow_limit' => ['sometimes', 'integer', 'min:1', 'max:500'],
             'daily_like_limit' => ['sometimes', 'integer', 'min:1', 'max:1000'],
             'daily_comment_limit' => ['sometimes', 'integer', 'min:1', 'max:200'],
@@ -583,6 +588,7 @@ class LinkedinOutreachController extends ApiController
             'daily_connect_limit',
             'weekly_connect_limit',
             'daily_dm_limit',
+            'weekly_dm_limit',
             'daily_follow_limit',
             'daily_like_limit',
             'daily_comment_limit',
@@ -642,6 +648,10 @@ class LinkedinOutreachController extends ApiController
                     'daily_connect_limit' => (int) ($source->max('daily_connect_limit') ?? ($updates['daily_connect_limit'] ?? 0)),
                     'weekly_connect_limit' => (int) ($source->max('weekly_connect_limit') ?? ($updates['weekly_connect_limit'] ?? 0)),
                     'daily_dm_limit' => (int) ($source->max('daily_dm_limit') ?? ($updates['daily_dm_limit'] ?? 0)),
+                    'weekly_dm_limit' => $source
+                        ->map(fn (LinkedinCampaign $c): ?int => $c->effectiveWeeklyDmLimit())
+                        ->filter(fn (?int $limit): bool => $limit !== null)
+                        ->min() ?? ($updates['weekly_dm_limit'] ?? null),
                     'daily_follow_limit' => (int) ($source->max('daily_follow_limit') ?? ($updates['daily_follow_limit'] ?? 0)),
                     'daily_like_limit' => (int) ($source->max('daily_like_limit') ?? ($updates['daily_like_limit'] ?? 0)),
                     'daily_comment_limit' => (int) ($source->max('daily_comment_limit') ?? ($updates['daily_comment_limit'] ?? 0)),

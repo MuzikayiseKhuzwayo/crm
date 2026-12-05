@@ -285,3 +285,144 @@ test('safety governor weekly cap next_eligible_at skips excess connects so evalu
     expect($atNextEligible['allowed'])->toBeTrue()
         ->and($atNextEligible['remaining_today']['connect'])->toBe(1);
 });
+
+test('safety governor enforces default rolling-7-day weekly DM cap of 8 for skool and computes eligible expiry time', function () {
+    $governor = new LinkedinSafetyGovernor;
+    $now = Carbon::parse('2026-12-05 12:00:00', 'Africa/Johannesburg');
+
+    $skoolCampaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Skool Warm DM Campaign',
+        'platform' => LinkedinCampaign::PLATFORM_SKOOL,
+        'account_key' => 'skool-main',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'daily_dm_limit' => 20,
+        'weekly_dm_limit' => null, // Should fall back to DEFAULT_SKOOL_WEEKLY_DM_LIMIT (8)
+        'min_delay_seconds' => 0,
+        'active_days' => [1, 2, 3, 4, 5, 6, 7],
+        'active_start_hour' => 8,
+        'active_end_hour' => 18,
+        'timezone' => 'Africa/Johannesburg',
+    ]);
+
+    expect($skoolCampaign->effectiveWeeklyDmLimit())->toBe(8);
+
+    // 7 DMs sent in the past 6 days -> 1 remaining
+    foreach ([6, 5, 4, 3, 2, 1, 1] as $idx => $daysAgo) {
+        LinkedinOutreachEvent::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $skoolCampaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_SKOOL,
+            'account_key' => 'skool-main',
+            'action' => LinkedinOutreachEvent::ACTION_DM_SENT,
+            'occurred_at' => $now->copy()->subDays($daysAgo)->subMinutes($idx + 10)->utc(),
+        ]);
+    }
+
+    $beforeCap = $governor->evaluate($skoolCampaign, 'dm', $now);
+    expect($beforeCap['allowed'])->toBeTrue()
+        ->and($beforeCap['remaining_today']['dm'])->toBe(1);
+
+    // 8th DM hits Skool rolling weekly cap
+    LinkedinOutreachEvent::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $skoolCampaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_SKOOL,
+        'account_key' => 'skool-main',
+        'action' => LinkedinOutreachEvent::ACTION_DM_SENT,
+        'occurred_at' => $now->copy()->subMinutes(5)->utc(),
+    ]);
+
+    $blocked = $governor->evaluate($skoolCampaign, 'dm', $now);
+    expect($blocked['allowed'])->toBeFalse()
+        ->and($blocked['reason'])->toBe('weekly_dm_limit_reached')
+        ->and($blocked['remaining_today']['dm'])->toBe(0)
+        ->and($blocked['next_eligible_at'])->not->toBeNull();
+
+    // Comments on the same Skool campaign remain allowed even when DM cap is reached
+    $commentAllowed = $governor->evaluate($skoolCampaign, 'comment', $now);
+    expect($commentAllowed['allowed'])->toBeTrue();
+
+    // At next_eligible_at, the oldest DM has rolled off the 7-day window
+    $atNextEligible = $governor->evaluate($skoolCampaign, 'dm', $blocked['next_eligible_at']);
+    expect($atNextEligible['allowed'])->toBeTrue()
+        ->and($atNextEligible['remaining_today']['dm'])->toBe(1);
+});
+
+test('safety governor leaves non-skool platforms uncapped weekly when weekly_dm_limit is null', function (string $platform) {
+    $governor = new LinkedinSafetyGovernor;
+    $now = Carbon::parse('2026-12-05 12:00:00', 'Africa/Johannesburg');
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => ucfirst($platform).' Outreach',
+        'platform' => $platform,
+        'account_key' => 'acct-1',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'daily_dm_limit' => 25,
+        'weekly_dm_limit' => null,
+        'min_delay_seconds' => 0,
+        'active_days' => [1, 2, 3, 4, 5, 6, 7],
+        'active_start_hour' => 8,
+        'active_end_hour' => 18,
+        'timezone' => 'Africa/Johannesburg',
+    ]);
+
+    expect($campaign->effectiveWeeklyDmLimit())->toBeNull();
+
+    // 12 DMs sent over the past 3 days (above Skool's cap of 8)
+    for ($i = 0; $i < 12; $i++) {
+        LinkedinOutreachEvent::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'platform' => $platform,
+            'account_key' => 'acct-1',
+            'action' => LinkedinOutreachEvent::ACTION_DM_SENT,
+            'occurred_at' => $now->copy()->subDays(1)->subMinutes($i * 5)->utc(),
+        ]);
+    }
+
+    $result = $governor->evaluate($campaign, 'dm', $now);
+    expect($result['allowed'])->toBeTrue()
+        ->and($result['remaining_today']['dm'])->toBe(25);
+})->with([
+    LinkedinCampaign::PLATFORM_LINKEDIN,
+    LinkedinCampaign::PLATFORM_X,
+    LinkedinCampaign::PLATFORM_INSTAGRAM,
+    LinkedinCampaign::PLATFORM_FACEBOOK,
+]);
+
+test('safety governor honors explicit custom weekly_dm_limit override on skool', function () {
+    $governor = new LinkedinSafetyGovernor;
+    $now = Carbon::parse('2026-12-05 12:00:00', 'Africa/Johannesburg');
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Skool Custom 10 Cap',
+        'platform' => LinkedinCampaign::PLATFORM_SKOOL,
+        'account_key' => 'skool-custom',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'daily_dm_limit' => 20,
+        'weekly_dm_limit' => 10,
+        'min_delay_seconds' => 0,
+        'active_days' => [1, 2, 3, 4, 5, 6, 7],
+        'active_start_hour' => 8,
+        'active_end_hour' => 18,
+        'timezone' => 'Africa/Johannesburg',
+    ]);
+
+    for ($i = 0; $i < 9; $i++) {
+        LinkedinOutreachEvent::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_SKOOL,
+            'account_key' => 'skool-custom',
+            'action' => LinkedinOutreachEvent::ACTION_DM_SENT,
+            'occurred_at' => $now->copy()->subDays(1)->subMinutes($i * 5)->utc(),
+        ]);
+    }
+
+    $result = $governor->evaluate($campaign, 'dm', $now);
+    expect($result['allowed'])->toBeTrue()
+        ->and($result['remaining_today']['dm'])->toBe(1);
+});

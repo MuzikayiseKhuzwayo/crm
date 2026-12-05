@@ -35,6 +35,8 @@ class LinkedinCampaign extends Model
 
     public const PERSONA_TECHFUSION_AUTOMATA = 'techfusion_automata';
 
+    public const DEFAULT_SKOOL_WEEKLY_DM_LIMIT = 8;
+
     public const STATUS_DRAFT = 'draft';
 
     public const STATUS_ACTIVE = 'active';
@@ -88,6 +90,7 @@ class LinkedinCampaign extends Model
         'warmup_cap_percent' => 'integer',
         'daily_connect_limit' => 'integer',
         'daily_dm_limit' => 'integer',
+        'weekly_dm_limit' => 'integer',
         'weekly_connect_limit' => 'integer',
         'daily_follow_limit' => 'integer',
         'daily_like_limit' => 'integer',
@@ -182,6 +185,19 @@ class LinkedinCampaign extends Model
         $percent = max(1, min(100, (int) ($this->warmup_cap_percent ?: 40)));
 
         return max(1, (int) floor(($baseLimit * $percent) / 100));
+    }
+
+    public function effectiveWeeklyDmLimit(): ?int
+    {
+        if ($this->weekly_dm_limit !== null) {
+            return $this->effectiveLimit((int) $this->weekly_dm_limit);
+        }
+
+        if ($this->effectivePlatform() === self::PLATFORM_SKOOL) {
+            return $this->effectiveLimit(self::DEFAULT_SKOOL_WEEKLY_DM_LIMIT);
+        }
+
+        return null;
     }
 
     public function acceptanceRate(): float

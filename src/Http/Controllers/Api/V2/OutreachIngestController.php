@@ -196,6 +196,9 @@ class OutreachIngestController extends ApiController
             'warmup_cap_percent' => (int) ($validated['warmup_cap_percent'] ?? 40),
             'daily_connect_limit' => (int) ($validated['daily_connect_limit'] ?? 15),
             'daily_dm_limit' => (int) ($validated['daily_dm_limit'] ?? 30),
+            'weekly_dm_limit' => array_key_exists('weekly_dm_limit', $validated)
+                ? ($validated['weekly_dm_limit'] !== null ? (int) $validated['weekly_dm_limit'] : null)
+                : ($platform === LinkedinCampaign::PLATFORM_SKOOL ? LinkedinCampaign::DEFAULT_SKOOL_WEEKLY_DM_LIMIT : null),
             'weekly_connect_limit' => (int) ($validated['weekly_connect_limit'] ?? 80),
             'daily_follow_limit' => (int) ($validated['daily_follow_limit'] ?? 30),
             'daily_like_limit' => (int) ($validated['daily_like_limit'] ?? 60),
@@ -821,6 +824,7 @@ class OutreachIngestController extends ApiController
             'connects_sent_count' => (int) $campaign->connects_sent_count,
             'accepted_count' => (int) $campaign->accepted_count,
             'dms_sent_count' => (int) $campaign->dms_sent_count,
+            'weekly_dm_limit' => $campaign->effectiveWeeklyDmLimit(),
             'replied_count' => (int) $campaign->replied_count,
             'failed_count' => (int) $campaign->failed_count,
         ];

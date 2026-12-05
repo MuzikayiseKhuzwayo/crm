@@ -31,6 +31,8 @@ trait HasSequenceAndSafetyForm
 
     public int $daily_dm_limit = 30;
 
+    public ?int $weekly_dm_limit = null;
+
     public int $weekly_connect_limit = 80;
 
     public int $daily_follow_limit = 30;
@@ -91,6 +93,7 @@ trait HasSequenceAndSafetyForm
         $this->status = (string) $campaign->status;
         $this->daily_connect_limit = (int) $campaign->daily_connect_limit;
         $this->daily_dm_limit = (int) $campaign->daily_dm_limit;
+        $this->weekly_dm_limit = $campaign->weekly_dm_limit !== null ? (int) $campaign->weekly_dm_limit : null;
         $this->weekly_connect_limit = (int) $campaign->weekly_connect_limit;
         $this->daily_follow_limit = (int) ($campaign->daily_follow_limit ?? 30);
         $this->daily_like_limit = (int) ($campaign->daily_like_limit ?? 60);
@@ -275,6 +278,7 @@ trait HasSequenceAndSafetyForm
             'warmup_cap_percent' => 'required|integer|min:1|max:100',
             'daily_connect_limit' => 'required|integer|min:1|max:100',
             'daily_dm_limit' => 'required|integer|min:1|max:200',
+            'weekly_dm_limit' => 'nullable|integer|min:1|max:500',
             'weekly_connect_limit' => 'required|integer|min:1|max:500',
             'daily_follow_limit' => 'required|integer|min:1|max:500',
             'daily_like_limit' => 'required|integer|min:1|max:1000',

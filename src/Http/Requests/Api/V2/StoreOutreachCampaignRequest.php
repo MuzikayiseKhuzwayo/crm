@@ -32,6 +32,7 @@ class StoreOutreachCampaignRequest extends FormRequest
             'warmup_cap_percent' => ['nullable', 'integer', 'min:1', 'max:100'],
             'daily_connect_limit' => ['nullable', 'integer', 'min:0', 'max:200'],
             'daily_dm_limit' => ['nullable', 'integer', 'min:0', 'max:500'],
+            'weekly_dm_limit' => ['nullable', 'integer', 'min:1', 'max:500'],
             'weekly_connect_limit' => ['nullable', 'integer', 'min:0', 'max:1000'],
             'daily_follow_limit' => ['nullable', 'integer', 'min:0', 'max:500'],
             'daily_like_limit' => ['nullable', 'integer', 'min:0', 'max:500'],

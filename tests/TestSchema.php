@@ -1604,6 +1604,7 @@ class TestSchema
                 $table->json('sequence_steps')->nullable();
                 $table->unsignedInteger('daily_connect_limit')->default(15);
                 $table->unsignedInteger('daily_dm_limit')->default(30);
+                $table->unsignedInteger('weekly_dm_limit')->nullable();
                 $table->unsignedInteger('weekly_connect_limit')->default(80);
                 $table->unsignedInteger('daily_follow_limit')->default(30);
                 $table->unsignedInteger('daily_like_limit')->default(60);
