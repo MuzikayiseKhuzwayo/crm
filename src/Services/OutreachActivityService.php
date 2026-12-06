@@ -450,7 +450,13 @@ class OutreachActivityService
         $oldPrecision = $this->precisionRank($existing->metadata['timestamp_precision'] ?? null);
         $newPrecision = $this->precisionRank($metadata['timestamp_precision'] ?? null);
         if ($newPrecision > $oldPrecision) {
-            $updates['occurred_at'] = $occurredAt;
+            $preserveHistoricalParsed = $oldPrecision >= 2
+                && $existing->occurred_at !== null
+                && abs($existing->occurred_at->diffInSeconds($occurredAt)) > 86400;
+
+            if (! $preserveHistoricalParsed) {
+                $updates['occurred_at'] = $occurredAt;
+            }
         }
 
         if ($senderName && ! $existing->sender_name) {

@@ -504,6 +504,8 @@ class LinkedinOutreachService
             $platform = $campaign->effectivePlatform();
             $accountKey = $campaign->effectiveAccountKey();
 
+            $messagePreview = trim((string) ($result['sent_text'] ?? $result['message_body'] ?? $result['message'] ?? ''));
+
             if ($isConnect || $isEngagement) {
                 $stepNumber = isset($result['completed_step']) ? max($taskStep, (int) $result['completed_step']) : $taskStep;
             } else {
@@ -514,9 +516,25 @@ class LinkedinOutreachService
                     $stepNumber = max($stepNumber, (int) $result['completed_step']);
                 }
 
-                if (isset($result['prior_outbound_count'])) {
+                $priorOutboundCount = isset($result['prior_outbound_count']) && is_numeric($result['prior_outbound_count'])
+                    ? (int) $result['prior_outbound_count']
+                    : null;
+
+                if (($priorOutboundCount === null || $priorOutboundCount === 0) && ! empty($result['thread_messages']) && is_array($result['thread_messages'])) {
+                    $derivedPriorOutbound = $this->countPriorOutboundFromThreadMessages(
+                        $result['thread_messages'],
+                        $messagePreview,
+                        ! empty($result['message_verified']),
+                        $now
+                    );
+                    if ($derivedPriorOutbound > ($priorOutboundCount ?? 0)) {
+                        $priorOutboundCount = $derivedPriorOutbound;
+                    }
+                }
+
+                if ($priorOutboundCount !== null) {
                     // LinkedIn displays a Step 1 connect note as an outbound message in the thread.
-                    $priorDmCount = (int) $result['prior_outbound_count'];
+                    $priorDmCount = $priorOutboundCount;
                     if ($recipient->connect_sent_at !== null && $priorDmCount > 0) {
                         $priorDmCount--;
                     }
@@ -536,8 +554,6 @@ class LinkedinOutreachService
                 'comment' => LinkedinOutreachEvent::ACTION_COMMENT_SENT,
                 default => LinkedinOutreachEvent::ACTION_DM_SENT,
             };
-
-            $messagePreview = trim((string) ($result['sent_text'] ?? $result['message_body'] ?? $result['message'] ?? ''));
 
             if ($messagePreview !== '' && ! $isEngagement) {
                 $this->recordMessageIfUnseen(
@@ -2118,6 +2134,61 @@ class LinkedinOutreachService
         }
 
         return $annotated;
+    }
+
+    /**
+     * Derive prior outbound count from scraped thread_messages when the worker reported 0/null
+     * (e.g. due to late thread hydration), excluding any freshly sent trailing outbound message.
+     *
+     * @param  array<int, mixed>  $threadMessages
+     */
+    protected function countPriorOutboundFromThreadMessages(
+        array $threadMessages,
+        string $messagePreview,
+        bool $messageVerified,
+        Carbon $now
+    ): int {
+        $outbound = [];
+        foreach ($threadMessages as $msg) {
+            if (! is_array($msg)) {
+                continue;
+            }
+            $direction = strtolower(trim((string) ($msg['direction'] ?? 'outbound')));
+            if ($direction === LinkedinOutreachMessage::DIRECTION_OUTBOUND) {
+                $outbound[] = $msg;
+            }
+        }
+
+        if (empty($outbound)) {
+            return 0;
+        }
+
+        $last = end($outbound);
+        $lastOccurredAt = null;
+        if (! empty($last['occurred_at']) && is_string($last['occurred_at'])) {
+            try {
+                $lastOccurredAt = Carbon::parse($last['occurred_at']);
+            } catch (\Throwable) {
+                $lastOccurredAt = null;
+            }
+        }
+
+        // Historical messages sent well before this task (>15 min old) are always prior outbound.
+        $isRecentOrUnparsed = $lastOccurredAt === null || abs($now->diffInSeconds($lastOccurredAt)) <= 900;
+        if ($isRecentOrUnparsed) {
+            $normPreview = mb_strtolower(preg_replace('/\s+/', ' ', trim($messagePreview)) ?? '', 'UTF-8');
+            $normLastBody = mb_strtolower(preg_replace('/\s+/', ' ', trim((string) ($last['body'] ?? $last['text'] ?? ''))) ?? '', 'UTF-8');
+            $matchesPreview = $normPreview !== ''
+                && $normLastBody !== ''
+                && (str_contains($normLastBody, mb_substr($normPreview, 0, 40, 'UTF-8'))
+                    || str_contains($normPreview, mb_substr($normLastBody, 0, 40, 'UTF-8')));
+
+            if ($messageVerified || $matchesPreview) {
+                array_pop($outbound);
+            }
+        }
+
+        return count($outbound);
     }
 
     protected function resolveDmNumberForStep(LinkedinCampaign $campaign, int $stepNumber): int

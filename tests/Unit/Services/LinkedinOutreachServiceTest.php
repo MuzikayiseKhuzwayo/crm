@@ -1783,3 +1783,105 @@ test('syncInboxEvents ignores comment_replies with empty or unparseable slugs', 
     expect($result['comment_replies_unlocked'])->toBe(0)
         ->and($nullHandleRecipient->fresh()->status)->toBe(LinkedinCampaignRecipient::STATUS_AWAITING_COMMENT_REPLY);
 });
+
+test('completeTask derives prior_outbound_count from historical thread_messages when worker reports 0 and preserves historical parsed timestamps', function () {
+    $now = Carbon::parse('2026-12-06 04:50:37', 'UTC');
+    Carbon::setTestNow($now);
+
+    $service = new LinkedinOutreachService;
+
+    $lead = Lead::create([
+        'team_id' => 1,
+        'title' => 'Juan Cisneros Fund',
+        'linkedin' => 'https://www.linkedin.com/in/juan-david-velasquez-moreno/',
+    ]);
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Dubstrata Historical Thread Campaign',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'default',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'min_delay_seconds' => 0,
+        'max_delay_seconds' => 0,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'body' => 'Connect'],
+            ['step' => 2, 'action' => 'dm', 'body' => 'DM 1', 'delay_hours' => 4],
+            ['step' => 3, 'action' => 'follow_up', 'body' => 'DM 2', 'delay_hours' => 72],
+            ['step' => 4, 'action' => 'follow_up', 'body' => 'DM 3', 'delay_hours' => 96],
+            ['step' => 5, 'action' => 'follow_up', 'body' => 'DM 4', 'delay_hours' => 120],
+            ['step' => 6, 'action' => 'follow_up', 'body' => 'DM 5', 'delay_hours' => 120],
+            ['step' => 7, 'action' => 'follow_up', 'body' => 'DM 6', 'delay_hours' => 168],
+        ],
+    ]);
+
+    $recipient = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $lead->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'linkedin_url' => 'https://www.linkedin.com/in/juan-david-velasquez-moreno/',
+        'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+        'current_step' => 1,
+        'connect_sent_at' => $now->copy()->subDays(11),
+        'connected_at' => $now->copy()->subDays(11),
+        'lease_token' => 'tok-late-history',
+        'lease_expires_at' => $now->copy()->addMinutes(5),
+    ]);
+
+    $historicalNov11Body = 'Great speaking with you yesterday, Juan. Sending DUBSTRATA_PORTAL_MATH_AND_MACRO_BRIEF.pdf now.';
+
+    $service->completeTask($recipient, 'tok-late-history', [
+        'sent_text' => $historicalNov11Body,
+        'completed_step' => 2,
+        'prior_outbound_count' => 0,
+        'message_verified' => true,
+        'thread_messages' => [
+            [
+                'direction' => 'outbound',
+                'body' => 'Outbound 1',
+                'occurred_at' => '2026-11-07T11:31:00Z',
+                'timestamp_precision' => 'parsed',
+            ],
+            [
+                'direction' => 'outbound',
+                'body' => 'Outbound 2',
+                'occurred_at' => '2026-11-07T17:21:00Z',
+                'timestamp_precision' => 'parsed',
+            ],
+            [
+                'direction' => 'outbound',
+                'body' => 'Outbound 3',
+                'occurred_at' => '2026-11-07T18:03:00Z',
+                'timestamp_precision' => 'parsed',
+            ],
+            [
+                'direction' => 'outbound',
+                'body' => 'Outbound 4',
+                'occurred_at' => '2026-11-08T06:49:00Z',
+                'timestamp_precision' => 'parsed',
+            ],
+            [
+                'direction' => 'outbound',
+                'body' => 'Outbound 5',
+                'occurred_at' => '2026-11-10T16:23:00Z',
+                'timestamp_precision' => 'parsed',
+            ],
+            [
+                'direction' => 'outbound',
+                'body' => $historicalNov11Body,
+                'occurred_at' => '2026-11-11T07:46:00Z',
+                'timestamp_precision' => 'parsed',
+            ],
+        ],
+    ]);
+
+    $recipient->refresh();
+    $nov11Activity = OutreachActivity::where('linkedin_campaign_recipient_id', $recipient->id)
+        ->where('body', $historicalNov11Body)
+        ->firstOrFail();
+
+    expect($recipient->current_step)->toBe(7)
+        ->and($recipient->status)->toBe(LinkedinCampaignRecipient::STATUS_COMPLETED)
+        ->and($nov11Activity->occurred_at->toIso8601String())->toBe('2026-11-11T07:46:00+00:00');
+});
