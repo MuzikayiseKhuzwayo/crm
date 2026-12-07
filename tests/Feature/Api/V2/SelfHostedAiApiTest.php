@@ -182,6 +182,37 @@ test('GET /crm/api/v2/system/health exposes reachable self_hosted_ai telemetry',
     expect($response->json('self_hosted_ai.latency_ms'))->toBeInt();
 });
 
+test('GET /crm/api/v2/system/health prefers llm_backend.model from /health when present', function () {
+    $user = selfHostedAiTestUser();
+
+    config()->set('laravel-crm.outreach_ai', [
+        'provider' => 'local_openai',
+        'api_key' => '',
+        'model' => 'Qwen3-4B-Instruct-2507-Q4_0',
+        'base_url' => 'http://127.0.0.1:8080/v1',
+    ]);
+
+    Http::fake([
+        'http://127.0.0.1:8080/health' => Http::response([
+            'status' => 'healthy',
+            'llm_backend' => [
+                'status' => 'up',
+                'model' => 'Qwen/Qwen3-4B-Instruct-2507-Q4_0 (AMX)',
+            ],
+        ], 200),
+        'http://127.0.0.1:8080/v1/models' => Http::response([
+            'data' => [['id' => 'qwen3.5-4b']],
+        ], 200),
+    ]);
+
+    $this->actingAs($user, 'sanctum')
+        ->getJson('/crm/api/v2/system/health')
+        ->assertOk()
+        ->assertJsonPath('self_hosted_ai.provider', 'local_openai')
+        ->assertJsonPath('self_hosted_ai.model', 'Qwen/Qwen3-4B-Instruct-2507-Q4_0 (AMX)')
+        ->assertJsonPath('self_hosted_ai.reachable', true);
+});
+
 test('GET /crm/api/v2/system/health reports unreachable self_hosted_ai when local LLM is down', function () {
     $user = selfHostedAiTestUser();
 

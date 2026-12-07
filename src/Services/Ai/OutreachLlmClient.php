@@ -325,21 +325,26 @@ class OutreachLlmClient
 
             $resolvedModel = $model;
 
-            try {
-                $modelsRequest = Http::timeout(self::HEALTH_CHECK_TIMEOUT_SECONDS);
-                if ($apiKey !== '') {
-                    $modelsRequest = $modelsRequest->withToken($apiKey);
-                }
-
-                $modelsResponse = $modelsRequest->get("{$baseUrl}/models");
-                if ($modelsResponse->successful()) {
-                    $liveModel = data_get($modelsResponse->json(), 'data.0.id');
-                    if (is_string($liveModel) && trim($liveModel) !== '') {
-                        $resolvedModel = trim($liveModel);
+            $healthModel = data_get($healthResponse->json(), 'llm_backend.model');
+            if (is_string($healthModel) && trim($healthModel) !== '') {
+                $resolvedModel = trim($healthModel);
+            } else {
+                try {
+                    $modelsRequest = Http::timeout(self::HEALTH_CHECK_TIMEOUT_SECONDS);
+                    if ($apiKey !== '') {
+                        $modelsRequest = $modelsRequest->withToken($apiKey);
                     }
+
+                    $modelsResponse = $modelsRequest->get("{$baseUrl}/models");
+                    if ($modelsResponse->successful()) {
+                        $liveModel = data_get($modelsResponse->json(), 'data.0.id');
+                        if (is_string($liveModel) && trim($liveModel) !== '') {
+                            $resolvedModel = trim($liveModel);
+                        }
+                    }
+                } catch (Throwable) {
+                    // Keep configured model when /v1/models lookup fails.
                 }
-            } catch (Throwable) {
-                // Keep configured model when /v1/models lookup fails.
             }
 
             return [

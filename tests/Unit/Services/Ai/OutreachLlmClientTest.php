@@ -175,6 +175,40 @@ test('healthCheck probes /health and /v1/models and reports live model and laten
         ->and($health['latency_ms'])->toBeGreaterThanOrEqual(0);
 });
 
+test('healthCheck prefers active llm_backend.model from /health over /v1/models data.0.id', function () {
+    config()->set('laravel-crm.outreach_ai', [
+        'provider' => 'local_openai',
+        'api_key' => '',
+        'model' => 'Qwen3-4B-Instruct-2507-Q4_0',
+        'base_url' => 'http://127.0.0.1:8080/v1',
+    ]);
+
+    Http::fake([
+        'http://127.0.0.1:8080/health' => Http::response([
+            'status' => 'healthy',
+            'llm_backend' => [
+                'status' => 'up',
+                'model' => 'Qwen/Qwen3-4B-Instruct-2507-Q4_0 (AMX)',
+                'staged_model' => 'Qwen/Qwen3.5-4B-Q4_0',
+            ],
+        ], 200),
+        'http://127.0.0.1:8080/v1/models' => Http::response([
+            'data' => [
+                ['id' => 'qwen3.5-4b'],
+                ['id' => 'qwen3-4b-instruct-2507'],
+            ],
+        ], 200),
+    ]);
+
+    $client = new OutreachLlmClient;
+    $health = $client->healthCheck();
+
+    expect($health['provider'])->toBe('local_openai')
+        ->and($health['model'])->toBe('Qwen/Qwen3-4B-Instruct-2507-Q4_0 (AMX)')
+        ->and($health['reachable'])->toBeTrue()
+        ->and($health['latency_ms'])->toBeInt();
+});
+
 test('healthCheck reports unreachable when local server times out or refuses connection', function () {
     config()->set('laravel-crm.outreach_ai', [
         'provider' => 'local_openai',

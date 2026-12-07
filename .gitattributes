@@ -1,3 +1,6 @@
+# Normalize text files to LF across Windows/Linux/macOS checkouts
+* text=auto eol=lf
+
 # Path-based git attributes
 # https://www.kernel.org/pub/software/scm/git/docs/gitattributes.html
 
