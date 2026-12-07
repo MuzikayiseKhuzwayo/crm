@@ -134,4 +134,21 @@ class AutomationController extends ApiController
             'self_hosted_ai' => $llmClient->healthCheck(),
         ]);
     }
+
+    /**
+     * Switch the active outreach AI provider between Internal Sovereign AI (`local_openai`) and Gemini (`gemini`).
+     */
+    public function setAiProvider(Request $request, OutreachLlmClient $llmClient): JsonResponse
+    {
+        $validated = $request->validate([
+            'provider' => ['required', 'string', 'in:local_openai,local,internal,sovereign,gemini,cloud,openai'],
+        ]);
+
+        $active = $llmClient->setProvider($validated['provider']);
+
+        return response()->json([
+            'provider' => $active,
+            'self_hosted_ai' => $llmClient->healthCheck(),
+        ]);
+    }
 }

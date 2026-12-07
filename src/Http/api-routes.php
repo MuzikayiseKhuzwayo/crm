@@ -111,6 +111,8 @@ Route::middleware(['auth:sanctum', 'crm-api', 'laravel-crm.api.team'])->group(fu
         ->name('laravel-crm.api.v2.automations.generate-playbook-tasks');
     Route::get('system/health', [AutomationController::class, 'health'])
         ->name('laravel-crm.api.v2.system.health');
+    Route::post('system/ai-provider', [AutomationController::class, 'setAiProvider'])
+        ->name('laravel-crm.api.v2.system.ai-provider');
 
     // LinkedIn Outreach Extension APIs (100% backward-compatible alias, defaults to platform=linkedin, account_key=default)
     Route::get('linkedin/status', [LinkedinOutreachController::class, 'status'])

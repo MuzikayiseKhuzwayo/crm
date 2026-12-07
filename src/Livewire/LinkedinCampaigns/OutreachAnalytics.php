@@ -3,6 +3,7 @@
 namespace VentureDrake\LaravelCrm\Livewire\LinkedinCampaigns;
 
 use Livewire\Component;
+use VentureDrake\LaravelCrm\Services\Ai\OutreachLlmClient;
 use VentureDrake\LaravelCrm\Services\OutreachAnalyticsService;
 
 class OutreachAnalytics extends Component
@@ -69,6 +70,13 @@ class OutreachAnalytics extends Component
         $this->range = 'all';
         $this->platform = '';
         $this->campaignId = '';
+    }
+
+    public function setAiProvider(string $provider, OutreachLlmClient $llmClient): void
+    {
+        if (in_array($provider, [OutreachLlmClient::PROVIDER_LOCAL_OPENAI, OutreachLlmClient::PROVIDER_GEMINI], true)) {
+            $llmClient->setProvider($provider);
+        }
     }
 
     /**

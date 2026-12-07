@@ -139,8 +139,12 @@ class OutreachReplyTriageService
             $escalationReason = $escalationReason ?: 'low_confidence';
         }
 
+        $teamId = $recipient->team_id ?? $campaign?->team_id;
         $mode = $this->autonomyMode();
-        $canAutoQueue = $mode === self::MODE_AUTONOMOUS
+        $autonomyUnlocked = $mode === self::MODE_AUTONOMOUS
+            && (bool) ($this->approvalMetrics($teamId)['autonomy_unlocked'] ?? false);
+
+        $canAutoQueue = $autonomyUnlocked
             && ! $requiresEscalation
             && $confidence >= $threshold
             && in_array($intent, OutreachReplyDraft::SAFE_AUTONOMOUS_INTENTS, true)

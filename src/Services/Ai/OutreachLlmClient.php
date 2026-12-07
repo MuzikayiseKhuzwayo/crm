@@ -2,8 +2,12 @@
 
 namespace VentureDrake\LaravelCrm\Services\Ai;
 
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schema;
 use Throwable;
+use VentureDrake\LaravelCrm\Models\Setting;
+use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 
 class OutreachLlmClient
 {
@@ -13,54 +17,212 @@ class OutreachLlmClient
 
     public const PROVIDER_GEMINI = 'gemini';
 
+    public const SETTING_PROVIDER_KEY = 'outreach_ai_provider';
+
     public const DEFAULT_LOCAL_BASE_URL = 'http://127.0.0.1:8080/v1';
 
     public const DEFAULT_LOCAL_MODEL = 'Qwen3-4B-Instruct-2507-Q4_0';
+
+    public const DEFAULT_GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
+
+    public const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
 
     public const HEALTH_CHECK_TIMEOUT_SECONDS = 2;
 
     public function provider(): string
     {
-        $provider = strtolower(trim((string) config('laravel-crm.outreach_ai.provider', self::PROVIDER_LOCAL_OPENAI)));
+        $override = $this->storedProviderOverride();
+        $raw = $override !== null
+            ? $override
+            : (string) config('laravel-crm.outreach_ai.provider', self::PROVIDER_LOCAL_OPENAI);
 
-        return in_array($provider, [self::PROVIDER_LOCAL_OPENAI, self::PROVIDER_OPENAI, self::PROVIDER_GEMINI], true)
-            ? $provider
+        return $this->normalizeProvider($raw);
+    }
+
+    public function setProvider(string $provider): string
+    {
+        $normalized = $this->normalizeProvider($provider);
+
+        Cache::forever(self::SETTING_PROVIDER_KEY, $normalized);
+
+        try {
+            $table = (new Setting)->getTable();
+            if (Schema::hasTable($table)) {
+                $rows = Setting::query()
+                    ->withoutGlobalScope(BelongsToTeamsScope::class)
+                    ->where('name', self::SETTING_PROVIDER_KEY)
+                    ->get();
+
+                if ($rows->isEmpty()) {
+                    Setting::withoutEvents(function () use ($normalized): void {
+                        Setting::query()
+                            ->withoutGlobalScope(BelongsToTeamsScope::class)
+                            ->create([
+                                'name' => self::SETTING_PROVIDER_KEY,
+                                'value' => $normalized,
+                                'global' => 1,
+                            ]);
+                    });
+                } else {
+                    foreach ($rows as $row) {
+                        Setting::withoutEvents(function () use ($row, $normalized): void {
+                            $row->value = $normalized;
+                            $row->save();
+                        });
+                    }
+                }
+            }
+        } catch (Throwable) {
+            // Keep cache override when DB settings table is unavailable.
+        }
+
+        return $normalized;
+    }
+
+    public function clearProviderOverride(): void
+    {
+        Cache::forget(self::SETTING_PROVIDER_KEY);
+
+        try {
+            $table = (new Setting)->getTable();
+            if (Schema::hasTable($table)) {
+                Setting::withoutEvents(function (): void {
+                    Setting::query()
+                        ->withoutGlobalScope(BelongsToTeamsScope::class)
+                        ->where('name', self::SETTING_PROVIDER_KEY)
+                        ->delete();
+                });
+            }
+        } catch (Throwable) {
+            // Ignore when settings table is unavailable.
+        }
+    }
+
+    protected function storedProviderOverride(): ?string
+    {
+        $cached = Cache::get(self::SETTING_PROVIDER_KEY);
+        if (is_string($cached) && trim($cached) !== '') {
+            return $this->normalizeProvider($cached);
+        }
+
+        try {
+            $table = (new Setting)->getTable();
+            if (Schema::hasTable($table)) {
+                $row = Setting::query()
+                    ->withoutGlobalScope(BelongsToTeamsScope::class)
+                    ->where('name', self::SETTING_PROVIDER_KEY)
+                    ->first();
+
+                if ($row && is_string($row->value) && trim($row->value) !== '') {
+                    $normalized = $this->normalizeProvider($row->value);
+                    Cache::forever(self::SETTING_PROVIDER_KEY, $normalized);
+
+                    return $normalized;
+                }
+            }
+        } catch (Throwable) {
+            // Fallback cleanly to config when DB is not ready.
+        }
+
+        return null;
+    }
+
+    protected function normalizeProvider(string $provider): string
+    {
+        $normalized = strtolower(trim($provider));
+
+        if (in_array($normalized, ['local', 'internal', 'sovereign', 'qwen', self::PROVIDER_LOCAL_OPENAI], true)) {
+            return self::PROVIDER_LOCAL_OPENAI;
+        }
+
+        if (in_array($normalized, ['google', 'cloud', self::PROVIDER_GEMINI], true)) {
+            return self::PROVIDER_GEMINI;
+        }
+
+        return in_array($normalized, [self::PROVIDER_LOCAL_OPENAI, self::PROVIDER_OPENAI, self::PROVIDER_GEMINI], true)
+            ? $normalized
             : self::PROVIDER_LOCAL_OPENAI;
     }
 
     public function model(): string
     {
+        $provider = $this->provider();
         $configured = trim((string) (config('laravel-crm.outreach_ai.model') ?? ''));
 
-        if ($configured !== '') {
+        if ($provider === self::PROVIDER_GEMINI) {
+            if ($configured !== '' && stripos($configured, 'gemini') !== false) {
+                return $configured;
+            }
+
+            $geminiModel = trim((string) (
+                config('laravel-crm.outreach_ai.gemini_model')
+                ?? config('laravel-crm.agent.gemini_model')
+                ?? ''
+            ));
+
+            return $geminiModel !== '' ? $geminiModel : self::DEFAULT_GEMINI_MODEL;
+        }
+
+        if ($provider === self::PROVIDER_OPENAI) {
+            if ($configured !== '' && stripos($configured, 'qwen') === false && stripos($configured, 'gemini') === false) {
+                return $configured;
+            }
+
+            return 'gpt-4o-mini';
+        }
+
+        if ($configured !== '' && stripos($configured, 'gemini') === false) {
             return $configured;
         }
 
-        return match ($this->provider()) {
-            self::PROVIDER_OPENAI => 'gpt-4o-mini',
-            self::PROVIDER_GEMINI => 'gemini-2.5-flash',
-            default => self::DEFAULT_LOCAL_MODEL,
-        };
+        return self::DEFAULT_LOCAL_MODEL;
     }
 
     public function baseUrl(): string
     {
+        $provider = $this->provider();
         $configured = trim((string) (config('laravel-crm.outreach_ai.base_url') ?? ''));
 
-        if ($configured !== '') {
+        if ($provider === self::PROVIDER_GEMINI) {
+            if ($configured !== '' && stripos($configured, 'generativelanguage') !== false) {
+                return rtrim($configured, '/');
+            }
+
+            return self::DEFAULT_GEMINI_BASE_URL;
+        }
+
+        if ($provider === self::PROVIDER_OPENAI) {
+            if ($configured !== '' && ! $this->isLocalhostUrl($configured) && stripos($configured, 'generativelanguage') === false) {
+                return rtrim($configured, '/');
+            }
+
+            return 'https://api.openai.com/v1';
+        }
+
+        if ($configured !== '' && stripos($configured, 'generativelanguage') === false) {
             return rtrim($configured, '/');
         }
 
-        return match ($this->provider()) {
-            self::PROVIDER_OPENAI => 'https://api.openai.com/v1',
-            self::PROVIDER_GEMINI => 'https://generativelanguage.googleapis.com/v1beta',
-            default => self::DEFAULT_LOCAL_BASE_URL,
-        };
+        return self::DEFAULT_LOCAL_BASE_URL;
     }
 
     public function apiKey(): string
     {
-        return trim((string) (config('laravel-crm.outreach_ai.api_key') ?? ''));
+        $explicit = trim((string) (config('laravel-crm.outreach_ai.api_key') ?? ''));
+
+        if ($this->provider() === self::PROVIDER_GEMINI) {
+            if ($explicit !== '') {
+                return $explicit;
+            }
+
+            return trim((string) (
+                config('laravel-crm.outreach_ai.gemini_api_key')
+                ?? config('laravel-crm.agent.gemini_api_key')
+                ?? ''
+            ));
+        }
+
+        return $explicit;
     }
 
     public function isConfigured(): bool
@@ -133,7 +295,7 @@ class OutreachLlmClient
             return [
                 'provider' => $provider,
                 'model' => $model,
-                'reachable' => false,
+                'reachable' => $this->apiKey() !== '',
                 'latency_ms' => null,
             ];
         }

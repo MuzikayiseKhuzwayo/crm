@@ -197,3 +197,42 @@ test('healthCheck reports unreachable when local server times out or refuses con
         'latency_ms' => null,
     ]);
 });
+
+test('setProvider switches cleanly between Gemini mode and Internal AI mode with provider-aware model and endpoint', function () {
+    config()->set('laravel-crm.outreach_ai', [
+        'provider' => 'local_openai',
+        'api_key' => '',
+        'model' => 'Qwen3-4B-Instruct-2507-Q4_0',
+        'base_url' => 'http://127.0.0.1:8080/v1',
+        'gemini_api_key' => 'test-gemini-key',
+        'gemini_model' => 'gemini-2.5-flash',
+    ]);
+
+    Http::fake([
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent*' => Http::response([
+            'candidates' => [['content' => ['parts' => [['text' => 'Gemini live reply.']]]]],
+        ], 200),
+        'http://127.0.0.1:8080/v1/chat/completions' => Http::response([
+            'choices' => [['message' => ['content' => 'Internal Qwen live reply.']]],
+        ], 200),
+    ]);
+
+    $client = new OutreachLlmClient;
+    $client->clearProviderOverride();
+
+    // Switch to Gemini mode
+    expect($client->setProvider('gemini'))->toBe('gemini')
+        ->and($client->provider())->toBe('gemini')
+        ->and($client->model())->toBe('gemini-2.5-flash')
+        ->and($client->baseUrl())->toBe('https://generativelanguage.googleapis.com/v1beta')
+        ->and($client->chatText('Sys', 'Hello'))->toBe('Gemini live reply.');
+
+    // Switch back to Internal AI mode
+    expect($client->setProvider('internal'))->toBe('local_openai')
+        ->and($client->provider())->toBe('local_openai')
+        ->and($client->model())->toBe('Qwen3-4B-Instruct-2507-Q4_0')
+        ->and($client->baseUrl())->toBe('http://127.0.0.1:8080/v1')
+        ->and($client->chatText('Sys', 'Hello'))->toBe('Internal Qwen live reply.');
+
+    $client->clearProviderOverride();
+});

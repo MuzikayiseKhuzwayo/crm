@@ -270,11 +270,80 @@ test('enforces deterministic escalation guardrails for custom pricing, legal/con
     }
 });
 
-test('autonomous mode auto-queues safe high-confidence intents and gates OBJECTION to HITL', function () {
+test('autonomous mode stays in HITL until the 95% unedited approval-rate threshold is unlocked', function () {
+    config()->set('laravel-crm.outreach_ai.reply_autonomy_mode', 'autonomous');
+    $telegramPayloads = [];
+
+    $fixture = createTriageFixture();
+    Http::fake([
+        'http://127.0.0.1:8080/v1/chat/completions' => Http::response([
+            'choices' => [[
+                'message' => [
+                    'content' => json_encode([
+                        'intent' => 'QUESTION',
+                        'confidence' => 0.96,
+                        'requires_escalation' => false,
+                        'draft_text' => 'Yes — it deploys directly on your own VPC with zero data leaving your servers.',
+                    ]),
+                ],
+            ]],
+        ], 200),
+        'https://api.telegram.org/*' => function ($request) use (&$telegramPayloads) {
+            $telegramPayloads[] = $request->data();
+
+            return Http::response(['ok' => true], 200);
+        },
+    ]);
+
+    // Zero prior approvals => autonomy_unlocked is false => must route to HITL, not auto-queue.
+    $draft = app(OutreachReplyTriageService::class)->triageInboundReply(
+        $fixture['recipient'],
+        'Does your AI run on our own servers?'
+    );
+
+    expect($draft->status)->toBe(OutreachReplyDraft::STATUS_PENDING_HITL)
+        ->and($draft->approved_at)->toBeNull()
+        ->and($draft->isQueuedForSend())->toBeFalse()
+        ->and($telegramPayloads)->toHaveCount(1)
+        ->and($telegramPayloads[0])->toHaveKey('reply_markup');
+});
+
+test('autonomous mode auto-queues safe high-confidence intents once unlocked and gates OBJECTION to HITL', function () {
     config()->set('laravel-crm.outreach_ai.reply_autonomy_mode', 'autonomous');
     $telegramPayloads = [];
 
     $safeFixture = createTriageFixture();
+
+    // Unlock the 95% approval-rate gate with 19 approved + 1 edited_approved (95.0%).
+    for ($i = 0; $i < 19; $i++) {
+        OutreachReplyDraft::create([
+            'team_id' => $safeFixture['recipient']->team_id,
+            'recipient_id' => $safeFixture['recipient']->id,
+            'campaign_id' => $safeFixture['campaign']->id,
+            'platform' => 'linkedin',
+            'inbound_message_hash' => hash('sha256', "seed-approved-{$i}"),
+            'inbound_text' => "Seed inbound {$i}",
+            'intent' => OutreachReplyDraft::INTENT_QUESTION,
+            'confidence' => 0.95,
+            'draft_text' => "Seed draft {$i}",
+            'status' => OutreachReplyDraft::STATUS_SENT,
+            'approval_outcome' => OutreachReplyDraft::STATUS_APPROVED,
+        ]);
+    }
+    OutreachReplyDraft::create([
+        'team_id' => $safeFixture['recipient']->team_id,
+        'recipient_id' => $safeFixture['recipient']->id,
+        'campaign_id' => $safeFixture['campaign']->id,
+        'platform' => 'linkedin',
+        'inbound_message_hash' => hash('sha256', 'seed-edited-0'),
+        'inbound_text' => 'Seed edited inbound',
+        'intent' => OutreachReplyDraft::INTENT_QUESTION,
+        'confidence' => 0.92,
+        'draft_text' => 'Seed edited draft',
+        'status' => OutreachReplyDraft::STATUS_SENT,
+        'approval_outcome' => OutreachReplyDraft::STATUS_EDITED_APPROVED,
+    ]);
+
     $sequence = Http::fakeSequence('http://127.0.0.1:8080/v1/chat/completions');
     $sequence->push([
         'choices' => [[

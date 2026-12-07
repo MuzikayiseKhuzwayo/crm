@@ -403,6 +403,23 @@ test('autonomous mode auto-queues safe reply directly for worker claim without h
         'connected_at' => now()->subDay(),
     ]);
 
+    // Unlock the 95% unedited approval-rate gate prior to testing autonomous worker claiming.
+    for ($i = 0; $i < 20; $i++) {
+        OutreachReplyDraft::create([
+            'team_id' => $recipient->team_id,
+            'recipient_id' => $recipient->id,
+            'campaign_id' => $campaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'inbound_message_hash' => hash('sha256', "api-auto-seed-{$i}"),
+            'inbound_text' => "Seed inbound {$i}",
+            'intent' => OutreachReplyDraft::INTENT_QUESTION,
+            'confidence' => 0.96,
+            'draft_text' => "Seed draft {$i}",
+            'status' => OutreachReplyDraft::STATUS_SENT,
+            'approval_outcome' => OutreachReplyDraft::STATUS_APPROVED,
+        ]);
+    }
+
     Http::fake([
         'http://127.0.0.1:8080/v1/chat/completions' => Http::response([
             'choices' => [[

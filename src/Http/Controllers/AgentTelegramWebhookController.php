@@ -9,6 +9,7 @@ use VentureDrake\LaravelCrm\Services\Agent\CrmHeartbeatService;
 use VentureDrake\LaravelCrm\Services\Agent\CrmToolsService;
 use VentureDrake\LaravelCrm\Services\Agent\GeminiAgentService;
 use VentureDrake\LaravelCrm\Services\Agent\TelegramBotService;
+use VentureDrake\LaravelCrm\Services\Ai\OutreachLlmClient;
 use VentureDrake\LaravelCrm\Services\OutreachReplyTriageService;
 
 class AgentTelegramWebhookController extends Controller
@@ -22,8 +23,11 @@ class AgentTelegramWebhookController extends Controller
         GeminiAgentService $gemini,
         CrmHeartbeatService $heartbeat,
         CrmToolsService $tools,
-        OutreachReplyTriageService $replyTriage
+        ?OutreachReplyTriageService $replyTriage = null,
+        ?OutreachLlmClient $llmClient = null
     ): JsonResponse {
+        $replyTriage ??= app(OutreachReplyTriageService::class);
+        $llmClient ??= app(OutreachLlmClient::class);
         $update = $request->all();
 
         if (isset($update['message'])) {
@@ -62,6 +66,13 @@ class AgentTelegramWebhookController extends Controller
                     $tools->updateNotificationSettings(['snooze_hours' => $hours]);
                     $deck = $tools->buildModeControlDeck($hours > 0 ? "💤 Alerts snoozed for {$hours}h" : '🔔 Alerts resumed');
                     $telegram->sendMessage($chatId, $deck['text'], $deck['reply_markup']);
+                } elseif (preg_match('/^\/ai(?:\s+([a-z0-9_-]+))?$/i', $text, $matches)) {
+                    $arg = strtolower(trim($matches[1] ?? ''));
+                    if ($arg !== '') {
+                        $llmClient->setProvider($arg);
+                    }
+                    $deck = $this->buildAiProviderDeck($llmClient);
+                    $telegram->sendMessage($chatId, $deck['text'], $deck['reply_markup']);
                 } else {
                     $historyKey = "crm_agent_history_{$chatId}";
                     $history = cache()->get($historyKey, []);
@@ -83,6 +94,28 @@ class AgentTelegramWebhookController extends Controller
             $chatId = $callback['message']['chat']['id'] ?? null;
             $messageId = $callback['message']['message_id'] ?? null;
             $data = $callback['data'] ?? '';
+
+            if ($chatId && str_starts_with($data, 'ai_provider:')) {
+                $target = substr($data, strlen('ai_provider:'));
+                $active = $llmClient->setProvider($target);
+                $deck = $this->buildAiProviderDeck($llmClient);
+
+                if ($messageId) {
+                    $edited = $telegram->editMessageText($chatId, $messageId, $deck['text'], $deck['reply_markup']);
+                    if (! $edited) {
+                        $telegram->sendMessage($chatId, $deck['text'], $deck['reply_markup']);
+                    }
+                } else {
+                    $telegram->sendMessage($chatId, $deck['text'], $deck['reply_markup']);
+                }
+
+                if ($callbackId) {
+                    $label = $active === OutreachLlmClient::PROVIDER_LOCAL_OPENAI ? 'Internal AI (Local)' : 'Gemini (Cloud)';
+                    $telegram->answerCallbackQuery($callbackId, "Switched to {$label}");
+                }
+
+                return response()->json(['ok' => true]);
+            }
 
             if ($chatId && str_starts_with($data, 'reply_draft:')) {
                 $replyResult = $replyTriage->handleTelegramCallback($data, $chatId, $messageId);
@@ -133,5 +166,39 @@ class AgentTelegramWebhookController extends Controller
         }
 
         return response()->json(['ok' => true]);
+    }
+
+    /**
+     * @return array{text: string, reply_markup: array<string, mixed>}
+     */
+    protected function buildAiProviderDeck(OutreachLlmClient $llmClient): array
+    {
+        $provider = $llmClient->provider();
+        $model = $llmClient->model();
+        $isLocal = $provider === OutreachLlmClient::PROVIDER_LOCAL_OPENAI;
+        $label = $isLocal ? 'Internal Sovereign AI (Local Qwen)' : 'Gemini (Cloud)';
+
+        $text = "🧠 *Outreach AI Engine Mode*\n"
+            ."*Active:* {$label}\n"
+            ."*Model:* `{$model}`\n\n"
+            .'Tap below to switch instantly (or use `/ai local` / `/ai gemini`):';
+
+        return [
+            'text' => $text,
+            'reply_markup' => [
+                'inline_keyboard' => [
+                    [
+                        [
+                            'text' => ($isLocal ? '✅ ' : '').'Internal AI (Local)',
+                            'callback_data' => 'ai_provider:local_openai',
+                        ],
+                        [
+                            'text' => (! $isLocal ? '✅ ' : '').'Gemini (Cloud)',
+                            'callback_data' => 'ai_provider:gemini',
+                        ],
+                    ],
+                ],
+            ],
+        ];
     }
 }

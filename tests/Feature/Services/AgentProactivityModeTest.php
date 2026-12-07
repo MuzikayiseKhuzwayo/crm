@@ -11,6 +11,7 @@ use VentureDrake\LaravelCrm\Services\Agent\CrmHeartbeatService;
 use VentureDrake\LaravelCrm\Services\Agent\CrmToolsService;
 use VentureDrake\LaravelCrm\Services\Agent\GeminiAgentService;
 use VentureDrake\LaravelCrm\Services\Agent\TelegramBotService;
+use VentureDrake\LaravelCrm\Services\Ai\OutreachLlmClient;
 
 beforeEach(function () {
     Cache::forget(CrmToolsService::NOTIFICATION_STATE_KEY);
@@ -197,4 +198,28 @@ it('handles /mode command and inline mode/snooze button callbacks in Telegram we
 
     $controller->handle($snoozeCallbackReq, $telegram, $gemini, $heartbeat, $tools);
     expect($tools->getNotificationSettings()['is_snoozed'])->toBeTrue();
+
+    // 4. Switch AI provider via /ai gemini command and ai_provider:local_openai callback
+    $aiCmdReq = Request::create('/telegram/webhook', 'POST', [
+        'message' => [
+            'chat' => ['id' => 123456789],
+            'text' => '/ai gemini',
+        ],
+    ]);
+    $controller->handle($aiCmdReq, $telegram, $gemini, $heartbeat, $tools);
+    expect(app(OutreachLlmClient::class)->provider())->toBe('gemini');
+
+    $aiCbReq = Request::create('/telegram/webhook', 'POST', [
+        'callback_query' => [
+            'id' => 'cb-103',
+            'data' => 'ai_provider:local_openai',
+            'message' => [
+                'message_id' => 556,
+                'chat' => ['id' => 123456789],
+            ],
+        ],
+    ]);
+    $controller->handle($aiCbReq, $telegram, $gemini, $heartbeat, $tools);
+    expect(app(OutreachLlmClient::class)->provider())->toBe('local_openai');
+    app(OutreachLlmClient::class)->clearProviderOverride();
 });

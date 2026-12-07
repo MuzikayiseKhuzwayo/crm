@@ -56,6 +56,26 @@
     @if(! $compact)
         <x-mary-header title="Outreach Performance & Conversion Analytics" subtitle="Live response rates, meeting booking conversion, and sovereign AI telemetry" progress-indicator>
             <x-slot:actions>
+                {{-- AI Provider Switcher (Internal Sovereign AI vs Gemini Cloud) --}}
+                <div role="group" aria-label="AI provider mode" class="join" data-slot="ai-provider-switch">
+                    <button
+                        type="button"
+                        wire:click="setAiProvider('local_openai')"
+                        aria-pressed="{{ $aiEngine['provider'] === 'local_openai' ? 'true' : 'false' }}"
+                        class="btn btn-sm join-item {{ $aiEngine['provider'] === 'local_openai' ? 'bg-base-content text-base-100 border-base-content hover:bg-base-content/90' : 'btn-outline border-base-300' }}"
+                    >
+                        Internal AI
+                    </button>
+                    <button
+                        type="button"
+                        wire:click="setAiProvider('gemini')"
+                        aria-pressed="{{ $aiEngine['provider'] === 'gemini' ? 'true' : 'false' }}"
+                        class="btn btn-sm join-item {{ $aiEngine['provider'] === 'gemini' ? 'bg-base-content text-base-100 border-base-content hover:bg-base-content/90' : 'btn-outline border-base-300' }}"
+                    >
+                        Gemini
+                    </button>
+                </div>
+
                 {{-- Sovereign AI Engine Status Pill --}}
                 <div
                     data-slot="sovereign-ai-pill"
@@ -83,6 +103,8 @@
                     </span>
                     @if($aiEngine['zero_leakage'])
                         <span class="badge badge-success badge-xs font-medium">Zero-Leakage</span>
+                    @else
+                        <span class="badge badge-info badge-xs font-medium">Cloud</span>
                     @endif
                 </div>
 
@@ -158,6 +180,25 @@
                 </div>
 
                 <div class="flex flex-wrap items-center gap-2">
+                    <div role="group" aria-label="AI provider mode" class="join" data-slot="ai-provider-switch">
+                        <button
+                            type="button"
+                            wire:click="setAiProvider('local_openai')"
+                            aria-pressed="{{ $aiEngine['provider'] === 'local_openai' ? 'true' : 'false' }}"
+                            class="btn btn-xs join-item {{ $aiEngine['provider'] === 'local_openai' ? 'bg-base-content text-base-100 border-base-content hover:bg-base-content/90' : 'btn-outline border-base-300' }}"
+                        >
+                            Internal AI
+                        </button>
+                        <button
+                            type="button"
+                            wire:click="setAiProvider('gemini')"
+                            aria-pressed="{{ $aiEngine['provider'] === 'gemini' ? 'true' : 'false' }}"
+                            class="btn btn-xs join-item {{ $aiEngine['provider'] === 'gemini' ? 'bg-base-content text-base-100 border-base-content hover:bg-base-content/90' : 'btn-outline border-base-300' }}"
+                        >
+                            Gemini
+                        </button>
+                    </div>
+
                     <div
                         data-slot="sovereign-ai-pill"
                         class="inline-flex items-center gap-2 rounded-full border border-base-300 bg-base-200/60 px-3 py-1 text-xs font-medium text-base-content"
@@ -170,6 +211,8 @@
                         </span>
                         @if($aiEngine['zero_leakage'])
                             <span class="badge badge-success badge-xs font-medium">Zero-Leakage</span>
+                        @else
+                            <span class="badge badge-info badge-xs font-medium">Cloud</span>
                         @endif
                     </div>
 

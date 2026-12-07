@@ -374,9 +374,11 @@ return [
 
     'outreach_ai' => [
         'provider' => env('LARAVEL_CRM_OUTREACH_AI_PROVIDER', 'local_openai'),
-        'api_key' => env('LARAVEL_CRM_OUTREACH_AI_API_KEY', env('GEMINI_API_KEY')),
+        'api_key' => env('LARAVEL_CRM_OUTREACH_AI_API_KEY'),
         'model' => env('LARAVEL_CRM_OUTREACH_AI_MODEL', 'Qwen3-4B-Instruct-2507-Q4_0'),
         'base_url' => env('LARAVEL_CRM_OUTREACH_AI_BASE_URL', 'http://127.0.0.1:8080/v1'),
+        'gemini_api_key' => env('LARAVEL_CRM_OUTREACH_GEMINI_API_KEY', env('GEMINI_API_KEY')),
+        'gemini_model' => env('LARAVEL_CRM_OUTREACH_GEMINI_MODEL', env('GEMINI_MODEL', 'gemini-2.5-flash')),
         'timeout_seconds' => env('LARAVEL_CRM_OUTREACH_AI_TIMEOUT', 30),
         'reply_autonomy_mode' => env('LARAVEL_CRM_OUTREACH_REPLY_AUTONOMY_MODE', 'hitl'),
         'reply_confidence_threshold' => (float) env('LARAVEL_CRM_OUTREACH_REPLY_CONFIDENCE_THRESHOLD', 0.88),
