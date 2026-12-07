@@ -887,3 +887,53 @@ test('POST outreach/inbox/sync matches recently accepted connect_sent recipients
         ->and($dupRecipientB->fresh()->status)->toBe(LinkedinCampaignRecipient::STATUS_CONNECT_SENT)
         ->and($replyRecipient->fresh()->status)->toBe(LinkedinCampaignRecipient::STATUS_REPLIED);
 });
+
+test('POST outreach/inbox/sync does not advance current_step for historical outbound messages sent before last_dm_sent_at', function () {
+    $user = linkedinApiUser();
+    $headers = linkedinApiHeaders($user);
+    $campaign = makeActiveCampaign([
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'body' => 'Connect'],
+            ['step' => 2, 'action' => 'dm', 'delay_hours' => 0, 'body' => 'First DM'],
+            ['step' => 3, 'action' => 'follow_up', 'delay_hours' => 72, 'body' => 'Follow up 1'],
+        ],
+    ]);
+
+    $lastDmAt = now()->subMinutes(40);
+    $scheduledNextAt = $lastDmAt->copy()->addHours(72);
+
+    $recipient = makeDueRecipient($campaign, [
+        'linkedin_url' => 'https://www.linkedin.com/in/historical-outbound-lead/',
+        'normalized_linkedin_slug' => 'historical-outbound-lead',
+        'normalized_handle' => 'historical-outbound-lead',
+        'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+        'current_step' => 2,
+        'connected_at' => now()->subDay(),
+        'last_dm_sent_at' => $lastDmAt,
+        'next_action_at' => $scheduledNextAt,
+    ]);
+
+    $response = $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/outreach/inbox/sync', [
+            'platform' => 'linkedin',
+            'accepted_slugs' => [],
+            'replies' => [],
+            'outbound' => [
+                [
+                    'slug' => 'historical-outbound-lead',
+                    'snippet' => 'Hey man, just checking in earlier!',
+                    'sent_at' => $lastDmAt->copy()->subMinutes(5)->toIso8601String(),
+                    'timestamp_precision' => 'parsed',
+                ],
+            ],
+        ])
+        ->assertOk();
+
+    expect($response->json('data.outbound_synced'))->toBe(1);
+
+    $fresh = $recipient->fresh();
+    expect($fresh->current_step)->toBe(2)
+        ->and($fresh->status)->toBe(LinkedinCampaignRecipient::STATUS_IN_SEQUENCE)
+        ->and($fresh->next_action_at->equalTo($scheduledNextAt))->toBeTrue()
+        ->and($fresh->last_dm_sent_at->equalTo($lastDmAt))->toBeTrue();
+});

@@ -1686,6 +1686,10 @@ class LinkedinOutreachService
                         LinkedinCampaignRecipient::STATUS_REPLIED,
                         LinkedinCampaignRecipient::STATUS_COMPLETED,
                     ], true);
+                    $isHistoricalPreLastDm = ! $isPostSequence
+                        && $timestampPrecision !== 'estimated'
+                        && $recipient->last_dm_sent_at !== null
+                        && $sentAt->lt($recipient->last_dm_sent_at->copy()->subMinutes(2));
 
                     if ($this->isAlreadyRecordedOutboundSnippet($recipient, $campaign, $cleanSnippet)) {
                         continue;
@@ -1693,7 +1697,7 @@ class LinkedinOutreachService
 
                     $nextDmStep = $this->getNextDmStep($campaign, (int) $recipient->current_step);
                     $maxStep = $this->getMaxStep($campaign);
-                    $newStep = $isPostSequence
+                    $newStep = ($isPostSequence || $isHistoricalPreLastDm)
                         ? (int) $recipient->current_step
                         : ($nextDmStep !== null
                             ? (int) $nextDmStep['step']
@@ -1726,19 +1730,24 @@ class LinkedinOutreachService
                         'body' => $cleanSnippet,
                         'sender_handle' => $resolvedSlug,
                         'source' => OutreachActivity::SOURCE_INBOX_SYNC,
-                        'metadata' => ['timestamp_precision' => $timestampPrecision],
+                        'metadata' => [
+                            'timestamp_precision' => $timestampPrecision,
+                            ...($isHistoricalPreLastDm ? ['historical_pre_last_dm' => true] : []),
+                        ],
                         'occurred_at' => $sentAt,
                     ]);
                     if ($outActivityRes['status'] === 'created') {
                         $activitiesLoggedCount++;
                     }
 
-                    if ($isPostSequence) {
-                        $recipient->update([
-                            'last_dm_sent_at' => $recipient->last_dm_sent_at && $recipient->last_dm_sent_at->gt($sentAt)
-                                ? $recipient->last_dm_sent_at
-                                : $sentAt,
-                        ]);
+                    if ($isPostSequence || $isHistoricalPreLastDm) {
+                        if ($isPostSequence) {
+                            $recipient->update([
+                                'last_dm_sent_at' => $recipient->last_dm_sent_at && $recipient->last_dm_sent_at->gt($sentAt)
+                                    ? $recipient->last_dm_sent_at
+                                    : $sentAt,
+                            ]);
+                        }
 
                         LinkedinOutreachEvent::create([
                             'team_id' => $recipient->team_id ?? $campaign->team_id,
@@ -1753,7 +1762,7 @@ class LinkedinOutreachService
                                 'snippet' => $cleanSnippet,
                                 'sent_at' => $sentAt->toIso8601String(),
                                 'source' => LinkedinOutreachMessage::SOURCE_INBOX_SYNC,
-                                'post_sequence' => true,
+                                ...($isPostSequence ? ['post_sequence' => true] : ['historical_pre_last_dm' => true]),
                             ],
                             'occurred_at' => $sentAt,
                         ]);

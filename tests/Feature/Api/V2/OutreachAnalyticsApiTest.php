@@ -56,6 +56,13 @@ test('GET /crm/api/v2/outreach/analytics rejects unauthenticated requests', func
     $this->getJson('/crm/api/v2/outreach/analytics')->assertStatus(401);
 });
 
+test('GET /crm/api/v2/outreach/analytics returns 401 JSON without Accept header instead of 500 Route [login] not defined', function () {
+    $this->withHeaders(['Accept' => '*/*'])
+        ->get('/crm/api/v2/outreach/analytics')
+        ->assertStatus(401)
+        ->assertJsonStructure(['message']);
+});
+
 test('GET /crm/api/v2/outreach/analytics returns team-scoped funnel, rates, breakdowns, and AI telemetry', function () {
     config()->set('laravel-crm.teams', true);
 

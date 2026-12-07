@@ -619,6 +619,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
 
         $kernel = $this->app->make(Kernel::class);
         if (method_exists($kernel, 'prependToMiddlewarePriority')) {
+            $kernel->prependToMiddlewarePriority(ForceJsonResponse::class);
             $kernel->prependToMiddlewarePriority(HandleExtensionCors::class);
         }
 
