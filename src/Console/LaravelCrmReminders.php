@@ -6,7 +6,9 @@ use App\User;
 use Carbon\Carbon;
 use Illuminate\Console\Command;
 use Illuminate\Support\Composer;
+use Illuminate\Support\Facades\Schema;
 use VentureDrake\LaravelCrm\Models\Call;
+use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\Lunch;
 use VentureDrake\LaravelCrm\Models\Meeting;
 use VentureDrake\LaravelCrm\Models\Task;
@@ -14,6 +16,7 @@ use VentureDrake\LaravelCrm\Notifications\CallReminderNotification;
 use VentureDrake\LaravelCrm\Notifications\LunchReminderNotification;
 use VentureDrake\LaravelCrm\Notifications\MeetingReminderNotification;
 use VentureDrake\LaravelCrm\Notifications\TaskReminderNotification;
+use VentureDrake\LaravelCrm\Services\LinkedinOutreachService;
 use VentureDrake\LaravelCrm\Services\SettingService;
 
 class LaravelCrmReminders extends Command
@@ -139,6 +142,13 @@ class LaravelCrmReminders extends Command
                 $lunch->update([
                     'reminder_email' => 1,
                 ]);
+            }
+        }
+
+        if (Schema::hasTable((new LinkedinCampaignRecipient)->getTable())) {
+            $reclaimed = app(LinkedinOutreachService::class)->reclaimAllExpiredLeases();
+            if ($reclaimed > 0) {
+                $this->info("Reclaimed {$reclaimed} expired outreach lease(s).");
             }
         }
 

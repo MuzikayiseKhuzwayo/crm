@@ -330,3 +330,49 @@ it('displays telemetry, toggles campaign status, resets circuit breaker, and gen
     expect($index->get('generatedPlainTextToken'))->not->toBeNull()
         ->and($index->get('generatedPlainTextToken'))->toContain('|');
 });
+
+it('reclaims expired leases when viewing a campaign or running scheduled reminders', function () {
+    $campaign = LinkedinCampaign::create([
+        'name' => 'Stale Lease UI Test',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'body' => 'Connect'],
+            ['step' => 2, 'action' => 'dm', 'delay_hours' => 0, 'body' => 'DM'],
+        ],
+    ]);
+
+    $uiStale = LinkedinCampaignRecipient::create([
+        'linkedin_campaign_id' => $campaign->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/ui-stale-lease',
+        'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+        'current_step' => 1,
+        'connect_sent_at' => now()->subHours(2),
+        'connected_at' => now()->subHour(),
+        'lease_token' => 'expired-ui-token',
+        'leased_at' => now()->subMinutes(30),
+        'lease_expires_at' => now()->subMinutes(25),
+        'worker_id' => 'worker-ui',
+    ]);
+
+    Livewire::test(LinkedinCampaignShow::class, ['campaign' => $campaign])
+        ->assertSee('ui-stale-lease');
+
+    expect($uiStale->fresh()->status)->toBe(LinkedinCampaignRecipient::STATUS_CONNECTED)
+        ->and($uiStale->fresh()->lease_token)->toBeNull();
+
+    $cronStale = LinkedinCampaignRecipient::create([
+        'linkedin_campaign_id' => $campaign->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/cron-stale-lease',
+        'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+        'current_step' => 0,
+        'lease_token' => 'expired-cron-token',
+        'leased_at' => now()->subMinutes(20),
+        'lease_expires_at' => now()->subMinutes(15),
+        'worker_id' => 'worker-cron',
+    ]);
+
+    $this->artisan('laravelcrm:reminders')->assertSuccessful();
+
+    expect($cronStale->fresh()->status)->toBe(LinkedinCampaignRecipient::STATUS_QUEUED)
+        ->and($cronStale->fresh()->lease_token)->toBeNull();
+});

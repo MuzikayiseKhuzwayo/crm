@@ -1885,3 +1885,63 @@ test('completeTask derives prior_outbound_count from historical thread_messages 
         ->and($recipient->status)->toBe(LinkedinCampaignRecipient::STATUS_COMPLETED)
         ->and($nov11Activity->occurred_at->toIso8601String())->toBe('2026-11-11T07:46:00+00:00');
 });
+
+test('reclaimAllExpiredLeases reclaims stale expired leases across teams without touching active leases', function () {
+    $now = Carbon::parse('2026-12-07 16:00:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    $service = new LinkedinOutreachService;
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Lease Cleanup Campaign',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'default',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'body' => 'Connect'],
+            ['step' => 2, 'action' => 'dm', 'body' => 'DM 1', 'delay_hours' => 0],
+        ],
+    ]);
+
+    $staleConnected = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'linkedin_url' => 'https://www.linkedin.com/in/stale-connected/',
+        'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+        'current_step' => 1,
+        'connect_sent_at' => $now->copy()->subHours(4),
+        'connected_at' => $now->copy()->subHours(3),
+        'lease_token' => 'stale-tok-1',
+        'leased_at' => $now->copy()->subMinutes(90),
+        'lease_expires_at' => $now->copy()->subMinutes(85),
+        'worker_id' => 'worker-1',
+    ]);
+
+    $activeLease = LinkedinCampaignRecipient::create([
+        'team_id' => 2,
+        'linkedin_campaign_id' => $campaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'linkedin_url' => 'https://www.linkedin.com/in/active-lease/',
+        'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+        'current_step' => 0,
+        'lease_token' => 'active-tok-2',
+        'leased_at' => $now->copy()->subMinute(),
+        'lease_expires_at' => $now->copy()->addMinutes(4),
+        'worker_id' => 'worker-2',
+    ]);
+
+    $reclaimed = $service->reclaimAllExpiredLeases($now);
+
+    $staleConnected->refresh();
+    $activeLease->refresh();
+
+    expect($reclaimed)->toBe(1)
+        ->and($staleConnected->status)->toBe(LinkedinCampaignRecipient::STATUS_CONNECTED)
+        ->and($staleConnected->lease_token)->toBeNull()
+        ->and($staleConnected->lease_expires_at)->toBeNull()
+        ->and($staleConnected->worker_id)->toBeNull()
+        ->and($activeLease->status)->toBe(LinkedinCampaignRecipient::STATUS_LEASED)
+        ->and($activeLease->lease_token)->toBe('active-tok-2');
+});

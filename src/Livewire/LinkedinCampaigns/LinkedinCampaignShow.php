@@ -70,8 +70,9 @@ class LinkedinCampaignShow extends Component
 
     public string $enrollSearch = '';
 
-    public function mount(LinkedinCampaign $campaign): void
+    public function mount(LinkedinCampaign $campaign, LinkedinOutreachService $outreachService): void
     {
+        $outreachService->reclaimTeamExpiredLeases($campaign->team_id);
         $this->campaign = $campaign;
         $this->fillFormFromCampaign($campaign);
     }

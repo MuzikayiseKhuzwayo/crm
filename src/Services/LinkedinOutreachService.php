@@ -2055,6 +2055,25 @@ class LinkedinOutreachService
     }
 
     /**
+     * Reclaim any expired outreach leases across all teams (used by scheduled background maintenance).
+     */
+    public function reclaimAllExpiredLeases(?Carbon $now = null): int
+    {
+        $at = $now ?? now();
+
+        if (! LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)->expiredLeases($at)->exists()) {
+            return 0;
+        }
+
+        return DB::transaction(function () use ($at): int {
+            return $this->reclaimExpiredFromQuery(
+                LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class),
+                $at
+            );
+        });
+    }
+
+    /**
      * Resolve recipient statuses mapped to a specific outreach action for the given campaign.
      *
      * @return array<int, string>
@@ -2156,7 +2175,15 @@ class LinkedinOutreachService
 
     protected function reclaimExpiredLeases(?int $teamId, Carbon $now): int
     {
-        $expired = $this->teamRecipientsQuery($teamId)
+        return $this->reclaimExpiredFromQuery($this->teamRecipientsQuery($teamId), $now);
+    }
+
+    /**
+     * @param  Builder<LinkedinCampaignRecipient>  $baseQuery
+     */
+    protected function reclaimExpiredFromQuery(Builder $baseQuery, Carbon $now): int
+    {
+        $expired = $baseQuery
             ->expiredLeases($now)
             ->lockForUpdate()
             ->get();
