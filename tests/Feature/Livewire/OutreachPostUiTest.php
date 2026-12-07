@@ -103,3 +103,18 @@ it('filters, retries, displays live published URLs, and deletes posts in Outreac
 
     expect(OutreachPost::find($published->id))->toBeNull();
 });
+
+it('renders outreach posts index and create routes with the CRM layout and a single sidebar link', function () {
+    $this->withoutVite();
+
+    $indexResponse = $this->get(route('laravel-crm.outreach-posts.index'));
+    $indexResponse->assertOk()
+        ->assertSee('Multi-Platform Native Posting Queue');
+
+    $indexUrl = url(route('laravel-crm.outreach-posts.index'));
+    expect(substr_count($indexResponse->getContent(), 'href="'.$indexUrl.'"'))->toBe(1);
+
+    $this->get(route('laravel-crm.outreach-posts.create'))
+        ->assertOk()
+        ->assertSee('Schedule Native Post');
+});

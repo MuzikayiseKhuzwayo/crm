@@ -1119,8 +1119,6 @@ class LaravelCrmServiceProvider extends ServiceProvider
         Livewire::component('crm-linkedin-template-edit', LinkedinTemplateEdit::class);
         Livewire::component('crm-outreach-post-index', OutreachPostIndex::class);
         Livewire::component('crm-outreach-post-create', OutreachPostCreate::class);
-        Livewire::component('crm-outreach-post-index', OutreachPostIndex::class);
-        Livewire::component('crm-outreach-post-create', OutreachPostCreate::class);
         Livewire::component('crm-clicksend-connect', ClickSendConnect::class);
         Livewire::component('crm-deal-index', DealIndex::class);
         Livewire::component('crm-deal-board', DealBoard::class);

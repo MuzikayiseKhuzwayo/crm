@@ -192,10 +192,6 @@
                     <x-mary-menu-item title="Scheduled Posts" icon="o-calendar-days" link="{{ url(route('laravel-crm.outreach-posts.index')) }}" />
                 @endcan
 
-                @can('viewAny', \VentureDrake\LaravelCrm\Models\OutreachPost::class)
-                    <x-mary-menu-item title="Scheduled Posts" icon="o-calendar-days" link="{{ url(route('laravel-crm.outreach-posts.index')) }}" />
-                @endcan
-
                 @canany(['view crm activities', 'view crm tasks', 'view crm notes'])
                     <x-mary-menu-item title="{{ ucfirst(__('laravel-crm::lang.activity')) }}" icon="fas.timeline" link="{{ url(route('laravel-crm.activities.index')) }}" />
                 @endcanany
