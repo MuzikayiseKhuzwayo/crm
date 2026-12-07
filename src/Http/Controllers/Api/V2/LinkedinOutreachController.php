@@ -353,7 +353,8 @@ class LinkedinOutreachController extends ApiController
             $validated['outbound'] ?? [],
             $platform,
             $accountKey,
-            $validated['comment_replies'] ?? []
+            $validated['comment_replies'] ?? [],
+            $validated['accepted_names'] ?? []
         );
 
         $commentRepliesUnlocked = (int) ($counts['comment_replies_unlocked'] ?? 0);

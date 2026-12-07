@@ -809,3 +809,81 @@ test('POST linkedin/limits applies account-wide limits to draft campaigns as wel
         ->and($draftCampaign->fresh()->daily_dm_limit)->toBe(200)
         ->and($completedCampaign->fresh()->weekly_connect_limit)->toBe(80);
 });
+
+test('POST outreach/inbox/sync matches recently accepted connect_sent recipients by accepted_names and ignores ambiguous duplicates', function () {
+    $user = linkedinApiUser();
+    $headers = linkedinApiHeaders($user);
+    $campaign = makeActiveCampaign();
+
+    $uniquePerson = Person::create(['first_name' => 'Jose', 'last_name' => 'Garcia']);
+    $uniqueRecipient = makeDueRecipient($campaign, [
+        'person_id' => $uniquePerson->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/jose-garcia-macro/',
+        'normalized_linkedin_slug' => 'jose-garcia-macro',
+        'normalized_handle' => 'jose-garcia-macro',
+        'status' => LinkedinCampaignRecipient::STATUS_CONNECT_SENT,
+        'current_step' => 1,
+        'connect_sent_at' => now()->subHours(6),
+        'next_action_at' => null,
+    ]);
+
+    $dupPersonA = Person::create(['first_name' => 'Alex', 'last_name' => 'Smith']);
+    $dupRecipientA = makeDueRecipient($campaign, [
+        'person_id' => $dupPersonA->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/alex-smith-1/',
+        'normalized_linkedin_slug' => 'alex-smith-1',
+        'normalized_handle' => 'alex-smith-1',
+        'status' => LinkedinCampaignRecipient::STATUS_CONNECT_SENT,
+        'current_step' => 1,
+        'connect_sent_at' => now()->subHours(5),
+        'next_action_at' => null,
+    ]);
+
+    $dupPersonB = Person::create(['first_name' => 'Alex', 'last_name' => 'Smith']);
+    $dupRecipientB = makeDueRecipient($campaign, [
+        'person_id' => $dupPersonB->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/alex-smith-2/',
+        'normalized_linkedin_slug' => 'alex-smith-2',
+        'normalized_handle' => 'alex-smith-2',
+        'status' => LinkedinCampaignRecipient::STATUS_CONNECT_SENT,
+        'current_step' => 1,
+        'connect_sent_at' => now()->subHours(4),
+        'next_action_at' => null,
+    ]);
+
+    $replyPerson = Person::create(['first_name' => 'Nadia', 'last_name' => 'Khumalo']);
+    $replyRecipient = makeDueRecipient($campaign, [
+        'person_id' => $replyPerson->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/nadia-khumalo/',
+        'normalized_linkedin_slug' => 'nadia-khumalo',
+        'normalized_handle' => 'nadia-khumalo',
+        'status' => LinkedinCampaignRecipient::STATUS_CONNECTED,
+        'current_step' => 1,
+        'connect_sent_at' => now()->subDay(),
+        'connected_at' => now()->subHours(12),
+    ]);
+
+    $response = $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/outreach/inbox/sync', [
+            'platform' => 'linkedin',
+            'accepted_slugs' => [],
+            'accepted_names' => ['José García, CFA', 'Alex Smith'],
+            'replies' => [
+                [
+                    'participant_name' => 'Nadia Khumalo',
+                    'snippet' => 'Happy to chat this week!',
+                ],
+            ],
+            'outbound' => [],
+        ])
+        ->assertOk();
+
+    expect($response->json('data.accepted'))->toBe(1)
+        ->and($response->json('data.replied'))->toBe(1)
+        ->and($uniqueRecipient->fresh()->status)->toBe(LinkedinCampaignRecipient::STATUS_CONNECTED)
+        ->and($uniqueRecipient->fresh()->connected_at)->not->toBeNull()
+        ->and($uniqueRecipient->fresh()->next_action_at)->not->toBeNull()
+        ->and($dupRecipientA->fresh()->status)->toBe(LinkedinCampaignRecipient::STATUS_CONNECT_SENT)
+        ->and($dupRecipientB->fresh()->status)->toBe(LinkedinCampaignRecipient::STATUS_CONNECT_SENT)
+        ->and($replyRecipient->fresh()->status)->toBe(LinkedinCampaignRecipient::STATUS_REPLIED);
+});
