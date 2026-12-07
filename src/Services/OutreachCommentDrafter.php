@@ -2,16 +2,23 @@
 
 namespace VentureDrake\LaravelCrm\Services;
 
-use Illuminate\Support\Facades\Http;
 use Throwable;
 use VentureDrake\LaravelCrm\Contracts\OutreachCommentDrafterInterface;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
+use VentureDrake\LaravelCrm\Services\Ai\OutreachLlmClient;
 
 class OutreachCommentDrafter implements OutreachCommentDrafterInterface
 {
     public const MAX_COMMENT_LENGTH = 280;
+
+    protected OutreachLlmClient $llmClient;
+
+    public function __construct(?OutreachLlmClient $llmClient = null)
+    {
+        $this->llmClient = $llmClient ?? new OutreachLlmClient;
+    }
 
     public function draft(
         LinkedinCampaignRecipient $recipient,
@@ -37,14 +44,17 @@ class OutreachCommentDrafter implements OutreachCommentDrafterInterface
             'post_url' => trim((string) ($postUrl ?? '')),
         ];
 
-        $provider = strtolower((string) config('laravel-crm.outreach_ai.provider', 'gemini'));
-        $apiKey = trim((string) (config('laravel-crm.outreach_ai.api_key') ?? ''));
-
-        if ($apiKey !== '') {
+        if ($this->llmClient->isConfigured()) {
             try {
-                $liveDraft = $provider === 'openai'
-                    ? $this->callOpenAi($apiKey, $persona, $postText, $leadContext)
-                    : $this->callGemini($apiKey, $persona, $postText, $leadContext);
+                $isReplyBridge = str_contains($postText, '[Reply to @');
+                $liveDraft = $this->llmClient->chatText(
+                    $this->buildSystemPrompt($persona, $leadContext['platform'], $isReplyBridge),
+                    $this->buildUserPrompt($postText, $leadContext),
+                    [
+                        'temperature' => 0.5,
+                        'max_tokens' => 120,
+                    ]
+                );
 
                 if ($liveDraft !== null && trim($liveDraft) !== '') {
                     return [
@@ -54,7 +64,7 @@ class OutreachCommentDrafter implements OutreachCommentDrafterInterface
                     ];
                 }
             } catch (Throwable) {
-                // Fall back deterministically when external LLM provider is unavailable.
+                // Fall back deterministically when LLM provider is unavailable.
             }
         }
 
@@ -131,74 +141,6 @@ class OutreachCommentDrafter implements OutreachCommentDrafterInterface
         $parts[] = 'Reply with only the comment text (<= 280 chars).';
 
         return implode("\n", $parts);
-    }
-
-    /**
-     * @param  array<string, string>  $leadContext
-     */
-    protected function callGemini(string $apiKey, string $persona, string $postText, array $leadContext): ?string
-    {
-        $model = (string) config('laravel-crm.outreach_ai.model', 'gemini-2.5-flash');
-        $baseUrl = rtrim((string) (config('laravel-crm.outreach_ai.base_url') ?: 'https://generativelanguage.googleapis.com/v1beta'), '/');
-        $timeout = max(3, (int) config('laravel-crm.outreach_ai.timeout_seconds', 15));
-
-        $url = "{$baseUrl}/models/{$model}:generateContent?key=".urlencode($apiKey);
-
-        $isReplyBridge = str_contains($postText, '[Reply to @');
-        $response = Http::timeout($timeout)->post($url, [
-            'systemInstruction' => [
-                'parts' => [['text' => $this->buildSystemPrompt($persona, $leadContext['platform'] ?? '', $isReplyBridge)]],
-            ],
-            'contents' => [
-                [
-                    'role' => 'user',
-                    'parts' => [['text' => $this->buildUserPrompt($postText, $leadContext)]],
-                ],
-            ],
-            'generationConfig' => [
-                'temperature' => 0.5,
-                'maxOutputTokens' => 120,
-            ],
-        ]);
-
-        if (! $response->successful()) {
-            return null;
-        }
-
-        $text = data_get($response->json(), 'candidates.0.content.parts.0.text');
-
-        return is_string($text) ? trim($text) : null;
-    }
-
-    /**
-     * @param  array<string, string>  $leadContext
-     */
-    protected function callOpenAi(string $apiKey, string $persona, string $postText, array $leadContext): ?string
-    {
-        $model = (string) config('laravel-crm.outreach_ai.model', 'gpt-4o-mini');
-        $baseUrl = rtrim((string) (config('laravel-crm.outreach_ai.base_url') ?: 'https://api.openai.com/v1'), '/');
-        $timeout = max(3, (int) config('laravel-crm.outreach_ai.timeout_seconds', 15));
-        $isReplyBridge = str_contains($postText, '[Reply to @');
-
-        $response = Http::timeout($timeout)
-            ->withToken($apiKey)
-            ->post("{$baseUrl}/chat/completions", [
-                'model' => $model,
-                'temperature' => 0.5,
-                'max_tokens' => 120,
-                'messages' => [
-                    ['role' => 'system', 'content' => $this->buildSystemPrompt($persona, $leadContext['platform'] ?? '', $isReplyBridge)],
-                    ['role' => 'user', 'content' => $this->buildUserPrompt($postText, $leadContext)],
-                ],
-            ]);
-
-        if (! $response->successful()) {
-            return null;
-        }
-
-        $text = data_get($response->json(), 'choices.0.message.content');
-
-        return is_string($text) ? trim($text) : null;
     }
 
     /**

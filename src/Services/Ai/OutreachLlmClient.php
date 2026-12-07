@@ -1,0 +1,346 @@
+<?php
+
+namespace VentureDrake\LaravelCrm\Services\Ai;
+
+use Illuminate\Support\Facades\Http;
+use Throwable;
+
+class OutreachLlmClient
+{
+    public const PROVIDER_LOCAL_OPENAI = 'local_openai';
+
+    public const PROVIDER_OPENAI = 'openai';
+
+    public const PROVIDER_GEMINI = 'gemini';
+
+    public const DEFAULT_LOCAL_BASE_URL = 'http://127.0.0.1:8080/v1';
+
+    public const DEFAULT_LOCAL_MODEL = 'Qwen3-4B-Instruct-2507-Q4_0';
+
+    public const HEALTH_CHECK_TIMEOUT_SECONDS = 2;
+
+    public function provider(): string
+    {
+        $provider = strtolower(trim((string) config('laravel-crm.outreach_ai.provider', self::PROVIDER_LOCAL_OPENAI)));
+
+        return in_array($provider, [self::PROVIDER_LOCAL_OPENAI, self::PROVIDER_OPENAI, self::PROVIDER_GEMINI], true)
+            ? $provider
+            : self::PROVIDER_LOCAL_OPENAI;
+    }
+
+    public function model(): string
+    {
+        $configured = trim((string) (config('laravel-crm.outreach_ai.model') ?? ''));
+
+        if ($configured !== '') {
+            return $configured;
+        }
+
+        return match ($this->provider()) {
+            self::PROVIDER_OPENAI => 'gpt-4o-mini',
+            self::PROVIDER_GEMINI => 'gemini-2.5-flash',
+            default => self::DEFAULT_LOCAL_MODEL,
+        };
+    }
+
+    public function baseUrl(): string
+    {
+        $configured = trim((string) (config('laravel-crm.outreach_ai.base_url') ?? ''));
+
+        if ($configured !== '') {
+            return rtrim($configured, '/');
+        }
+
+        return match ($this->provider()) {
+            self::PROVIDER_OPENAI => 'https://api.openai.com/v1',
+            self::PROVIDER_GEMINI => 'https://generativelanguage.googleapis.com/v1beta',
+            default => self::DEFAULT_LOCAL_BASE_URL,
+        };
+    }
+
+    public function apiKey(): string
+    {
+        return trim((string) (config('laravel-crm.outreach_ai.api_key') ?? ''));
+    }
+
+    public function isConfigured(): bool
+    {
+        $apiKey = $this->apiKey();
+
+        if ($this->provider() === self::PROVIDER_LOCAL_OPENAI) {
+            return $this->isLocalhostUrl($this->baseUrl()) || $apiKey !== '';
+        }
+
+        return $apiKey !== '';
+    }
+
+    /**
+     * @param  array<string, mixed>  $options
+     */
+    public function chatText(string $system, string $user, array $options = []): ?string
+    {
+        if (! $this->isConfigured()) {
+            return null;
+        }
+
+        $timeout = max(2, (int) ($options['timeout_seconds'] ?? config('laravel-crm.outreach_ai.timeout_seconds', 15)));
+        $temperature = (float) ($options['temperature'] ?? 0.5);
+        $maxTokens = (int) ($options['max_tokens'] ?? 256);
+
+        try {
+            $raw = match ($this->provider()) {
+                self::PROVIDER_GEMINI => $this->callGemini($system, $user, $temperature, $maxTokens, $timeout),
+                self::PROVIDER_OPENAI => $this->callOpenAiCompatible($system, $user, $temperature, $maxTokens, $timeout, true),
+                default => $this->callOpenAiCompatible($system, $user, $temperature, $maxTokens, $timeout, false),
+            };
+        } catch (Throwable) {
+            return null;
+        }
+
+        if (! is_string($raw)) {
+            return null;
+        }
+
+        $cleaned = $this->stripThinkBlocks($raw);
+
+        return $cleaned !== '' ? $cleaned : null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $options
+     * @return array<mixed>|null
+     */
+    public function chatJson(string $system, string $user, array $options = []): ?array
+    {
+        $text = $this->chatText($system, $user, $options);
+
+        if ($text === null) {
+            return null;
+        }
+
+        return $this->extractJson($text);
+    }
+
+    /**
+     * @return array{provider: string, model: string, reachable: bool, latency_ms: int|null}
+     */
+    public function healthCheck(): array
+    {
+        $provider = $this->provider();
+        $model = $this->model();
+
+        if ($provider !== self::PROVIDER_LOCAL_OPENAI) {
+            return [
+                'provider' => $provider,
+                'model' => $model,
+                'reachable' => false,
+                'latency_ms' => null,
+            ];
+        }
+
+        $baseUrl = $this->baseUrl();
+        $rootUrl = $this->resolveRootUrl($baseUrl);
+        $apiKey = $this->apiKey();
+        $start = hrtime(true);
+
+        try {
+            $healthRequest = Http::timeout(self::HEALTH_CHECK_TIMEOUT_SECONDS);
+            if ($apiKey !== '') {
+                $healthRequest = $healthRequest->withToken($apiKey);
+            }
+
+            $healthResponse = $healthRequest->get("{$rootUrl}/health");
+            $latencyMs = (int) round((hrtime(true) - $start) / 1_000_000);
+
+            if (! $healthResponse->successful()) {
+                return [
+                    'provider' => $provider,
+                    'model' => $model,
+                    'reachable' => false,
+                    'latency_ms' => $latencyMs,
+                ];
+            }
+
+            $resolvedModel = $model;
+
+            try {
+                $modelsRequest = Http::timeout(self::HEALTH_CHECK_TIMEOUT_SECONDS);
+                if ($apiKey !== '') {
+                    $modelsRequest = $modelsRequest->withToken($apiKey);
+                }
+
+                $modelsResponse = $modelsRequest->get("{$baseUrl}/models");
+                if ($modelsResponse->successful()) {
+                    $liveModel = data_get($modelsResponse->json(), 'data.0.id');
+                    if (is_string($liveModel) && trim($liveModel) !== '') {
+                        $resolvedModel = trim($liveModel);
+                    }
+                }
+            } catch (Throwable) {
+                // Keep configured model when /v1/models lookup fails.
+            }
+
+            return [
+                'provider' => $provider,
+                'model' => $resolvedModel,
+                'reachable' => true,
+                'latency_ms' => $latencyMs,
+            ];
+        } catch (Throwable) {
+            return [
+                'provider' => $provider,
+                'model' => $model,
+                'reachable' => false,
+                'latency_ms' => null,
+            ];
+        }
+    }
+
+    protected function callOpenAiCompatible(
+        string $system,
+        string $user,
+        float $temperature,
+        int $maxTokens,
+        int $timeout,
+        bool $requireApiKey
+    ): ?string {
+        $apiKey = $this->apiKey();
+
+        if ($requireApiKey && $apiKey === '') {
+            return null;
+        }
+
+        $request = Http::timeout($timeout);
+
+        if ($apiKey !== '') {
+            $request = $request->withToken($apiKey);
+        }
+
+        $response = $request->post("{$this->baseUrl()}/chat/completions", [
+            'model' => $this->model(),
+            'temperature' => $temperature,
+            'max_tokens' => $maxTokens,
+            'messages' => [
+                ['role' => 'system', 'content' => $system],
+                ['role' => 'user', 'content' => $user],
+            ],
+        ]);
+
+        if (! $response->successful()) {
+            return null;
+        }
+
+        $content = data_get($response->json(), 'choices.0.message.content');
+
+        return is_string($content) ? $content : null;
+    }
+
+    protected function callGemini(
+        string $system,
+        string $user,
+        float $temperature,
+        int $maxTokens,
+        int $timeout
+    ): ?string {
+        $apiKey = $this->apiKey();
+
+        if ($apiKey === '') {
+            return null;
+        }
+
+        $url = "{$this->baseUrl()}/models/{$this->model()}:generateContent?key=".urlencode($apiKey);
+
+        $response = Http::timeout($timeout)->post($url, [
+            'systemInstruction' => [
+                'parts' => [['text' => $system]],
+            ],
+            'contents' => [
+                [
+                    'role' => 'user',
+                    'parts' => [['text' => $user]],
+                ],
+            ],
+            'generationConfig' => [
+                'temperature' => $temperature,
+                'maxOutputTokens' => $maxTokens,
+            ],
+        ]);
+
+        if (! $response->successful()) {
+            return null;
+        }
+
+        $text = data_get($response->json(), 'candidates.0.content.parts.0.text');
+
+        return is_string($text) ? $text : null;
+    }
+
+    protected function stripThinkBlocks(string $text): string
+    {
+        $stripped = (string) preg_replace('/<think>.*?<\/think>/is', '', $text);
+        $stripped = (string) preg_replace('/<think>.*\z/is', '', $stripped);
+
+        return trim($stripped);
+    }
+
+    /**
+     * @return array<mixed>|null
+     */
+    protected function extractJson(string $text): ?array
+    {
+        $candidate = trim($text);
+
+        if (preg_match('/```(?:json)?\s*(.*?)\s*```/is', $candidate, $matches) === 1) {
+            $candidate = trim($matches[1]);
+        }
+
+        $decoded = json_decode($candidate, true);
+        if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
+            return $decoded;
+        }
+
+        $firstBrace = strpos($candidate, '{');
+        $firstBracket = strpos($candidate, '[');
+
+        if ($firstBrace !== false && ($firstBracket === false || $firstBrace < $firstBracket)) {
+            $lastBrace = strrpos($candidate, '}');
+            if ($lastBrace !== false && $lastBrace > $firstBrace) {
+                $decoded = json_decode(substr($candidate, $firstBrace, $lastBrace - $firstBrace + 1), true);
+                if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
+                    return $decoded;
+                }
+            }
+        } elseif ($firstBracket !== false) {
+            $lastBracket = strrpos($candidate, ']');
+            if ($lastBracket !== false && $lastBracket > $firstBracket) {
+                $decoded = json_decode(substr($candidate, $firstBracket, $lastBracket - $firstBracket + 1), true);
+                if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
+                    return $decoded;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    protected function isLocalhostUrl(string $url): bool
+    {
+        $host = strtolower((string) parse_url($url, PHP_URL_HOST));
+        $host = trim($host, '[]');
+
+        return in_array($host, ['127.0.0.1', 'localhost', '::1'], true);
+    }
+
+    protected function resolveRootUrl(string $baseUrl): string
+    {
+        $parts = parse_url($baseUrl);
+
+        if (! is_array($parts) || empty($parts['scheme']) || empty($parts['host'])) {
+            return rtrim(preg_replace('#/v1/?$#i', '', $baseUrl) ?: $baseUrl, '/');
+        }
+
+        $port = isset($parts['port']) ? ':'.$parts['port'] : '';
+
+        return "{$parts['scheme']}://{$parts['host']}{$port}";
+    }
+}

@@ -362,19 +362,21 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | Multi-Platform Outreach AI Comment Drafter
+    | Multi-Platform Outreach & Sovereign AI Provider
     |--------------------------------------------------------------------------
     |
-    | Provider settings for /crm/api/v2/outreach/draft-comment. Falls back
-    | deterministically when api_key is not configured.
+    | Provider settings for self-hosted and cloud LLM inference (outreach
+    | comment drafting, ICP scoring, reply triage). Defaults to `local_openai`
+    | targeting dubstrata-llm.service on localhost with $0 token cost and no
+    | API key required. Falls back deterministically when unreachable.
     |
     */
 
     'outreach_ai' => [
-        'provider' => env('LARAVEL_CRM_OUTREACH_AI_PROVIDER', 'gemini'),
+        'provider' => env('LARAVEL_CRM_OUTREACH_AI_PROVIDER', 'local_openai'),
         'api_key' => env('LARAVEL_CRM_OUTREACH_AI_API_KEY', env('GEMINI_API_KEY')),
-        'model' => env('LARAVEL_CRM_OUTREACH_AI_MODEL', env('GEMINI_MODEL', 'gemini-2.5-flash')),
-        'base_url' => env('LARAVEL_CRM_OUTREACH_AI_BASE_URL'),
+        'model' => env('LARAVEL_CRM_OUTREACH_AI_MODEL', 'Qwen3-4B-Instruct-2507-Q4_0'),
+        'base_url' => env('LARAVEL_CRM_OUTREACH_AI_BASE_URL', 'http://127.0.0.1:8080/v1'),
         'timeout_seconds' => env('LARAVEL_CRM_OUTREACH_AI_TIMEOUT', 15),
     ],
 

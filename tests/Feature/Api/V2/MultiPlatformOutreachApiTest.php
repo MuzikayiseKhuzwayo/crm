@@ -227,8 +227,10 @@ test('/crm/api/v2/outreach/draft-comment uses mocked LLM provider and falls back
         'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
     ]);
 
-    // 1. Fallback when no API key is configured
+    // 1. Fallback when no API key is configured for cloud provider
+    config()->set('laravel-crm.outreach_ai.provider', 'gemini');
     config()->set('laravel-crm.outreach_ai.api_key', '');
+    config()->set('laravel-crm.outreach_ai.base_url', '');
 
     $fallbackResp = $this->postJson('/crm/api/v2/outreach/draft-comment', [
         'recipient_external_id' => $recipient->external_id,

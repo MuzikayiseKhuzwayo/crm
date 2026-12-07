@@ -6,6 +6,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\Task;
+use VentureDrake\LaravelCrm\Services\Ai\OutreachLlmClient;
 use VentureDrake\LaravelCrm\Services\LeadStatusAutomationService;
 use VentureDrake\LaravelCrm\Services\SalesPlaybookService;
 use VentureDrake\LaravelCrm\Services\SystemCheckService;
@@ -121,7 +122,7 @@ class AutomationController extends ApiController
     /**
      * Retrieve system health and diagnostic telemetry.
      */
-    public function health(SystemCheckService $systemCheckService): JsonResponse
+    public function health(SystemCheckService $systemCheckService, OutreachLlmClient $llmClient): JsonResponse
     {
         $alerts = $systemCheckService->check();
 
@@ -130,6 +131,7 @@ class AutomationController extends ApiController
             'timestamp' => now()->toIso8601String(),
             'alerts_count' => count($alerts),
             'alerts' => $alerts,
+            'self_hosted_ai' => $llmClient->healthCheck(),
         ]);
     }
 }
