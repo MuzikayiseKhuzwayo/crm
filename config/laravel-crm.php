@@ -377,7 +377,7 @@ return [
         'api_key' => env('LARAVEL_CRM_OUTREACH_AI_API_KEY', env('GEMINI_API_KEY')),
         'model' => env('LARAVEL_CRM_OUTREACH_AI_MODEL', 'Qwen3-4B-Instruct-2507-Q4_0'),
         'base_url' => env('LARAVEL_CRM_OUTREACH_AI_BASE_URL', 'http://127.0.0.1:8080/v1'),
-        'timeout_seconds' => env('LARAVEL_CRM_OUTREACH_AI_TIMEOUT', 15),
+        'timeout_seconds' => env('LARAVEL_CRM_OUTREACH_AI_TIMEOUT', 30),
     ],
 
     'outreach_posts' => [
