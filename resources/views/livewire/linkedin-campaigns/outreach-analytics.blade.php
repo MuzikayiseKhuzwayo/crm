@@ -82,7 +82,7 @@
                         @endif
                     </span>
                     @if($aiEngine['zero_leakage'])
-                        <span class="badge badge-success badge-xs text-white font-medium">Zero-Leakage</span>
+                        <span class="badge badge-success badge-xs font-medium">Zero-Leakage</span>
                     @endif
                 </div>
 
@@ -108,7 +108,7 @@
                             type="button"
                             wire:click="setRange('{{ $opt['id'] }}')"
                             aria-pressed="{{ $range === $opt['id'] ? 'true' : 'false' }}"
-                            class="btn btn-sm join-item {{ $range === $opt['id'] ? 'btn-primary text-white' : 'btn-outline border-base-300' }}"
+                            class="btn btn-sm join-item {{ $range === $opt['id'] ? 'bg-base-content text-base-100 border-base-content hover:bg-base-content/90' : 'btn-outline border-base-300' }}"
                         >
                             {{ $opt['label'] }}
                         </button>
@@ -169,7 +169,7 @@
                             {{ $aiEngine['reachable'] && $aiEngine['latency_ms'] !== null ? $aiEngine['latency_ms'].' ms' : ($aiEngine['reachable'] ? 'Online' : 'Offline') }}
                         </span>
                         @if($aiEngine['zero_leakage'])
-                            <span class="badge badge-success badge-xs text-white">Zero-Leakage</span>
+                            <span class="badge badge-success badge-xs font-medium">Zero-Leakage</span>
                         @endif
                     </div>
 
@@ -179,7 +179,7 @@
                                 type="button"
                                 wire:click="setRange('{{ $opt['id'] }}')"
                                 aria-pressed="{{ $range === $opt['id'] ? 'true' : 'false' }}"
-                                class="btn btn-xs join-item {{ $range === $opt['id'] ? 'btn-primary text-white' : 'btn-outline border-base-300' }}"
+                                class="btn btn-xs join-item {{ $range === $opt['id'] ? 'bg-base-content text-base-100 border-base-content hover:bg-base-content/90' : 'btn-outline border-base-300' }}"
                             >
                                 {{ $opt['label'] }}
                             </button>
@@ -220,7 +220,7 @@
 
         <div class="rounded-xl border border-base-300 bg-base-100 p-4">
             <div class="text-xs font-medium text-base-content/75">Meeting Booking Rate</div>
-            <div class="mt-1 text-2xl font-semibold tabular-nums text-success">
+            <div class="mt-1 text-2xl font-semibold tabular-nums text-emerald-700 [[data-theme=dark]_&]:text-emerald-400">
                 {{ number_format((float) $rates['booking_rate_of_contacted_pct'], 1) }}%
             </div>
             <div class="mt-1 text-xs tabular-nums text-base-content/70">
@@ -311,12 +311,12 @@
                             @foreach($byPlatform as $row)
                                 @php
                                     $platformBadge = match ($row['platform']) {
-                                        'skool' => 'badge-secondary text-white',
-                                        'x' => 'badge-neutral text-white',
-                                        'instagram' => 'badge-accent text-white',
-                                        'facebook' => 'badge-info text-white',
+                                        'skool' => 'bg-purple-700 text-white border-purple-700',
+                                        'x' => 'bg-slate-800 text-white border-slate-800',
+                                        'instagram' => 'bg-pink-700 text-white border-pink-700',
+                                        'facebook' => 'bg-blue-700 text-white border-blue-700',
                                         'email' => 'badge-warning',
-                                        default => 'badge-primary text-white',
+                                        default => 'bg-sky-700 text-white border-sky-700',
                                     };
                                 @endphp
                                 <tr class="hover:bg-base-200/40">
@@ -332,7 +332,7 @@
                                     <td class="text-right">{{ number_format($row['replied']) }}</td>
                                     <td class="text-right font-medium">{{ number_format((float) $row['reply_rate_pct'], 1) }}%</td>
                                     <td class="text-right">{{ number_format((float) $row['positive_reply_rate_pct'], 1) }}%</td>
-                                    <td class="text-right font-semibold {{ $row['meetings_booked'] > 0 ? 'text-success' : '' }}">
+                                    <td class="text-right font-semibold {{ $row['meetings_booked'] > 0 ? 'text-emerald-700 [[data-theme=dark]_&]:text-emerald-400' : '' }}">
                                         {{ number_format($row['meetings_booked']) }}
                                     </td>
                                     <td class="text-right font-medium">{{ number_format((float) $row['booking_rate_of_contacted_pct'], 1) }}%</td>
@@ -384,12 +384,12 @@
                                 @foreach($byCampaign as $row)
                                     @php
                                         $platformBadge = match ($row['platform']) {
-                                            'skool' => 'badge-secondary text-white',
-                                            'x' => 'badge-neutral text-white',
-                                            'instagram' => 'badge-accent text-white',
-                                            'facebook' => 'badge-info text-white',
+                                            'skool' => 'bg-purple-700 text-white border-purple-700',
+                                            'x' => 'bg-slate-800 text-white border-slate-800',
+                                            'instagram' => 'bg-pink-700 text-white border-pink-700',
+                                            'facebook' => 'bg-blue-700 text-white border-blue-700',
                                             'email' => 'badge-warning',
-                                            default => 'badge-primary text-white',
+                                            default => 'bg-sky-700 text-white border-sky-700',
                                         };
                                     @endphp
                                     <tr class="hover:bg-base-200/40">
@@ -417,7 +417,7 @@
                                         <td class="text-right">{{ number_format($row['replied']) }}</td>
                                         <td class="text-right font-medium">{{ number_format((float) $row['reply_rate_pct'], 1) }}%</td>
                                         <td class="text-right">{{ number_format((float) $row['positive_reply_rate_pct'], 1) }}%</td>
-                                        <td class="text-right font-semibold {{ $row['meetings_booked'] > 0 ? 'text-success' : '' }}">
+                                        <td class="text-right font-semibold {{ $row['meetings_booked'] > 0 ? 'text-emerald-700 [[data-theme=dark]_&]:text-emerald-400' : '' }}">
                                             {{ number_format($row['meetings_booked']) }}
                                         </td>
                                         <td class="text-right font-medium">{{ number_format((float) $row['booking_rate_of_contacted_pct'], 1) }}%</td>

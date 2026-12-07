@@ -44,9 +44,17 @@ class OutreachAnalytics extends Component
         }
     }
 
+    /** @var array<int, string> */
+    protected const ALLOWED_RANGES = [
+        OutreachAnalyticsService::RANGE_7D,
+        OutreachAnalyticsService::RANGE_30D,
+        OutreachAnalyticsService::RANGE_90D,
+        OutreachAnalyticsService::RANGE_ALL,
+    ];
+
     public function setRange(string $range): void
     {
-        if (in_array($range, OutreachAnalyticsService::RANGES, true)) {
+        if (in_array($range, self::ALLOWED_RANGES, true)) {
             $this->range = $range;
         }
     }
@@ -58,7 +66,7 @@ class OutreachAnalytics extends Component
 
     public function resetFilters(): void
     {
-        $this->range = OutreachAnalyticsService::RANGE_ALL;
+        $this->range = 'all';
         $this->platform = '';
         $this->campaignId = '';
     }
@@ -66,7 +74,7 @@ class OutreachAnalytics extends Component
     /**
      * @return array<int, array{id: string, name: string}>
      */
-    public function platformOptions(): array
+    protected function platformOptions(): array
     {
         return [
             ['id' => 'linkedin', 'name' => 'LinkedIn'],
@@ -81,13 +89,13 @@ class OutreachAnalytics extends Component
     /**
      * @return array<int, array{id: string, label: string}>
      */
-    public function rangeOptions(): array
+    protected function rangeOptions(): array
     {
         return [
-            ['id' => OutreachAnalyticsService::RANGE_7D, 'label' => '7d'],
-            ['id' => OutreachAnalyticsService::RANGE_30D, 'label' => '30d'],
-            ['id' => OutreachAnalyticsService::RANGE_90D, 'label' => '90d'],
-            ['id' => OutreachAnalyticsService::RANGE_ALL, 'label' => 'All'],
+            ['id' => '7d', 'label' => '7d'],
+            ['id' => '30d', 'label' => '30d'],
+            ['id' => '90d', 'label' => '90d'],
+            ['id' => 'all', 'label' => 'All'],
         ];
     }
 
