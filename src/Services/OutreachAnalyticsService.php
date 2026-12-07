@@ -42,7 +42,8 @@ class OutreachAnalyticsService
     ];
 
     public function __construct(
-        protected OutreachLlmClient $llmClient
+        protected OutreachLlmClient $llmClient,
+        protected ?OutreachReplyTriageService $replyTriage = null
     ) {}
 
     /**
@@ -205,7 +206,25 @@ class OutreachAnalyticsService
             'by_campaign' => $byCampaign,
             'by_platform' => $byPlatform,
             'ai_engine' => $includeAiHealth ? $this->aiEngineStatus() : $this->staticAiEngineStatus(),
+            'reply_autonomy' => $this->replyAutonomyMetrics(),
         ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    protected function replyAutonomyMetrics(): array
+    {
+        $teamId = null;
+        if (config('laravel-crm.teams') && auth()->check()) {
+            $user = auth()->user();
+            $resolved = $user->currentTeam->id ?? $user->current_team_id ?? $user->current_crm_team_id ?? null;
+            $teamId = $resolved !== null ? (int) $resolved : null;
+        }
+
+        $service = $this->replyTriage ?? app(OutreachReplyTriageService::class);
+
+        return $service->approvalMetrics($teamId);
     }
 
     /**

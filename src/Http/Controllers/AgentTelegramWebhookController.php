@@ -9,6 +9,7 @@ use VentureDrake\LaravelCrm\Services\Agent\CrmHeartbeatService;
 use VentureDrake\LaravelCrm\Services\Agent\CrmToolsService;
 use VentureDrake\LaravelCrm\Services\Agent\GeminiAgentService;
 use VentureDrake\LaravelCrm\Services\Agent\TelegramBotService;
+use VentureDrake\LaravelCrm\Services\OutreachReplyTriageService;
 
 class AgentTelegramWebhookController extends Controller
 {
@@ -20,7 +21,8 @@ class AgentTelegramWebhookController extends Controller
         TelegramBotService $telegram,
         GeminiAgentService $gemini,
         CrmHeartbeatService $heartbeat,
-        CrmToolsService $tools
+        CrmToolsService $tools,
+        OutreachReplyTriageService $replyTriage
     ): JsonResponse {
         $update = $request->all();
 
@@ -81,6 +83,15 @@ class AgentTelegramWebhookController extends Controller
             $chatId = $callback['message']['chat']['id'] ?? null;
             $messageId = $callback['message']['message_id'] ?? null;
             $data = $callback['data'] ?? '';
+
+            if ($chatId && str_starts_with($data, 'reply_draft:')) {
+                $replyResult = $replyTriage->handleTelegramCallback($data, $chatId, $messageId);
+                if ($callbackId) {
+                    $telegram->answerCallbackQuery($callbackId, $replyResult['toast'] ?? 'Updated');
+                }
+
+                return response()->json(['ok' => true]);
+            }
 
             if ($chatId && (
                 $data === 'agent_mode_menu'

@@ -1,0 +1,586 @@
+<?php
+
+namespace VentureDrake\LaravelCrm\Services;
+
+use Illuminate\Support\Facades\DB;
+use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
+use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
+use VentureDrake\LaravelCrm\Models\LinkedinOutreachEvent;
+use VentureDrake\LaravelCrm\Models\LinkedinOutreachMessage;
+use VentureDrake\LaravelCrm\Models\OutreachReplyDraft;
+use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
+use VentureDrake\LaravelCrm\Services\Agent\TelegramBotService;
+use VentureDrake\LaravelCrm\Services\Ai\OutreachLlmClient;
+
+class OutreachReplyTriageService
+{
+    public const MODE_HITL = 'hitl';
+
+    public const MODE_AUTONOMOUS = 'autonomous';
+
+    protected const UNSUBSCRIBE_PATTERN = '/\b(unsubscribe|opt[\s-]?out|do not contact|don\'t contact|stop messaging|remove me|take me off|leave me alone|not interested.*remove)\b/i';
+
+    protected const PRICING_LEGAL_PATTERN = '/\b(custom pricing|enterprise pricing|volume discount|discount|contract|nda|msa|sla|legal|terms of service|terms and conditions|gdpr|compliance|lawyer|attorney|procurement)\b/i';
+
+    protected const ANGRY_SENTIMENT_PATTERN = '/\b(spam|spamming|scam|scammer|report you|reported|harass|harassment|block you|blocked|fuck|shit|bullshit|bs|annoying|stop emailing|stop spamming)\b/i';
+
+    public function __construct(
+        protected OutreachLlmClient $llmClient,
+        protected TelegramBotService $telegram
+    ) {}
+
+    public function autonomyMode(): string
+    {
+        $mode = strtolower(trim((string) config('laravel-crm.outreach_ai.reply_autonomy_mode', self::MODE_HITL)));
+
+        return $mode === self::MODE_AUTONOMOUS ? self::MODE_AUTONOMOUS : self::MODE_HITL;
+    }
+
+    public function confidenceThreshold(): float
+    {
+        $threshold = (float) config('laravel-crm.outreach_ai.reply_confidence_threshold', 0.88);
+
+        return max(0.0, min(1.0, $threshold));
+    }
+
+    public function autonomyUnlockRate(): float
+    {
+        $rate = (float) config('laravel-crm.outreach_ai.reply_autonomy_unlock_rate', 0.95);
+
+        return max(0.0, min(1.0, $rate));
+    }
+
+    /**
+     * Triage a new inbound prospect reply, apply deterministic guardrails, persist an
+     * OutreachReplyDraft idempotently, and route through Graduated Autonomy.
+     */
+    public function triageInboundReply(
+        LinkedinCampaignRecipient $recipient,
+        string $inboundText,
+        ?string $inboundMessageHash = null
+    ): OutreachReplyDraft {
+        $cleanText = trim($inboundText);
+        $hash = $inboundMessageHash ?: LinkedinOutreachMessage::computeContentHash($cleanText);
+
+        $existing = OutreachReplyDraft::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->where('recipient_id', $recipient->id)
+            ->where('inbound_message_hash', $hash)
+            ->first();
+
+        if ($existing) {
+            return $existing;
+        }
+
+        $recipient->loadMissing(['campaign', 'lead.person', 'lead.organization', 'person']);
+        $campaign = $recipient->campaign;
+        $platform = strtolower((string) ($recipient->platform ?: $campaign?->effectivePlatform() ?: LinkedinCampaign::PLATFORM_LINKEDIN));
+
+        $llmResult = $this->classifyAndDraft($recipient, $campaign, $cleanText);
+
+        $intent = $this->normalizeIntent((string) ($llmResult['intent'] ?? OutreachReplyDraft::INTENT_QUESTION));
+        $confidence = $this->normalizeConfidence($llmResult['confidence'] ?? 0.0);
+        $requiresEscalation = (bool) ($llmResult['requires_escalation'] ?? false);
+        $escalationReason = isset($llmResult['escalation_reason']) && is_string($llmResult['escalation_reason'])
+            ? trim($llmResult['escalation_reason'])
+            : null;
+        $draftText = isset($llmResult['draft_text']) && is_string($llmResult['draft_text'])
+            ? trim($llmResult['draft_text'])
+            : null;
+
+        if ($llmResult === null) {
+            $requiresEscalation = true;
+            $escalationReason = $escalationReason ?: 'llm_unavailable';
+            $confidence = 0.0;
+        }
+
+        // Hard deterministic guardrail 1: UNSUBSCRIBE -> immediate suppression, zero reply drafted.
+        if ($intent === OutreachReplyDraft::INTENT_UNSUBSCRIBE || preg_match(self::UNSUBSCRIBE_PATTERN, $cleanText) === 1) {
+            $intent = OutreachReplyDraft::INTENT_UNSUBSCRIBE;
+            $draftText = null;
+            $requiresEscalation = false;
+            $escalationReason = null;
+
+            return DB::transaction(function () use ($recipient, $campaign, $platform, $hash, $cleanText, $confidence): OutreachReplyDraft {
+                $draft = OutreachReplyDraft::create([
+                    'team_id' => $recipient->team_id ?? $campaign?->team_id,
+                    'recipient_id' => $recipient->id,
+                    'campaign_id' => $recipient->linkedin_campaign_id,
+                    'lead_id' => $recipient->lead_id,
+                    'platform' => $platform,
+                    'inbound_message_hash' => $hash,
+                    'inbound_text' => $cleanText,
+                    'intent' => OutreachReplyDraft::INTENT_UNSUBSCRIBE,
+                    'confidence' => $confidence,
+                    'requires_escalation' => false,
+                    'escalation_reason' => null,
+                    'draft_text' => null,
+                    'status' => OutreachReplyDraft::STATUS_DISCARDED,
+                    'approval_outcome' => OutreachReplyDraft::STATUS_DISCARDED,
+                    'model_used' => $this->llmClient->model(),
+                    'metadata' => ['suppressed' => true],
+                ]);
+
+                $this->suppressUnsubscribedRecipient($recipient, $campaign, $platform);
+
+                return $draft;
+            });
+        }
+
+        // Hard deterministic guardrail 2: pricing/legal, angry sentiment, or low confidence forces escalation.
+        $threshold = $this->confidenceThreshold();
+        if (preg_match(self::PRICING_LEGAL_PATTERN, $cleanText) === 1) {
+            $requiresEscalation = true;
+            $escalationReason = $escalationReason ?: 'custom_pricing_or_legal';
+        } elseif (preg_match(self::ANGRY_SENTIMENT_PATTERN, $cleanText) === 1) {
+            $requiresEscalation = true;
+            $escalationReason = $escalationReason ?: 'angry_sentiment';
+        } elseif ($confidence < $threshold) {
+            $requiresEscalation = true;
+            $escalationReason = $escalationReason ?: 'low_confidence';
+        }
+
+        $mode = $this->autonomyMode();
+        $canAutoQueue = $mode === self::MODE_AUTONOMOUS
+            && ! $requiresEscalation
+            && $confidence >= $threshold
+            && in_array($intent, OutreachReplyDraft::SAFE_AUTONOMOUS_INTENTS, true)
+            && $draftText !== null
+            && $draftText !== '';
+
+        $status = $canAutoQueue
+            ? OutreachReplyDraft::STATUS_AUTO_QUEUED
+            : ($requiresEscalation ? OutreachReplyDraft::STATUS_ESCALATED : OutreachReplyDraft::STATUS_PENDING_HITL);
+
+        $approvalOutcome = match ($status) {
+            OutreachReplyDraft::STATUS_AUTO_QUEUED => OutreachReplyDraft::STATUS_AUTO_QUEUED,
+            OutreachReplyDraft::STATUS_ESCALATED => OutreachReplyDraft::STATUS_ESCALATED,
+            default => null,
+        };
+
+        $draft = OutreachReplyDraft::create([
+            'team_id' => $recipient->team_id ?? $campaign?->team_id,
+            'recipient_id' => $recipient->id,
+            'campaign_id' => $recipient->linkedin_campaign_id,
+            'lead_id' => $recipient->lead_id,
+            'platform' => $platform,
+            'inbound_message_hash' => $hash,
+            'inbound_text' => $cleanText,
+            'intent' => $intent,
+            'confidence' => $confidence,
+            'requires_escalation' => $requiresEscalation,
+            'escalation_reason' => $escalationReason,
+            'draft_text' => $draftText !== '' ? $draftText : null,
+            'status' => $status,
+            'approval_outcome' => $approvalOutcome,
+            'model_used' => $this->llmClient->model(),
+            'approved_at' => $canAutoQueue ? now() : null,
+        ]);
+
+        if ($canAutoQueue) {
+            $this->queueDraftOnRecipient($draft, $recipient);
+            $this->sendTelegramFyi($draft, $recipient);
+        } else {
+            $this->sendTelegramApprovalCard($draft, $recipient);
+        }
+
+        return $draft;
+    }
+
+    /**
+     * Approve a reply draft (unedited or edited) and queue it for outbound execution by the worker.
+     */
+    public function approveDraft(OutreachReplyDraft $draft, ?string $editedText = null): OutreachReplyDraft
+    {
+        $recipient = $draft->recipient()->withoutGlobalScope(BelongsToTeamsScope::class)->first();
+
+        $trimmedEdit = $editedText !== null ? trim($editedText) : null;
+        $isEdited = $trimmedEdit !== null
+            && $trimmedEdit !== ''
+            && $trimmedEdit !== trim((string) $draft->draft_text);
+
+        $finalText = $isEdited ? $trimmedEdit : trim((string) $draft->draft_text);
+        $newStatus = $isEdited
+            ? OutreachReplyDraft::STATUS_EDITED_APPROVED
+            : OutreachReplyDraft::STATUS_APPROVED;
+
+        $draft->update([
+            'draft_text' => $finalText,
+            'status' => $newStatus,
+            'approval_outcome' => $newStatus,
+            'requires_escalation' => false,
+            'approved_at' => now(),
+        ]);
+
+        if ($recipient && $finalText !== '') {
+            $this->queueDraftOnRecipient($draft, $recipient);
+        }
+
+        return $draft->fresh();
+    }
+
+    /**
+     * Escalate a reply draft to human takeover and clear any pending auto-send queue marker.
+     */
+    public function escalateDraft(OutreachReplyDraft $draft, ?string $reason = null): OutreachReplyDraft
+    {
+        $draft->update([
+            'status' => OutreachReplyDraft::STATUS_ESCALATED,
+            'approval_outcome' => OutreachReplyDraft::STATUS_ESCALATED,
+            'requires_escalation' => true,
+            'escalation_reason' => $reason ?: ($draft->escalation_reason ?: 'human_escalated'),
+        ]);
+
+        $recipient = $draft->recipient()->withoutGlobalScope(BelongsToTeamsScope::class)->first();
+        if ($recipient) {
+            $this->clearQueuedDraftFromRecipient($draft, $recipient);
+        }
+
+        return $draft->fresh();
+    }
+
+    /**
+     * Discard a reply draft without sending.
+     */
+    public function discardDraft(OutreachReplyDraft $draft): OutreachReplyDraft
+    {
+        $draft->update([
+            'status' => OutreachReplyDraft::STATUS_DISCARDED,
+            'approval_outcome' => OutreachReplyDraft::STATUS_DISCARDED,
+        ]);
+
+        $recipient = $draft->recipient()->withoutGlobalScope(BelongsToTeamsScope::class)->first();
+        if ($recipient) {
+            $this->clearQueuedDraftFromRecipient($draft, $recipient);
+        }
+
+        return $draft->fresh();
+    }
+
+    /**
+     * Handle Telegram inline button callbacks for reply drafts:
+     * reply_draft:approve:{id}, reply_draft:escalate:{id}, reply_draft:discard:{id}.
+     *
+     * @return array{handled: bool, toast: string, draft: ?OutreachReplyDraft}|null
+     */
+    public function handleTelegramCallback(string $data, string|int $chatId, ?int $messageId = null): ?array
+    {
+        if (! preg_match('/^reply_draft:(approve|escalate|discard):(\d+)$/', trim($data), $matches)) {
+            return null;
+        }
+
+        $action = $matches[1];
+        $draftId = (int) $matches[2];
+
+        $draft = OutreachReplyDraft::withoutGlobalScope(BelongsToTeamsScope::class)->find($draftId);
+        if (! $draft) {
+            return [
+                'handled' => true,
+                'toast' => 'Reply draft not found.',
+                'draft' => null,
+            ];
+        }
+
+        $recipient = $draft->recipient()->withoutGlobalScope(BelongsToTeamsScope::class)->first();
+
+        [$updated, $badge, $toast] = match ($action) {
+            'approve' => [$this->approveDraft($draft), '✅ Approved & Queued for Worker', 'Approved & queued for sending'],
+            'escalate' => [$this->escalateDraft($draft, 'telegram_escalated'), '🚨 Escalated to Human', 'Escalated for human takeover'],
+            'discard' => [$this->discardDraft($draft), '🗑 Discarded', 'Reply draft discarded'],
+        };
+
+        $cardText = $this->formatTelegramCard($updated, $recipient, $badge);
+
+        if ($messageId) {
+            $edited = $this->telegram->editMessageText($chatId, $messageId, $cardText, ['inline_keyboard' => []]);
+            if (! $edited) {
+                $this->telegram->sendMessage($chatId, $cardText);
+            }
+        } else {
+            $this->telegram->sendMessage($chatId, $cardText);
+        }
+
+        return [
+            'handled' => true,
+            'toast' => $toast,
+            'draft' => $updated,
+        ];
+    }
+
+    /**
+     * Compute live Graduated Autonomy approval rate metrics toward the 95% unlock gate.
+     *
+     * Formula: approved / (approved + edited_approved + escalated)
+     * Uses persistent `approval_outcome` so sent drafts remain counted accurately.
+     *
+     * @return array<string, mixed>
+     */
+    public function approvalMetrics(?int $teamId = null): array
+    {
+        $query = OutreachReplyDraft::withoutGlobalScope(BelongsToTeamsScope::class);
+        if ($teamId !== null) {
+            $query->where('team_id', $teamId);
+        }
+
+        $rows = $query->get(['status', 'approval_outcome']);
+
+        $approved = 0;
+        $editedApproved = 0;
+        $escalated = 0;
+        $autoQueued = 0;
+        $pendingHitl = 0;
+        $sent = 0;
+        $discarded = 0;
+
+        foreach ($rows as $row) {
+            $outcome = $row->approval_outcome ?: $row->status;
+
+            if ($outcome === OutreachReplyDraft::STATUS_APPROVED) {
+                $approved++;
+            } elseif ($outcome === OutreachReplyDraft::STATUS_EDITED_APPROVED) {
+                $editedApproved++;
+            } elseif ($outcome === OutreachReplyDraft::STATUS_ESCALATED) {
+                $escalated++;
+            } elseif ($outcome === OutreachReplyDraft::STATUS_AUTO_QUEUED) {
+                $autoQueued++;
+            }
+
+            if ($row->status === OutreachReplyDraft::STATUS_PENDING_HITL) {
+                $pendingHitl++;
+            } elseif ($row->status === OutreachReplyDraft::STATUS_SENT) {
+                $sent++;
+            } elseif ($row->status === OutreachReplyDraft::STATUS_DISCARDED) {
+                $discarded++;
+            }
+        }
+
+        $denominator = $approved + $editedApproved + $escalated;
+        $ratio = $denominator > 0 ? ($approved / $denominator) : 0.0;
+        $unlockRate = $this->autonomyUnlockRate();
+
+        return [
+            'autonomy_mode' => $this->autonomyMode(),
+            'approved_count' => $approved,
+            'edited_approved_count' => $editedApproved,
+            'escalated_count' => $escalated,
+            'auto_queued_count' => $autoQueued,
+            'pending_hitl_count' => $pendingHitl,
+            'sent_count' => $sent,
+            'discarded_count' => $discarded,
+            'reviewed_total' => $denominator,
+            'unedited_approval_ratio' => round($ratio, 4),
+            'unedited_approval_rate' => round($ratio * 100, 1),
+            'unlock_threshold_percent' => round($unlockRate * 100, 1),
+            'autonomy_unlocked' => $denominator > 0 && $ratio >= $unlockRate,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    protected function classifyAndDraft(
+        LinkedinCampaignRecipient $recipient,
+        ?LinkedinCampaign $campaign,
+        string $inboundText
+    ): ?array {
+        $prospectName = trim((string) ($recipient->person?->name ?? $recipient->lead?->person?->name ?? $recipient->resolvedNormalizedHandle() ?? 'Prospect'));
+        $leadTitle = trim((string) ($recipient->lead?->title ?? ''));
+        $leadDescription = trim((string) ($recipient->lead?->description ?? ''));
+        $companyName = trim((string) ($recipient->lead?->organization?->name ?? ''));
+
+        $threadHistory = LinkedinOutreachMessage::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->where('linkedin_campaign_recipient_id', $recipient->id)
+            ->orderBy('occurred_at', 'desc')
+            ->limit(10)
+            ->get()
+            ->reverse()
+            ->map(function (LinkedinOutreachMessage $msg): string {
+                $who = $msg->direction === LinkedinOutreachMessage::DIRECTION_OUTBOUND ? 'You' : 'Prospect';
+
+                return "{$who}: ".trim((string) $msg->body_snippet);
+            })
+            ->implode("\n");
+
+        $knowledgeSnippet = trim((string) config('laravel-crm.outreach_ai.reply_knowledge_snippet', ''));
+        $bookingUrl = trim((string) config('laravel-crm.outreach_ai.reply_booking_url', ''));
+
+        $system = <<<'PROMPT'
+You are a B2B outbound sales reply triage & drafting assistant.
+Classify the prospect's latest reply into EXACTLY ONE intent enum:
+- INTERESTED: wants to talk, see a demo, learn more, or book a call
+- QUESTION: asks a factual question about the product, deployment, or process
+- OBJECTION: raises pushback (timing, budget, existing team/tool, skepticism)
+- REFERRAL: points to another colleague or decision maker
+- OOO: out of office / vacation / travel auto-reply
+- UNSUBSCRIBE: asks to stop messaging, opt out, or be removed
+
+Rules:
+- If UNSUBSCRIBE, set draft_text to null and requires_escalation to false.
+- Set requires_escalation=true if the prospect asks for custom pricing, discounts, legal/NDA/contract terms, shows anger/hostility, or if you are not highly confident.
+- Keep draft_text concise (1-3 short sentences), natural, human, and grounded ONLY in the approved knowledge snippet and booking link provided.
+- Return STRICT JSON ONLY with keys: intent, confidence (0.0-1.0), requires_escalation (bool), escalation_reason (string|null), draft_text (string|null).
+PROMPT;
+
+        $userParts = [
+            "Prospect: {$prospectName}",
+            $leadTitle !== '' ? "Lead/Role: {$leadTitle}" : null,
+            $companyName !== '' ? "Company: {$companyName}" : null,
+            $leadDescription !== '' ? "Context: {$leadDescription}" : null,
+            $campaign ? "Campaign: {$campaign->name} ({$campaign->effectivePlatform()})" : null,
+            $knowledgeSnippet !== '' ? "Approved Offer/FAQ Knowledge:\n{$knowledgeSnippet}" : null,
+            $bookingUrl !== '' ? "Booking Link: {$bookingUrl}" : null,
+            $threadHistory !== '' ? "Recent Thread History:\n{$threadHistory}" : null,
+            "Latest Prospect Reply:\n{$inboundText}",
+        ];
+
+        $userPrompt = implode("\n\n", array_filter($userParts));
+
+        return $this->llmClient->chatJson($system, $userPrompt, [
+            'temperature' => 0.2,
+            'max_tokens' => 400,
+        ]);
+    }
+
+    protected function normalizeIntent(string $raw): string
+    {
+        $upper = strtoupper(trim($raw));
+
+        return in_array($upper, OutreachReplyDraft::INTENTS, true)
+            ? $upper
+            : OutreachReplyDraft::INTENT_QUESTION;
+    }
+
+    protected function normalizeConfidence(mixed $raw): float
+    {
+        if (! is_numeric($raw)) {
+            return 0.0;
+        }
+
+        $value = (float) $raw;
+        if ($value > 1.0 && $value <= 100.0) {
+            $value /= 100.0;
+        }
+
+        return round(max(0.0, min(1.0, $value)), 4);
+    }
+
+    protected function suppressUnsubscribedRecipient(
+        LinkedinCampaignRecipient $recipient,
+        ?LinkedinCampaign $campaign,
+        string $platform
+    ): void {
+        $metadata = is_array($recipient->metadata) ? $recipient->metadata : [];
+        unset($metadata['pending_reply_draft_id'], $metadata['pending_reply_text']);
+        $metadata['unsubscribed_at'] = now()->toIso8601String();
+
+        $recipient->update([
+            'status' => LinkedinCampaignRecipient::STATUS_SKIPPED,
+            'next_action_at' => null,
+            'lease_token' => null,
+            'leased_at' => null,
+            'lease_expires_at' => null,
+            'worker_id' => null,
+            'last_error_code' => 'unsubscribed',
+            'last_error_message' => 'Prospect requested unsubscribe / do not contact.',
+            'metadata' => $metadata,
+        ]);
+
+        if ($recipient->lead) {
+            $recipient->lead->update([
+                'relay_status' => 'disqualified',
+            ]);
+        }
+
+        LinkedinOutreachEvent::create([
+            'team_id' => $recipient->team_id ?? $campaign?->team_id,
+            'linkedin_campaign_id' => $recipient->linkedin_campaign_id,
+            'linkedin_campaign_recipient_id' => $recipient->id,
+            'platform' => $platform,
+            'account_key' => $campaign?->effectiveAccountKey() ?? 'default',
+            'action' => LinkedinOutreachEvent::ACTION_SKIPPED,
+            'step' => (int) $recipient->current_step,
+            'payload' => ['error_code' => 'unsubscribed'],
+            'occurred_at' => now(),
+        ]);
+    }
+
+    protected function queueDraftOnRecipient(OutreachReplyDraft $draft, LinkedinCampaignRecipient $recipient): void
+    {
+        $metadata = is_array($recipient->metadata) ? $recipient->metadata : [];
+        $metadata['pending_reply_draft_id'] = $draft->id;
+        $metadata['pending_reply_text'] = $draft->draft_text;
+
+        $recipient->update([
+            'metadata' => $metadata,
+        ]);
+    }
+
+    protected function clearQueuedDraftFromRecipient(OutreachReplyDraft $draft, LinkedinCampaignRecipient $recipient): void
+    {
+        $metadata = is_array($recipient->metadata) ? $recipient->metadata : [];
+        if (($metadata['pending_reply_draft_id'] ?? null) === $draft->id) {
+            unset($metadata['pending_reply_draft_id'], $metadata['pending_reply_text']);
+            $recipient->update([
+                'metadata' => $metadata,
+            ]);
+        }
+    }
+
+    protected function sendTelegramApprovalCard(OutreachReplyDraft $draft, LinkedinCampaignRecipient $recipient): void
+    {
+        $header = $draft->requires_escalation
+            ? '🚨 *Reply Needs Human Review (Escalated)*'
+            : '💬 *New Prospect Reply — Approval Needed*';
+
+        $text = $this->formatTelegramCard($draft, $recipient, $header);
+
+        $replyMarkup = [
+            'inline_keyboard' => [
+                [
+                    ['text' => '✅ Approve & Queue', 'callback_data' => "reply_draft:approve:{$draft->id}"],
+                    ['text' => '🚨 Escalate to Human', 'callback_data' => "reply_draft:escalate:{$draft->id}"],
+                    ['text' => '🗑 Discard', 'callback_data' => "reply_draft:discard:{$draft->id}"],
+                ],
+            ],
+        ];
+
+        $this->telegram->sendAlertToAdmin($text, $replyMarkup);
+    }
+
+    protected function sendTelegramFyi(OutreachReplyDraft $draft, LinkedinCampaignRecipient $recipient): void
+    {
+        $text = $this->formatTelegramCard($draft, $recipient, '⚡ *Autonomous Reply Auto-Queued (FYI)*');
+
+        $this->telegram->sendAlertToAdmin($text);
+    }
+
+    protected function formatTelegramCard(
+        OutreachReplyDraft $draft,
+        ?LinkedinCampaignRecipient $recipient,
+        string $header
+    ): string {
+        $prospect = $recipient?->person?->name
+            ?? $recipient?->lead?->person?->name
+            ?? $recipient?->resolvedNormalizedHandle()
+            ?? "Recipient #{$draft->recipient_id}";
+        $platform = strtoupper((string) $draft->platform);
+        $confidencePct = round(((float) $draft->confidence) * 100, 1);
+
+        $lines = [
+            $header,
+            "*Prospect:* {$prospect} ({$platform})",
+            "*Intent:* `{$draft->intent}` ({$confidencePct}%)",
+        ];
+
+        if ($draft->escalation_reason) {
+            $lines[] = "*Escalation:* `{$draft->escalation_reason}`";
+        }
+
+        $lines[] = "\n*Inbound:*\n> {$draft->inbound_text}";
+
+        if ($draft->draft_text) {
+            $lines[] = "\n*Drafted Reply:*\n{$draft->draft_text}";
+        }
+
+        return implode("\n", $lines);
+    }
+}

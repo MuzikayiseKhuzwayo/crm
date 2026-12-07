@@ -7,6 +7,7 @@ use VentureDrake\LaravelCrm\Services\Agent\CrmHeartbeatService;
 use VentureDrake\LaravelCrm\Services\Agent\CrmToolsService;
 use VentureDrake\LaravelCrm\Services\Agent\GeminiAgentService;
 use VentureDrake\LaravelCrm\Services\Agent\TelegramBotService;
+use VentureDrake\LaravelCrm\Services\OutreachReplyTriageService;
 
 class LaravelCrmAgentTelegramPoll extends Command
 {
@@ -31,7 +32,8 @@ class LaravelCrmAgentTelegramPoll extends Command
         TelegramBotService $telegram,
         GeminiAgentService $gemini,
         CrmHeartbeatService $heartbeat,
-        CrmToolsService $tools
+        CrmToolsService $tools,
+        OutreachReplyTriageService $replyTriage
     ): int {
         $this->info('Starting Telegram Bot Polling service...');
 
@@ -56,7 +58,7 @@ class LaravelCrmAgentTelegramPoll extends Command
                 if (isset($update['message'])) {
                     $this->processMessage($update['message'], $telegram, $gemini, $tools);
                 } elseif (isset($update['callback_query'])) {
-                    $this->processCallbackQuery($update['callback_query'], $telegram, $gemini, $heartbeat);
+                    $this->processCallbackQuery($update['callback_query'], $telegram, $gemini, $heartbeat, $replyTriage);
                 }
             }
 
@@ -155,7 +157,8 @@ class LaravelCrmAgentTelegramPoll extends Command
         array $callback,
         TelegramBotService $telegram,
         GeminiAgentService $gemini,
-        CrmHeartbeatService $heartbeat
+        CrmHeartbeatService $heartbeat,
+        OutreachReplyTriageService $replyTriage
     ): void {
         $callbackId = $callback['id'];
         $chatId = $callback['message']['chat']['id'] ?? null;
@@ -167,6 +170,14 @@ class LaravelCrmAgentTelegramPoll extends Command
         }
 
         $this->line("[CALLBACK] {$data} from {$chatId}");
+
+        if (str_starts_with($data, 'reply_draft:')) {
+            $replyResult = $replyTriage->handleTelegramCallback($data, $chatId, $messageId);
+            $telegram->answerCallbackQuery($callbackId, $replyResult['toast'] ?? 'Updated');
+            $this->info("💬 Processed reply draft callback: {$data}");
+
+            return;
+        }
 
         if (
             $data === 'agent_mode_menu'

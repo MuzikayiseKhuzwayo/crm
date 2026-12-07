@@ -16,6 +16,7 @@ use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachAnalyticsController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachAssetController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachIngestController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachPostController;
+use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachReplyDraftController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\PersonController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\ProductController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\PurchaseOrderController;
@@ -159,6 +160,16 @@ Route::middleware(['auth:sanctum', 'crm-api', 'laravel-crm.api.team'])->group(fu
         ->name('laravel-crm.api.v2.outreach.draft_comment');
     Route::post('outreach/comments/draft', [LinkedinOutreachController::class, 'draftComment'])
         ->name('laravel-crm.api.v2.outreach.comments.draft');
+
+    // Autonomous Inbound Reply Triage & Graduated Autonomy APIs
+    Route::get('outreach/reply-drafts', [OutreachReplyDraftController::class, 'index'])
+        ->name('laravel-crm.api.v2.outreach.reply_drafts.index');
+    Route::post('outreach/reply-drafts/{draft}/approve', [OutreachReplyDraftController::class, 'approve'])
+        ->name('laravel-crm.api.v2.outreach.reply_drafts.approve');
+    Route::post('outreach/reply-drafts/{draft}/escalate', [OutreachReplyDraftController::class, 'escalate'])
+        ->name('laravel-crm.api.v2.outreach.reply_drafts.escalate');
+    Route::post('outreach/reply-drafts/{draft}/discard', [OutreachReplyDraftController::class, 'discard'])
+        ->name('laravel-crm.api.v2.outreach.reply_drafts.discard');
 
     // Multi-Platform Lead Ingest & Campaign Provisioning APIs
     Route::get('outreach/metadata', [OutreachIngestController::class, 'metadata'])

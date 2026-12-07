@@ -1,0 +1,40 @@
+<?php
+
+namespace VentureDrake\LaravelCrm\Jobs;
+
+use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Foundation\Bus\Dispatchable;
+use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\SerializesModels;
+use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
+use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
+use VentureDrake\LaravelCrm\Services\OutreachReplyTriageService;
+
+class ProcessInboundOutreachReplyJob implements ShouldQueue
+{
+    use Dispatchable;
+    use InteractsWithQueue;
+    use Queueable;
+    use SerializesModels;
+
+    public int $tries = 3;
+
+    public function __construct(
+        public int $recipientId,
+        public string $inboundText,
+        public ?string $inboundMessageHash = null
+    ) {}
+
+    public function handle(OutreachReplyTriageService $triageService): void
+    {
+        $recipient = LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->find($this->recipientId);
+
+        if (! $recipient) {
+            return;
+        }
+
+        $triageService->triageInboundReply($recipient, $this->inboundText, $this->inboundMessageHash);
+    }
+}

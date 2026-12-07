@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Ramsey\Uuid\Uuid;
 use RuntimeException;
+use VentureDrake\LaravelCrm\Jobs\ProcessInboundOutreachReplyJob;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
@@ -16,6 +17,7 @@ use VentureDrake\LaravelCrm\Models\LinkedinOutreachEvent;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachMessage;
 use VentureDrake\LaravelCrm\Models\LinkedinTemplate;
 use VentureDrake\LaravelCrm\Models\OutreachActivity;
+use VentureDrake\LaravelCrm\Models\OutreachReplyDraft;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\Pipeline;
 use VentureDrake\LaravelCrm\Models\PipelineStage;
@@ -294,6 +296,22 @@ class LinkedinOutreachService
             }
 
             $safetyCache = [];
+
+            if ($normalizedFilter === null || $normalizedFilter === 'dm') {
+                $replyTask = $this->claimNextQueuedReplyTask(
+                    $teamId,
+                    $activeCampaigns,
+                    $workerId,
+                    $leaseSeconds,
+                    $now,
+                    $safetyCache
+                );
+
+                if ($replyTask !== null) {
+                    return $replyTask;
+                }
+            }
+
             $allowedCampaignStatuses = [];
 
             foreach ($activeCampaigns as $campaign) {
@@ -495,6 +513,14 @@ class LinkedinOutreachService
         DB::transaction(function () use ($recipient, $result): void {
             $now = now();
             $campaign = $this->resolveCampaign($recipient);
+            $recipientMetadata = is_array($recipient->metadata) ? $recipient->metadata : [];
+
+            if (! empty($recipientMetadata['pending_reply_draft_id'])) {
+                $this->completeQueuedReplyTask($recipient, $campaign, $result, $now);
+
+                return;
+            }
+
             $executedStep = $this->getNextStep($campaign, (int) $recipient->current_step);
 
             $taskStep = (int) ($result['step'] ?? $executedStep['step'] ?? ($recipient->current_step + 1));
@@ -1522,6 +1548,14 @@ class LinkedinOutreachService
                                 ],
                                 'occurred_at' => $repliedAt,
                             ]);
+
+                            if ($snippet !== '') {
+                                ProcessInboundOutreachReplyJob::dispatch(
+                                    $recipient->id,
+                                    $snippet,
+                                    LinkedinOutreachMessage::computeContentHash($snippet)
+                                )->afterCommit();
+                            }
                         }
 
                         continue;
@@ -1573,6 +1607,14 @@ class LinkedinOutreachService
                     }
 
                     $this->syncLeadStageForOutreachEvent($recipient, 'replied');
+
+                    if ($snippet !== '') {
+                        ProcessInboundOutreachReplyJob::dispatch(
+                            $recipient->id,
+                            $snippet,
+                            LinkedinOutreachMessage::computeContentHash($snippet)
+                        )->afterCommit();
+                    }
 
                     $repliedCount++;
                 }
@@ -2121,8 +2163,235 @@ class LinkedinOutreachService
         return $expired->count();
     }
 
+    /**
+     * Claim the oldest approved/auto-queued AI reply draft for an active campaign and
+     * return a standard `dm` worker task payload.
+     *
+     * @param  Collection<int, LinkedinCampaign>  $activeCampaigns
+     * @param  array<string, array<string, mixed>>  $safetyCache
+     * @return array<string, mixed>|null
+     */
+    protected function claimNextQueuedReplyTask(
+        ?int $teamId,
+        Collection $activeCampaigns,
+        string $workerId,
+        int $leaseSeconds,
+        Carbon $now,
+        array &$safetyCache
+    ): ?array {
+        $campaignIds = $activeCampaigns->keys()->all();
+        if (empty($campaignIds)) {
+            return null;
+        }
+
+        $draftQuery = OutreachReplyDraft::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->when($teamId !== null, fn (Builder $q) => $q->where('team_id', $teamId))
+            ->whereIn('campaign_id', $campaignIds)
+            ->whereIn('status', OutreachReplyDraft::QUEUED_FOR_SEND_STATUSES)
+            ->whereNotNull('draft_text')
+            ->where('draft_text', '!=', '')
+            ->orderBy('approved_at', 'asc')
+            ->orderBy('id', 'asc')
+            ->limit(25);
+
+        if (DB::connection()->getDriverName() === 'sqlite') {
+            $draftQuery->lockForUpdate();
+        } else {
+            $draftQuery->lock('for update skip locked');
+        }
+
+        $drafts = $draftQuery->get();
+
+        foreach ($drafts as $draft) {
+            /** @var LinkedinCampaign|null $campaign */
+            $campaign = $activeCampaigns->get($draft->campaign_id);
+            if (! $campaign) {
+                continue;
+            }
+
+            $recipient = LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->find($draft->recipient_id);
+
+            if (! $recipient || in_array($recipient->status, [
+                LinkedinCampaignRecipient::STATUS_LEASED,
+                LinkedinCampaignRecipient::STATUS_SKIPPED,
+                LinkedinCampaignRecipient::STATUS_FAILED,
+            ], true)) {
+                continue;
+            }
+
+            $cacheKey = $campaign->id.':dm';
+            if (! array_key_exists($cacheKey, $safetyCache)) {
+                $safetyCache[$cacheKey] = $this->safetyGovernor->evaluate($campaign, 'dm', $now);
+            }
+
+            if (! $safetyCache[$cacheKey]['allowed']) {
+                continue;
+            }
+
+            $leaseToken = (string) Str::uuid();
+            $metadata = is_array($recipient->metadata) ? $recipient->metadata : [];
+            $metadata['pending_reply_draft_id'] = $draft->id;
+            $metadata['pending_reply_text'] = $draft->draft_text;
+            $metadata['pre_lease_status'] = $recipient->status;
+
+            $recipient->update([
+                'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+                'lease_token' => $leaseToken,
+                'leased_at' => $now,
+                'lease_expires_at' => $now->copy()->addSeconds($leaseSeconds),
+                'worker_id' => $workerId,
+                'metadata' => $metadata,
+            ]);
+
+            $campaign->last_worker_heartbeat_at = $now;
+            $campaign->saveQuietly();
+
+            $lead = $this->resolveLead($recipient);
+            [$personName, $companyName] = $this->resolveRecipientNames($recipient, $lead);
+            $taskStep = max(1, (int) $recipient->current_step);
+            $outboundCount = $this->countOutboundMessages($recipient);
+
+            return [
+                'recipient_external_id' => $recipient->external_id,
+                'lease_token' => $leaseToken,
+                'platform' => $campaign->effectivePlatform(),
+                'account_key' => $campaign->effectiveAccountKey(),
+                'brand_persona' => $campaign->brand_persona,
+                'community_url' => $campaign->community_url,
+                'profile_url' => $recipient->resolvedProfileUrl(),
+                'target_url' => null,
+                'action' => 'dm',
+                'action_config' => ['is_ai_reply' => true, 'reply_draft_id' => $draft->id],
+                'step' => $taskStep,
+                'linkedin_url' => $recipient->linkedin_url,
+                'message_body' => (string) $draft->draft_text,
+                'person_name' => $personName,
+                'company_name' => $companyName,
+                'lead_stage' => $lead?->pipelineStage?->name,
+                'outbound_messages_count' => $outboundCount,
+                'step_messages' => [],
+                'metadata' => array_merge($metadata, [
+                    'reply_draft_id' => $draft->id,
+                    'reply_draft_external_id' => $draft->external_id,
+                    'is_ai_reply' => true,
+                ]),
+            ];
+        }
+
+        return null;
+    }
+
+    /**
+     * Complete a leased AI reply draft task without restarting the cold outreach sequence.
+     *
+     * @param  array<string, mixed>  $result
+     */
+    protected function completeQueuedReplyTask(
+        LinkedinCampaignRecipient $recipient,
+        LinkedinCampaign $campaign,
+        array $result,
+        Carbon $now
+    ): void {
+        $metadata = is_array($recipient->metadata) ? $recipient->metadata : [];
+        $draftId = (int) ($metadata['pending_reply_draft_id'] ?? 0);
+        $draft = $draftId > 0
+            ? OutreachReplyDraft::withoutGlobalScope(BelongsToTeamsScope::class)->find($draftId)
+            : null;
+
+        $sentText = trim((string) ($result['sent_text'] ?? $result['message_body'] ?? $result['message'] ?? $draft?->draft_text ?? ''));
+        $platform = $campaign->effectivePlatform();
+        $accountKey = $campaign->effectiveAccountKey();
+        $stepNumber = max(1, (int) $recipient->current_step);
+
+        if ($draft) {
+            $draft->update([
+                'status' => OutreachReplyDraft::STATUS_SENT,
+                'sent_at' => $now,
+            ]);
+        }
+
+        if ($sentText !== '') {
+            $this->recordMessageIfUnseen(
+                $recipient,
+                $campaign,
+                LinkedinOutreachMessage::DIRECTION_OUTBOUND,
+                LinkedinOutreachMessage::SOURCE_WORKER,
+                $sentText,
+                $stepNumber,
+                $now
+            );
+        }
+
+        LinkedinOutreachEvent::create([
+            'team_id' => $recipient->team_id ?? $campaign->team_id,
+            'linkedin_campaign_id' => $campaign->id,
+            'linkedin_campaign_recipient_id' => $recipient->id,
+            'platform' => $platform,
+            'account_key' => $accountKey,
+            'action' => LinkedinOutreachEvent::ACTION_DM_SENT,
+            'step' => $stepNumber,
+            'payload' => array_merge($result, [
+                'is_ai_reply' => true,
+                'reply_draft_id' => $draft?->id,
+            ]),
+            'occurred_at' => $now,
+        ]);
+
+        $campaign->increment('dms_sent_count');
+
+        unset($metadata['pending_reply_draft_id'], $metadata['pending_reply_text'], $metadata['pre_lease_status']);
+
+        $recipient->update([
+            'status' => LinkedinCampaignRecipient::STATUS_REPLIED,
+            'last_dm_sent_at' => $now,
+            'next_action_at' => null,
+            'lease_token' => null,
+            'leased_at' => null,
+            'lease_expires_at' => null,
+            'worker_id' => null,
+            'attempt_count' => 0,
+            'last_error_code' => null,
+            'last_error_message' => null,
+            'metadata' => $metadata,
+        ]);
+
+        $this->outreachActivityService->record([
+            'team_id' => $recipient->team_id ?? $campaign->team_id,
+            'campaign' => $campaign,
+            'recipient' => $recipient,
+            'platform' => $platform,
+            'account_key' => $accountKey,
+            'activity_type' => OutreachActivity::TYPE_MESSAGE_SENT,
+            'actor' => OutreachActivity::ACTOR_USER,
+            'direction' => OutreachActivity::DIRECTION_OUTBOUND,
+            'step' => $stepNumber,
+            'body' => $sentText !== '' ? $sentText : null,
+            'source' => OutreachActivity::SOURCE_WORKER,
+            'thread_url' => $result['thread_url'] ?? null,
+            'metadata' => [
+                'campaign_name' => $campaign->name,
+                'is_ai_reply' => true,
+                'reply_draft_id' => $draft?->id,
+                'timestamp_precision' => 'exact',
+            ],
+            'occurred_at' => $now,
+        ]);
+
+        $platformLabel = $this->platformDisplayName($platform);
+        $noteContent = "[{$campaign->name}] {$platformLabel} AI reply sent";
+        if ($sentText !== '') {
+            $noteContent .= "\n\n{$sentText}";
+        }
+        $this->logLegacyNoteOnly($recipient, $campaign, $noteContent, $now);
+    }
+
     protected function resolveReclaimStatus(LinkedinCampaignRecipient $recipient): string
     {
+        if ($recipient->replied_at !== null || (($recipient->metadata['pre_lease_status'] ?? null) === LinkedinCampaignRecipient::STATUS_REPLIED)) {
+            return LinkedinCampaignRecipient::STATUS_REPLIED;
+        }
+
         if ($recipient->last_dm_sent_at !== null) {
             return LinkedinCampaignRecipient::STATUS_IN_SEQUENCE;
         }

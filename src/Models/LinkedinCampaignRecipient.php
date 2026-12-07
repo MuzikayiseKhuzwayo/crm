@@ -138,6 +138,11 @@ class LinkedinCampaignRecipient extends Model
         return $this->hasMany(LinkedinOutreachMessage::class, 'linkedin_campaign_recipient_id');
     }
 
+    public function replyDrafts()
+    {
+        return $this->hasMany(OutreachReplyDraft::class, 'recipient_id');
+    }
+
     /**
      * Normalize a profile URL or handle for any supported outreach platform.
      */
