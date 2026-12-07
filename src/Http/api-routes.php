@@ -12,6 +12,7 @@ use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\LinkedinOutreachController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\MonitorController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OrderController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OrganizationController;
+use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachAnalyticsController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachAssetController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachIngestController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachPostController;
@@ -134,6 +135,8 @@ Route::middleware(['auth:sanctum', 'crm-api', 'laravel-crm.api.team'])->group(fu
         ->name('laravel-crm.api.v2.linkedin.limits.update');
 
     // Multi-Platform Outreach Extension APIs (LinkedIn, Skool, X, Instagram, Facebook)
+    Route::get('outreach/analytics', [OutreachAnalyticsController::class, 'index'])
+        ->name('laravel-crm.api.v2.outreach.analytics');
     Route::get('outreach/status', [LinkedinOutreachController::class, 'status'])
         ->name('laravel-crm.api.v2.outreach.status');
     Route::post('outreach/tasks/claim', [LinkedinOutreachController::class, 'claim'])

@@ -110,6 +110,10 @@ Route::group(['prefix' => 'sms-templates', 'middleware' => 'auth.laravel-crm'], 
 
 /* LinkedIn Outreach Campaigns */
 
+Route::get('outreach-analytics', 'VentureDrake\LaravelCrm\Http\Controllers\LinkedinCampaignController@analytics')
+    ->name('laravel-crm.outreach-analytics.index')
+    ->middleware(['auth.laravel-crm', 'can:viewAny,VentureDrake\LaravelCrm\Models\LinkedinCampaign']);
+
 Route::group(['prefix' => 'linkedin-campaigns', 'middleware' => 'auth.laravel-crm'], function () {
     Route::get('', 'VentureDrake\LaravelCrm\Http\Controllers\LinkedinCampaignController@index')
         ->name('laravel-crm.linkedin-campaigns.index')

@@ -1,0 +1,733 @@
+<?php
+
+namespace VentureDrake\LaravelCrm\Services;
+
+use Carbon\Carbon;
+use Carbon\CarbonInterface;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Collection;
+use VentureDrake\LaravelCrm\Models\EmailCampaign;
+use VentureDrake\LaravelCrm\Models\EmailCampaignRecipient;
+use VentureDrake\LaravelCrm\Models\Lead;
+use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
+use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
+use VentureDrake\LaravelCrm\Services\Ai\OutreachLlmClient;
+
+class OutreachAnalyticsService
+{
+    public const RANGE_7D = '7d';
+
+    public const RANGE_30D = '30d';
+
+    public const RANGE_90D = '90d';
+
+    public const RANGE_ALL = 'all';
+
+    public const RANGES = [
+        self::RANGE_7D,
+        self::RANGE_30D,
+        self::RANGE_90D,
+        self::RANGE_ALL,
+    ];
+
+    public const PLATFORM_EMAIL = 'email';
+
+    public const PLATFORMS = [
+        LinkedinCampaign::PLATFORM_LINKEDIN,
+        LinkedinCampaign::PLATFORM_SKOOL,
+        LinkedinCampaign::PLATFORM_X,
+        LinkedinCampaign::PLATFORM_INSTAGRAM,
+        LinkedinCampaign::PLATFORM_FACEBOOK,
+        self::PLATFORM_EMAIL,
+    ];
+
+    public function __construct(
+        protected OutreachLlmClient $llmClient
+    ) {}
+
+    /**
+     * Compute team-scoped outreach funnel, conversion rates, campaign & platform breakdowns,
+     * and live sovereign AI engine telemetry.
+     *
+     * @param  array{
+     *     range?: string|null,
+     *     platform?: string|null,
+     *     campaign_id?: int|string|null,
+     *     include_ai_health?: bool
+     * }  $filters
+     * @return array<string, mixed>
+     */
+    public function summary(array $filters = []): array
+    {
+        $range = $this->normalizeRange($filters['range'] ?? null);
+        $platform = $this->normalizePlatform($filters['platform'] ?? null);
+        $campaignFilter = $this->normalizeCampaignFilter($filters['campaign_id'] ?? null);
+        $includeAiHealth = (bool) ($filters['include_ai_health'] ?? true);
+
+        $now = now();
+        $from = $this->resolveRangeStart($range, $now);
+
+        $socialRecipients = $this->querySocialRecipients($from, $platform, $campaignFilter);
+        $emailRecipients = $this->queryEmailRecipients($from, $platform, $campaignFilter);
+
+        $totals = $this->emptyBucket();
+        $platformBuckets = [];
+        $platformsToShow = $platform !== null ? [$platform] : self::PLATFORMS;
+
+        foreach ($platformsToShow as $p) {
+            $platformBuckets[$p] = $this->emptyBucket();
+        }
+
+        $campaignBuckets = [];
+        $campaignMeta = [];
+
+        foreach ($socialRecipients as $recipient) {
+            $campaign = $recipient->campaign;
+            $effectivePlatform = strtolower((string) ($recipient->platform ?: $campaign?->effectivePlatform() ?: LinkedinCampaign::PLATFORM_LINKEDIN));
+            if (! in_array($effectivePlatform, self::PLATFORMS, true)) {
+                $effectivePlatform = LinkedinCampaign::PLATFORM_LINKEDIN;
+            }
+
+            $metrics = $this->classifySocialRecipient($recipient);
+
+            $this->accumulate($totals, $metrics);
+
+            if (! isset($platformBuckets[$effectivePlatform])) {
+                $platformBuckets[$effectivePlatform] = $this->emptyBucket();
+            }
+            $this->accumulate($platformBuckets[$effectivePlatform], $metrics);
+
+            $campaignKey = 'social:'.($recipient->linkedin_campaign_id ?? 0);
+            if (! isset($campaignBuckets[$campaignKey])) {
+                $campaignBuckets[$campaignKey] = $this->emptyBucket();
+                $campaignMeta[$campaignKey] = [
+                    'id' => $campaign?->id ?? $recipient->linkedin_campaign_id,
+                    'external_id' => $campaign?->external_id,
+                    'name' => $campaign?->name ?? 'Unassigned Campaign',
+                    'platform' => $effectivePlatform,
+                    'status' => $campaign?->status ?? LinkedinCampaign::STATUS_DRAFT,
+                    'source_type' => 'social',
+                ];
+            }
+            $this->accumulate($campaignBuckets[$campaignKey], $metrics);
+        }
+
+        $personIds = $emailRecipients->pluck('person_id')->filter()->unique()->values();
+        $leadsByPerson = $personIds->isEmpty()
+            ? collect()
+            : Lead::query()
+                ->with('pipelineStage')
+                ->whereIn('person_id', $personIds)
+                ->orderByDesc('updated_at')
+                ->get()
+                ->groupBy('person_id');
+
+        foreach ($emailRecipients as $recipient) {
+            $campaign = $recipient->campaign;
+            $lead = $recipient->person_id ? $leadsByPerson->get($recipient->person_id)?->first() : null;
+            $metrics = $this->classifyEmailRecipient($recipient, $lead);
+
+            $this->accumulate($totals, $metrics);
+
+            if (! isset($platformBuckets[self::PLATFORM_EMAIL])) {
+                $platformBuckets[self::PLATFORM_EMAIL] = $this->emptyBucket();
+            }
+            $this->accumulate($platformBuckets[self::PLATFORM_EMAIL], $metrics);
+
+            $campaignKey = 'email:'.($recipient->email_campaign_id ?? 0);
+            if (! isset($campaignBuckets[$campaignKey])) {
+                $campaignBuckets[$campaignKey] = $this->emptyBucket();
+                $campaignMeta[$campaignKey] = [
+                    'id' => $campaignKey,
+                    'external_id' => $campaign?->external_id,
+                    'name' => $campaign?->name ?? 'Email Campaign',
+                    'platform' => self::PLATFORM_EMAIL,
+                    'status' => $campaign?->status ?? 'draft',
+                    'source_type' => 'email',
+                ];
+            }
+            $this->accumulate($campaignBuckets[$campaignKey], $metrics);
+        }
+
+        $byPlatform = [];
+        foreach ($platformsToShow as $p) {
+            $bucket = $platformBuckets[$p] ?? $this->emptyBucket();
+            $byPlatform[] = array_merge(
+                [
+                    'platform' => $p,
+                    'label' => $this->platformLabel($p),
+                ],
+                $this->finalizeBucket($bucket)
+            );
+        }
+
+        $byCampaign = [];
+        foreach ($campaignBuckets as $key => $bucket) {
+            $byCampaign[] = array_merge(
+                $campaignMeta[$key],
+                $this->finalizeBucket($bucket)
+            );
+        }
+
+        usort($byCampaign, static function (array $a, array $b): int {
+            return [$b['meetings_booked'], $b['replied'], $b['contacted'], $b['enrolled']]
+                <=> [$a['meetings_booked'], $a['replied'], $a['contacted'], $a['enrolled']];
+        });
+
+        $finalTotals = $this->finalizeBucket($totals);
+
+        return [
+            'filters' => [
+                'range' => $range,
+                'platform' => $platform,
+                'campaign_id' => $campaignFilter,
+                'from' => $from?->toIso8601String(),
+                'to' => $now->toIso8601String(),
+            ],
+            'funnel' => [
+                'enrolled' => $finalTotals['enrolled'],
+                'contacted' => $finalTotals['contacted'],
+                'connected_or_opened' => $finalTotals['connected_or_opened'],
+                'replied' => $finalTotals['replied'],
+                'positive_or_qualified' => $finalTotals['positive_or_qualified'],
+                'meetings_booked' => $finalTotals['meetings_booked'],
+            ],
+            'rates' => [
+                'contact_rate_pct' => $finalTotals['contact_rate_pct'],
+                'connection_or_open_rate_pct' => $finalTotals['connection_or_open_rate_pct'],
+                'reply_rate_pct' => $finalTotals['reply_rate_pct'],
+                'positive_reply_rate_pct' => $finalTotals['positive_reply_rate_pct'],
+                'booking_rate_of_contacted_pct' => $finalTotals['booking_rate_of_contacted_pct'],
+                'booking_rate_of_replied_pct' => $finalTotals['booking_rate_of_replied_pct'],
+                'median_time_to_reply_hours' => $finalTotals['median_time_to_reply_hours'],
+                'median_time_to_reply_label' => $finalTotals['median_time_to_reply_label'],
+            ],
+            'by_campaign' => $byCampaign,
+            'by_platform' => $byPlatform,
+            'ai_engine' => $includeAiHealth ? $this->aiEngineStatus() : $this->staticAiEngineStatus(),
+        ];
+    }
+
+    /**
+     * @return array<int, array{id: string, name: string, platform: string}>
+     */
+    public function availableCampaigns(?string $platform = null): array
+    {
+        $normalizedPlatform = $this->normalizePlatform($platform);
+        $options = [];
+
+        if ($normalizedPlatform === null || $normalizedPlatform !== self::PLATFORM_EMAIL) {
+            $social = LinkedinCampaign::query()
+                ->when($normalizedPlatform !== null, fn (Builder $q) => $q->where('platform', $normalizedPlatform))
+                ->orderBy('name')
+                ->get(['id', 'name', 'platform']);
+
+            foreach ($social as $c) {
+                $options[] = [
+                    'id' => (string) $c->id,
+                    'name' => $c->name,
+                    'platform' => $c->effectivePlatform(),
+                ];
+            }
+        }
+
+        if ($normalizedPlatform === null || $normalizedPlatform === self::PLATFORM_EMAIL) {
+            $email = EmailCampaign::query()
+                ->orderBy('name')
+                ->get(['id', 'name']);
+
+            foreach ($email as $c) {
+                $options[] = [
+                    'id' => 'email:'.$c->id,
+                    'name' => $c->name.' (Email)',
+                    'platform' => self::PLATFORM_EMAIL,
+                ];
+            }
+        }
+
+        return $options;
+    }
+
+    /**
+     * @return array{
+     *     provider: string,
+     *     model: string,
+     *     display_name: string,
+     *     reachable: bool,
+     *     latency_ms: int|null,
+     *     sovereign: bool,
+     *     zero_leakage: bool
+     * }
+     */
+    public function aiEngineStatus(): array
+    {
+        $health = $this->llmClient->healthCheck();
+        $provider = (string) ($health['provider'] ?? OutreachLlmClient::PROVIDER_LOCAL_OPENAI);
+        $model = (string) ($health['model'] ?? OutreachLlmClient::DEFAULT_LOCAL_MODEL);
+        $sovereign = $provider === OutreachLlmClient::PROVIDER_LOCAL_OPENAI;
+
+        return [
+            'provider' => $provider,
+            'model' => $model,
+            'display_name' => $this->formatModelDisplayName($model, $sovereign),
+            'reachable' => (bool) ($health['reachable'] ?? false),
+            'latency_ms' => isset($health['latency_ms']) ? (int) $health['latency_ms'] : null,
+            'sovereign' => $sovereign,
+            'zero_leakage' => $sovereign,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    protected function staticAiEngineStatus(): array
+    {
+        $provider = $this->llmClient->provider();
+        $model = $this->llmClient->model();
+        $sovereign = $provider === OutreachLlmClient::PROVIDER_LOCAL_OPENAI;
+
+        return [
+            'provider' => $provider,
+            'model' => $model,
+            'display_name' => $this->formatModelDisplayName($model, $sovereign),
+            'reachable' => false,
+            'latency_ms' => null,
+            'sovereign' => $sovereign,
+            'zero_leakage' => $sovereign,
+        ];
+    }
+
+    /**
+     * @return Collection<int, LinkedinCampaignRecipient>
+     */
+    protected function querySocialRecipients(?CarbonInterface $from, ?string $platform, ?string $campaignFilter): Collection
+    {
+        if ($platform === self::PLATFORM_EMAIL) {
+            return collect();
+        }
+
+        if ($campaignFilter !== null && str_starts_with($campaignFilter, 'email:')) {
+            return collect();
+        }
+
+        $query = LinkedinCampaignRecipient::query()
+            ->with(['campaign', 'lead.pipelineStage'])
+            ->whereHas('campaign');
+
+        if ($platform !== null) {
+            $query->where(function (Builder $q) use ($platform) {
+                $q->where('platform', $platform)
+                    ->orWhereHas('campaign', fn (Builder $cq) => $cq->where('platform', $platform));
+            });
+        }
+
+        if ($campaignFilter !== null) {
+            if (is_numeric($campaignFilter)) {
+                $query->where('linkedin_campaign_id', (int) $campaignFilter);
+            } else {
+                $query->whereHas('campaign', fn (Builder $cq) => $cq->where('external_id', $campaignFilter));
+            }
+        }
+
+        if ($from !== null) {
+            $query->where(function (Builder $q) use ($from) {
+                $q->where('created_at', '>=', $from)
+                    ->orWhere('connect_sent_at', '>=', $from)
+                    ->orWhere('connected_at', '>=', $from)
+                    ->orWhere('last_dm_sent_at', '>=', $from)
+                    ->orWhere('replied_at', '>=', $from);
+            });
+        }
+
+        return $query->get();
+    }
+
+    /**
+     * @return Collection<int, EmailCampaignRecipient>
+     */
+    protected function queryEmailRecipients(?CarbonInterface $from, ?string $platform, ?string $campaignFilter): Collection
+    {
+        if ($platform !== null && $platform !== self::PLATFORM_EMAIL) {
+            return collect();
+        }
+
+        if ($campaignFilter !== null && ! str_starts_with($campaignFilter, 'email:')) {
+            return collect();
+        }
+
+        $query = EmailCampaignRecipient::query()
+            ->with(['campaign'])
+            ->whereHas('campaign');
+
+        if ($campaignFilter !== null && str_starts_with($campaignFilter, 'email:')) {
+            $identifier = substr($campaignFilter, 6);
+            if (is_numeric($identifier)) {
+                $query->where('email_campaign_id', (int) $identifier);
+            } else {
+                $query->whereHas('campaign', fn (Builder $cq) => $cq->where('external_id', $identifier));
+            }
+        }
+
+        if ($from !== null) {
+            $query->where(function (Builder $q) use ($from) {
+                $q->where('created_at', '>=', $from)
+                    ->orWhere('sent_at', '>=', $from)
+                    ->orWhere('first_opened_at', '>=', $from);
+            });
+        }
+
+        return $query->get();
+    }
+
+    /**
+     * @return array{
+     *     enrolled: int,
+     *     contacted: int,
+     *     connected_or_opened: int,
+     *     replied: int,
+     *     positive_or_qualified: int,
+     *     meetings_booked: int,
+     *     reply_hours: float|null
+     * }
+     */
+    protected function classifySocialRecipient(LinkedinCampaignRecipient $recipient): array
+    {
+        $status = (string) $recipient->status;
+        $metadata = is_array($recipient->metadata) ? $recipient->metadata : [];
+        $lead = $recipient->lead;
+
+        $meetingBooked = $this->isMeetingBooked($lead, $metadata);
+        $positive = $meetingBooked || $this->isPositiveOrQualified($lead, $metadata);
+        $replied = $recipient->replied_at !== null || $status === LinkedinCampaignRecipient::STATUS_REPLIED;
+
+        $connected = $recipient->connected_at !== null
+            || $replied
+            || in_array($status, [
+                LinkedinCampaignRecipient::STATUS_CONNECTED,
+                LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+                LinkedinCampaignRecipient::STATUS_REPLIED,
+            ], true);
+
+        $contacted = $recipient->connect_sent_at !== null
+            || $recipient->last_dm_sent_at !== null
+            || $connected
+            || in_array($status, [
+                LinkedinCampaignRecipient::STATUS_CONNECT_SENT,
+                LinkedinCampaignRecipient::STATUS_AWAITING_COMMENT_REPLY,
+                LinkedinCampaignRecipient::STATUS_CONNECTED,
+                LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+                LinkedinCampaignRecipient::STATUS_REPLIED,
+                LinkedinCampaignRecipient::STATUS_COMPLETED,
+            ], true);
+
+        $replyHours = $this->calculateReplyHours($recipient);
+
+        return [
+            'enrolled' => 1,
+            'contacted' => $contacted ? 1 : 0,
+            'connected_or_opened' => $connected ? 1 : 0,
+            'replied' => $replied ? 1 : 0,
+            'positive_or_qualified' => $positive ? 1 : 0,
+            'meetings_booked' => $meetingBooked ? 1 : 0,
+            'reply_hours' => $replyHours,
+        ];
+    }
+
+    /**
+     * @return array{
+     *     enrolled: int,
+     *     contacted: int,
+     *     connected_or_opened: int,
+     *     replied: int,
+     *     positive_or_qualified: int,
+     *     meetings_booked: int,
+     *     reply_hours: float|null
+     * }
+     */
+    protected function classifyEmailRecipient(EmailCampaignRecipient $recipient, ?Lead $lead): array
+    {
+        $status = strtolower((string) ($recipient->status ?? ''));
+        $contacted = $recipient->sent_at !== null || $status === 'sent';
+        $opened = $recipient->first_opened_at !== null || ((int) ($recipient->opens_count ?? 0) > 0);
+        $meetingBooked = $this->isMeetingBooked($lead, []);
+        $positive = $meetingBooked || $this->isPositiveOrQualified($lead, []);
+        $replied = $positive;
+
+        return [
+            'enrolled' => 1,
+            'contacted' => $contacted ? 1 : 0,
+            'connected_or_opened' => $opened ? 1 : 0,
+            'replied' => $replied ? 1 : 0,
+            'positive_or_qualified' => $positive ? 1 : 0,
+            'meetings_booked' => $meetingBooked ? 1 : 0,
+            'reply_hours' => null,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $metadata
+     */
+    protected function isMeetingBooked(?Lead $lead, array $metadata): bool
+    {
+        if (! empty($metadata['meeting_booked']) || ! empty($metadata['booked_at'])) {
+            return true;
+        }
+
+        $stageName = strtolower(trim((string) ($lead?->pipelineStage?->name ?? '')));
+        if ($stageName === '' || str_contains($stageName, 'lost') || str_contains($stageName, 'disqualif')) {
+            return false;
+        }
+
+        foreach (['call scheduled', 'call booked', 'meeting booked', 'meeting scheduled', 'demo booked', 'demo scheduled', 'proposal', 'closed won'] as $needle) {
+            if (str_contains($stageName, $needle)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  array<string, mixed>  $metadata
+     */
+    protected function isPositiveOrQualified(?Lead $lead, array $metadata): bool
+    {
+        $sentiment = strtolower(trim((string) ($metadata['sentiment'] ?? '')));
+        $intent = strtoupper(trim((string) ($metadata['reply_intent'] ?? '')));
+
+        if ($sentiment === 'positive' || in_array($intent, ['INTERESTED', 'POSITIVE'], true)) {
+            return true;
+        }
+
+        if ($lead && strtolower((string) ($lead->relay_status ?? '')) === 'engaged') {
+            return true;
+        }
+
+        $stageName = strtolower(trim((string) ($lead?->pipelineStage?->name ?? '')));
+        if ($stageName === '' || str_contains($stageName, 'lost') || str_contains($stageName, 'disqualif')) {
+            return false;
+        }
+
+        foreach (['engaged', 'qualified', 'interested', 'call scheduled', 'call booked', 'meeting', 'demo', 'proposal', 'closed won'] as $needle) {
+            if (str_contains($stageName, $needle)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    protected function calculateReplyHours(LinkedinCampaignRecipient $recipient): ?float
+    {
+        if ($recipient->replied_at === null) {
+            return null;
+        }
+
+        $touches = array_filter([
+            $recipient->connect_sent_at,
+            $recipient->last_dm_sent_at,
+        ]);
+
+        if (empty($touches)) {
+            $firstTouch = $recipient->created_at;
+        } else {
+            usort($touches, static fn (CarbonInterface $a, CarbonInterface $b) => $a->getTimestamp() <=> $b->getTimestamp());
+            $firstTouch = $touches[0];
+        }
+
+        if ($firstTouch === null || $recipient->replied_at->lt($firstTouch)) {
+            return null;
+        }
+
+        $seconds = $firstTouch->diffInSeconds($recipient->replied_at);
+
+        return round($seconds / 3600, 2);
+    }
+
+    /**
+     * @return array{
+     *     enrolled: int,
+     *     contacted: int,
+     *     connected_or_opened: int,
+     *     replied: int,
+     *     positive_or_qualified: int,
+     *     meetings_booked: int,
+     *     reply_hours_samples: array<int, float>
+     * }
+     */
+    protected function emptyBucket(): array
+    {
+        return [
+            'enrolled' => 0,
+            'contacted' => 0,
+            'connected_or_opened' => 0,
+            'replied' => 0,
+            'positive_or_qualified' => 0,
+            'meetings_booked' => 0,
+            'reply_hours_samples' => [],
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $bucket
+     * @param  array<string, mixed>  $metrics
+     */
+    protected function accumulate(array &$bucket, array $metrics): void
+    {
+        $bucket['enrolled'] += $metrics['enrolled'];
+        $bucket['contacted'] += $metrics['contacted'];
+        $bucket['connected_or_opened'] += $metrics['connected_or_opened'];
+        $bucket['replied'] += $metrics['replied'];
+        $bucket['positive_or_qualified'] += $metrics['positive_or_qualified'];
+        $bucket['meetings_booked'] += $metrics['meetings_booked'];
+
+        if ($metrics['reply_hours'] !== null) {
+            $bucket['reply_hours_samples'][] = (float) $metrics['reply_hours'];
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $bucket
+     * @return array<string, mixed>
+     */
+    protected function finalizeBucket(array $bucket): array
+    {
+        $enrolled = (int) $bucket['enrolled'];
+        $contacted = (int) $bucket['contacted'];
+        $connected = (int) $bucket['connected_or_opened'];
+        $replied = (int) $bucket['replied'];
+        $positive = (int) $bucket['positive_or_qualified'];
+        $booked = (int) $bucket['meetings_booked'];
+
+        $medianHours = $this->median($bucket['reply_hours_samples']);
+
+        return [
+            'enrolled' => $enrolled,
+            'contacted' => $contacted,
+            'connected_or_opened' => $connected,
+            'replied' => $replied,
+            'positive_or_qualified' => $positive,
+            'meetings_booked' => $booked,
+            'contact_rate_pct' => $this->safePercent($contacted, $enrolled),
+            'connection_or_open_rate_pct' => $this->safePercent($connected, $contacted),
+            'reply_rate_pct' => $this->safePercent($replied, $contacted),
+            'positive_reply_rate_pct' => $this->safePercent($positive, $replied),
+            'booking_rate_of_contacted_pct' => $this->safePercent($booked, $contacted),
+            'booking_rate_of_replied_pct' => $this->safePercent($booked, $replied),
+            'median_time_to_reply_hours' => $medianHours,
+            'median_time_to_reply_label' => $this->formatDurationLabel($medianHours),
+        ];
+    }
+
+    protected function safePercent(int $numerator, int $denominator): float
+    {
+        if ($denominator <= 0) {
+            return 0.0;
+        }
+
+        return round(($numerator / $denominator) * 100, 1);
+    }
+
+    /**
+     * @param  array<int, float>  $samples
+     */
+    protected function median(array $samples): ?float
+    {
+        if (empty($samples)) {
+            return null;
+        }
+
+        sort($samples, SORT_NUMERIC);
+        $count = count($samples);
+        $mid = intdiv($count, 2);
+
+        if ($count % 2 === 1) {
+            return round($samples[$mid], 1);
+        }
+
+        return round(($samples[$mid - 1] + $samples[$mid]) / 2, 1);
+    }
+
+    protected function formatDurationLabel(?float $hours): string
+    {
+        if ($hours === null) {
+            return '—';
+        }
+
+        if ($hours < 1.0) {
+            return ((int) round($hours * 60)).'m';
+        }
+
+        if ($hours >= 48.0) {
+            return round($hours / 24, 1).'d';
+        }
+
+        return number_format($hours, 1).'h';
+    }
+
+    protected function normalizeRange(?string $range): string
+    {
+        $value = strtolower(trim((string) ($range ?? '')));
+
+        return in_array($value, self::RANGES, true) ? $value : self::RANGE_ALL;
+    }
+
+    protected function normalizePlatform(?string $platform): ?string
+    {
+        $value = strtolower(trim((string) ($platform ?? '')));
+        if ($value === '' || $value === 'all') {
+            return null;
+        }
+
+        if ($value === 'twitter') {
+            $value = LinkedinCampaign::PLATFORM_X;
+        }
+
+        return in_array($value, self::PLATFORMS, true) ? $value : null;
+    }
+
+    protected function normalizeCampaignFilter(int|string|null $campaignId): ?string
+    {
+        if ($campaignId === null) {
+            return null;
+        }
+
+        $trimmed = trim((string) $campaignId);
+
+        return $trimmed !== '' ? $trimmed : null;
+    }
+
+    protected function resolveRangeStart(string $range, Carbon $now): ?Carbon
+    {
+        return match ($range) {
+            self::RANGE_7D => $now->copy()->subDays(7),
+            self::RANGE_30D => $now->copy()->subDays(30),
+            self::RANGE_90D => $now->copy()->subDays(90),
+            default => null,
+        };
+    }
+
+    protected function platformLabel(string $platform): string
+    {
+        return match ($platform) {
+            LinkedinCampaign::PLATFORM_LINKEDIN => 'LinkedIn',
+            LinkedinCampaign::PLATFORM_SKOOL => 'Skool',
+            LinkedinCampaign::PLATFORM_X => 'X',
+            LinkedinCampaign::PLATFORM_INSTAGRAM => 'Instagram',
+            LinkedinCampaign::PLATFORM_FACEBOOK => 'Facebook',
+            self::PLATFORM_EMAIL => 'Email',
+            default => ucfirst($platform),
+        };
+    }
+
+    protected function formatModelDisplayName(string $model, bool $sovereign): string
+    {
+        if (stripos($model, 'qwen3-4b') !== false) {
+            return $sovereign ? 'Qwen3-4B Local' : 'Qwen3-4B';
+        }
+
+        $short = preg_replace('/-Instruct.*$/i', '', $model) ?: $model;
+
+        return $sovereign ? trim($short).' Local' : trim($short);
+    }
+}

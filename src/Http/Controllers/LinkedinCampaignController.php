@@ -13,6 +13,13 @@ class LinkedinCampaignController extends Controller
         return view('laravel-crm::linkedin-campaigns.index');
     }
 
+    public function analytics()
+    {
+        $this->authorize('viewAny', LinkedinCampaign::class);
+
+        return view('laravel-crm::linkedin-campaigns.analytics');
+    }
+
     public function create()
     {
         $this->authorize('create', LinkedinCampaign::class);

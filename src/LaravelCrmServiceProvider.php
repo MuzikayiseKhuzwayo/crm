@@ -173,6 +173,7 @@ use VentureDrake\LaravelCrm\Livewire\LinkedinCampaigns\LinkedinCampaignCreate;
 use VentureDrake\LaravelCrm\Livewire\LinkedinCampaigns\LinkedinCampaignEdit;
 use VentureDrake\LaravelCrm\Livewire\LinkedinCampaigns\LinkedinCampaignIndex;
 use VentureDrake\LaravelCrm\Livewire\LinkedinCampaigns\LinkedinCampaignShow;
+use VentureDrake\LaravelCrm\Livewire\LinkedinCampaigns\OutreachAnalytics;
 use VentureDrake\LaravelCrm\Livewire\LinkedinTemplates\LinkedinTemplateCreate;
 use VentureDrake\LaravelCrm\Livewire\LinkedinTemplates\LinkedinTemplateEdit;
 use VentureDrake\LaravelCrm\Livewire\LinkedinTemplates\LinkedinTemplateIndex;
@@ -1111,6 +1112,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
         Livewire::component('crm-linkedin-campaign-create', LinkedinCampaignCreate::class);
         Livewire::component('crm-linkedin-campaign-edit', LinkedinCampaignEdit::class);
         Livewire::component('crm-linkedin-campaign-show', LinkedinCampaignShow::class);
+        Livewire::component('crm-outreach-analytics', OutreachAnalytics::class);
         Livewire::component('crm-linkedin-template-index', LinkedinTemplateIndex::class);
         Livewire::component('crm-linkedin-template-create', LinkedinTemplateCreate::class);
         Livewire::component('crm-linkedin-template-edit', LinkedinTemplateEdit::class);

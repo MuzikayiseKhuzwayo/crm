@@ -1,0 +1,435 @@
+@php
+    $enrolledBase = max(1, (int) ($funnel['enrolled'] ?? 0));
+    $funnelSteps = [
+        [
+            'key' => 'enrolled',
+            'label' => 'Enrolled',
+            'count' => (int) ($funnel['enrolled'] ?? 0),
+            'sub' => '100.0% of cohort',
+            'pct' => (int) ($funnel['enrolled'] ?? 0) > 0 ? 100 : 0,
+            'tone' => 'bg-base-content/70',
+        ],
+        [
+            'key' => 'contacted',
+            'label' => 'Contacted',
+            'count' => (int) ($funnel['contacted'] ?? 0),
+            'sub' => number_format((float) ($rates['contact_rate_pct'] ?? 0), 1).'% of enrolled',
+            'pct' => min(100, (int) round(((int) ($funnel['contacted'] ?? 0) / $enrolledBase) * 100)),
+            'tone' => 'bg-primary',
+        ],
+        [
+            'key' => 'connected_or_opened',
+            'label' => 'Connected / Opened',
+            'count' => (int) ($funnel['connected_or_opened'] ?? 0),
+            'sub' => number_format((float) ($rates['connection_or_open_rate_pct'] ?? 0), 1).'% of contacted',
+            'pct' => min(100, (int) round(((int) ($funnel['connected_or_opened'] ?? 0) / $enrolledBase) * 100)),
+            'tone' => 'bg-info',
+        ],
+        [
+            'key' => 'replied',
+            'label' => 'Replied',
+            'count' => (int) ($funnel['replied'] ?? 0),
+            'sub' => number_format((float) ($rates['reply_rate_pct'] ?? 0), 1).'% of contacted',
+            'pct' => min(100, (int) round(((int) ($funnel['replied'] ?? 0) / $enrolledBase) * 100)),
+            'tone' => 'bg-secondary',
+        ],
+        [
+            'key' => 'positive_or_qualified',
+            'label' => 'Positive / Qualified',
+            'count' => (int) ($funnel['positive_or_qualified'] ?? 0),
+            'sub' => number_format((float) ($rates['positive_reply_rate_pct'] ?? 0), 1).'% of replies',
+            'pct' => min(100, (int) round(((int) ($funnel['positive_or_qualified'] ?? 0) / $enrolledBase) * 100)),
+            'tone' => 'bg-accent',
+        ],
+        [
+            'key' => 'meetings_booked',
+            'label' => 'Meetings Booked',
+            'count' => (int) ($funnel['meetings_booked'] ?? 0),
+            'sub' => number_format((float) ($rates['booking_rate_of_contacted_pct'] ?? 0), 1).'% of contacted',
+            'pct' => min(100, (int) round(((int) ($funnel['meetings_booked'] ?? 0) / $enrolledBase) * 100)),
+            'tone' => 'bg-success',
+        ],
+    ];
+@endphp
+
+<div class="{{ $compact ? 'mb-5' : 'crm-content' }}" data-slot="outreach-analytics">
+    @if(! $compact)
+        <x-mary-header title="Outreach Performance & Conversion Analytics" subtitle="Live response rates, meeting booking conversion, and sovereign AI telemetry" progress-indicator>
+            <x-slot:actions>
+                {{-- Sovereign AI Engine Status Pill --}}
+                <div
+                    data-slot="sovereign-ai-pill"
+                    class="inline-flex items-center gap-2 rounded-full border border-base-300 bg-base-100 px-3 py-1.5 text-xs font-medium text-base-content"
+                    title="Provider: {{ $aiEngine['provider'] }} · Model: {{ $aiEngine['model'] }}"
+                >
+                    <span class="relative flex h-2 w-2 shrink-0" aria-hidden="true">
+                        @if($aiEngine['reachable'])
+                            <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-success opacity-60 motion-reduce:hidden"></span>
+                            <span class="relative inline-flex h-2 w-2 rounded-full bg-success"></span>
+                        @else
+                            <span class="relative inline-flex h-2 w-2 rounded-full bg-error"></span>
+                        @endif
+                    </span>
+                    <span class="font-semibold">{{ $aiEngine['display_name'] }}</span>
+                    <span class="text-base-content/40" aria-hidden="true">·</span>
+                    <span class="tabular-nums text-base-content/80">
+                        @if($aiEngine['reachable'] && $aiEngine['latency_ms'] !== null)
+                            {{ $aiEngine['latency_ms'] }} ms
+                        @elseif($aiEngine['reachable'])
+                            Online
+                        @else
+                            Offline
+                        @endif
+                    </span>
+                    @if($aiEngine['zero_leakage'])
+                        <span class="badge badge-success badge-xs text-white font-medium">Zero-Leakage</span>
+                    @endif
+                </div>
+
+                <x-mary-button
+                    label="Campaigns"
+                    link="{{ route('laravel-crm.linkedin-campaigns.index') }}"
+                    icon="o-arrow-left"
+                    class="btn-sm btn-outline"
+                    responsive
+                />
+            </x-slot:actions>
+        </x-mary-header>
+
+        {{-- Pinned Filter Bar --}}
+        <div
+            data-slot="controls"
+            class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-base-300 bg-base-100 px-4 py-3 mb-5"
+        >
+            <div class="flex flex-wrap items-center gap-3">
+                <div role="group" aria-label="Date range filter" class="join">
+                    @foreach($rangeOptions as $opt)
+                        <button
+                            type="button"
+                            wire:click="setRange('{{ $opt['id'] }}')"
+                            aria-pressed="{{ $range === $opt['id'] ? 'true' : 'false' }}"
+                            class="btn btn-sm join-item {{ $range === $opt['id'] ? 'btn-primary text-white' : 'btn-outline border-base-300' }}"
+                        >
+                            {{ $opt['label'] }}
+                        </button>
+                    @endforeach
+                </div>
+
+                <div class="w-44">
+                    <x-mary-select
+                        wire:model.live="platform"
+                        :options="$platformOptions"
+                        placeholder="All Platforms"
+                        placeholder-value=""
+                        aria-label="Filter by platform"
+                        class="select-sm"
+                    />
+                </div>
+
+                <div class="w-60">
+                    <x-mary-select
+                        wire:model.live="campaignId"
+                        :options="$campaignOptions"
+                        placeholder="All Campaigns"
+                        placeholder-value=""
+                        aria-label="Filter by campaign"
+                        class="select-sm"
+                    />
+                </div>
+            </div>
+
+            @if($range !== 'all' || $platform !== '' || $campaignId !== '')
+                <button
+                    type="button"
+                    wire:click="resetFilters"
+                    class="btn btn-sm btn-ghost text-base-content/80"
+                >
+                    Reset filters
+                </button>
+            @endif
+        </div>
+    @else
+        {{-- Compact Embedded Header inside LinkedinCampaignIndex --}}
+        <div class="rounded-xl border border-base-300 bg-base-100 p-4">
+            <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <div>
+                    <h2 class="text-base font-semibold text-base-content">Conversion &amp; Booking Performance</h2>
+                    <p class="text-xs text-base-content/75">Live team-scoped funnel across outreach campaigns</p>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2">
+                    <div
+                        data-slot="sovereign-ai-pill"
+                        class="inline-flex items-center gap-2 rounded-full border border-base-300 bg-base-200/60 px-3 py-1 text-xs font-medium text-base-content"
+                        title="Provider: {{ $aiEngine['provider'] }} · Model: {{ $aiEngine['model'] }}"
+                    >
+                        <span class="inline-flex h-2 w-2 rounded-full {{ $aiEngine['reachable'] ? 'bg-success' : 'bg-error' }}" aria-hidden="true"></span>
+                        <span class="font-semibold">{{ $aiEngine['display_name'] }}</span>
+                        <span class="tabular-nums text-base-content/75">
+                            {{ $aiEngine['reachable'] && $aiEngine['latency_ms'] !== null ? $aiEngine['latency_ms'].' ms' : ($aiEngine['reachable'] ? 'Online' : 'Offline') }}
+                        </span>
+                        @if($aiEngine['zero_leakage'])
+                            <span class="badge badge-success badge-xs text-white">Zero-Leakage</span>
+                        @endif
+                    </div>
+
+                    <div role="group" aria-label="Date range filter" class="join">
+                        @foreach($rangeOptions as $opt)
+                            <button
+                                type="button"
+                                wire:click="setRange('{{ $opt['id'] }}')"
+                                aria-pressed="{{ $range === $opt['id'] ? 'true' : 'false' }}"
+                                class="btn btn-xs join-item {{ $range === $opt['id'] ? 'btn-primary text-white' : 'btn-outline border-base-300' }}"
+                            >
+                                {{ $opt['label'] }}
+                            </button>
+                        @endforeach
+                    </div>
+
+                    <a
+                        href="{{ route('laravel-crm.outreach-analytics.index') }}"
+                        class="btn btn-xs btn-outline border-base-300"
+                    >
+                        Full Analytics
+                    </a>
+                </div>
+            </div>
+    @endif
+
+    {{-- Primary Conversion Rates Row --}}
+    <div class="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-5">
+        <div class="rounded-xl border border-base-300 bg-base-100 p-4">
+            <div class="text-xs font-medium text-base-content/75">Reply Rate</div>
+            <div class="mt-1 text-2xl font-semibold tabular-nums text-base-content">
+                {{ number_format((float) $rates['reply_rate_pct'], 1) }}%
+            </div>
+            <div class="mt-1 text-xs tabular-nums text-base-content/70">
+                {{ number_format($funnel['replied']) }} replied / {{ number_format($funnel['contacted']) }} contacted
+            </div>
+        </div>
+
+        <div class="rounded-xl border border-base-300 bg-base-100 p-4">
+            <div class="text-xs font-medium text-base-content/75">Positive Reply Rate</div>
+            <div class="mt-1 text-2xl font-semibold tabular-nums text-base-content">
+                {{ number_format((float) $rates['positive_reply_rate_pct'], 1) }}%
+            </div>
+            <div class="mt-1 text-xs tabular-nums text-base-content/70">
+                {{ number_format($funnel['positive_or_qualified']) }} qualified / {{ number_format($funnel['replied']) }} replies
+            </div>
+        </div>
+
+        <div class="rounded-xl border border-base-300 bg-base-100 p-4">
+            <div class="text-xs font-medium text-base-content/75">Meeting Booking Rate</div>
+            <div class="mt-1 text-2xl font-semibold tabular-nums text-success">
+                {{ number_format((float) $rates['booking_rate_of_contacted_pct'], 1) }}%
+            </div>
+            <div class="mt-1 text-xs tabular-nums text-base-content/70">
+                {{ number_format($funnel['meetings_booked']) }} booked · {{ number_format((float) $rates['booking_rate_of_replied_pct'], 1) }}% of replies
+            </div>
+        </div>
+
+        <div class="rounded-xl border border-base-300 bg-base-100 p-4">
+            <div class="text-xs font-medium text-base-content/75">Connection / Open Rate</div>
+            <div class="mt-1 text-2xl font-semibold tabular-nums text-base-content">
+                {{ number_format((float) $rates['connection_or_open_rate_pct'], 1) }}%
+            </div>
+            <div class="mt-1 text-xs tabular-nums text-base-content/70">
+                {{ number_format((float) $rates['contact_rate_pct'], 1) }}% contacted ({{ number_format($funnel['enrolled']) }} enrolled)
+            </div>
+        </div>
+
+        <div class="rounded-xl border border-base-300 bg-base-100 p-4 col-span-2 lg:col-span-1">
+            <div class="text-xs font-medium text-base-content/75">Median Time to Reply</div>
+            <div class="mt-1 text-2xl font-semibold tabular-nums text-base-content">
+                {{ $rates['median_time_to_reply_label'] }}
+            </div>
+            <div class="mt-1 text-xs text-base-content/70">
+                First touch to inbound reply
+            </div>
+        </div>
+    </div>
+
+    {{-- 6-Stage Conversion Funnel --}}
+    <div class="rounded-xl border border-base-300 bg-base-100 p-4 {{ $compact ? '' : 'mb-5' }}" data-slot="conversion-funnel">
+        <div class="flex items-center justify-between mb-3">
+            <h3 class="text-sm font-semibold text-base-content">End-to-End Conversion Funnel</h3>
+            <span class="text-xs tabular-nums text-base-content/70">
+                {{ number_format($funnel['enrolled']) }} total enrolled
+            </span>
+        </div>
+
+        <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+            @foreach($funnelSteps as $step)
+                <div class="rounded-lg border border-base-200 bg-base-200/40 p-3">
+                    <div class="text-xs font-medium text-base-content/75">{{ $step['label'] }}</div>
+                    <div class="mt-1 text-xl font-semibold tabular-nums text-base-content">
+                        {{ number_format($step['count']) }}
+                    </div>
+                    <div class="mt-2 h-1.5 w-full rounded-full bg-base-300 overflow-hidden" aria-hidden="true">
+                        <div class="h-full rounded-full {{ $step['tone'] }}" style="width: {{ $step['pct'] }}%"></div>
+                    </div>
+                    <div class="mt-1.5 text-xs tabular-nums text-base-content/70">
+                        {{ $step['sub'] }}
+                    </div>
+                </div>
+            @endforeach
+        </div>
+    </div>
+
+    @if($compact)
+        </div>
+    @else
+        {{-- Full-Page Breakdown Tables --}}
+        <div class="grid grid-cols-1 gap-5">
+            {{-- By Platform Breakdown --}}
+            <div class="rounded-xl border border-base-300 bg-base-100 overflow-hidden" data-slot="platform-breakdown">
+                <div class="flex items-center justify-between px-4 py-3 border-b border-base-200">
+                    <div>
+                        <h3 class="text-sm font-semibold text-base-content">Performance by Platform</h3>
+                        <p class="text-xs text-base-content/70">Omni-channel conversion across social and email</p>
+                    </div>
+                </div>
+
+                <div class="overflow-x-auto">
+                    <table class="table table-sm w-full">
+                        <thead>
+                            <tr class="text-xs text-base-content/75 border-b border-base-200">
+                                <th>Platform</th>
+                                <th class="text-right">Enrolled</th>
+                                <th class="text-right">Contacted</th>
+                                <th class="text-right">Conn / Open</th>
+                                <th class="text-right">Replied</th>
+                                <th class="text-right">Reply %</th>
+                                <th class="text-right">Positive %</th>
+                                <th class="text-right">Booked</th>
+                                <th class="text-right">Book / Contact %</th>
+                                <th class="text-right">Book / Reply %</th>
+                                <th class="text-right">Median Reply</th>
+                            </tr>
+                        </thead>
+                        <tbody class="tabular-nums">
+                            @foreach($byPlatform as $row)
+                                @php
+                                    $platformBadge = match ($row['platform']) {
+                                        'skool' => 'badge-secondary text-white',
+                                        'x' => 'badge-neutral text-white',
+                                        'instagram' => 'badge-accent text-white',
+                                        'facebook' => 'badge-info text-white',
+                                        'email' => 'badge-warning',
+                                        default => 'badge-primary text-white',
+                                    };
+                                @endphp
+                                <tr class="hover:bg-base-200/40">
+                                    <td>
+                                        <span class="badge badge-sm {{ $platformBadge }}">{{ $row['label'] }}</span>
+                                    </td>
+                                    <td class="text-right font-medium">{{ number_format($row['enrolled']) }}</td>
+                                    <td class="text-right">{{ number_format($row['contacted']) }}</td>
+                                    <td class="text-right">
+                                        {{ number_format($row['connected_or_opened']) }}
+                                        <span class="text-xs text-base-content/65">({{ number_format((float) $row['connection_or_open_rate_pct'], 1) }}%)</span>
+                                    </td>
+                                    <td class="text-right">{{ number_format($row['replied']) }}</td>
+                                    <td class="text-right font-medium">{{ number_format((float) $row['reply_rate_pct'], 1) }}%</td>
+                                    <td class="text-right">{{ number_format((float) $row['positive_reply_rate_pct'], 1) }}%</td>
+                                    <td class="text-right font-semibold {{ $row['meetings_booked'] > 0 ? 'text-success' : '' }}">
+                                        {{ number_format($row['meetings_booked']) }}
+                                    </td>
+                                    <td class="text-right font-medium">{{ number_format((float) $row['booking_rate_of_contacted_pct'], 1) }}%</td>
+                                    <td class="text-right">{{ number_format((float) $row['booking_rate_of_replied_pct'], 1) }}%</td>
+                                    <td class="text-right text-base-content/80">{{ $row['median_time_to_reply_label'] }}</td>
+                                </tr>
+                            @endforeach
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            {{-- By Campaign Breakdown --}}
+            <div class="rounded-xl border border-base-300 bg-base-100 overflow-hidden" data-slot="campaign-breakdown">
+                <div class="flex items-center justify-between px-4 py-3 border-b border-base-200">
+                    <div>
+                        <h3 class="text-sm font-semibold text-base-content">Performance by Campaign</h3>
+                        <p class="text-xs text-base-content/70">Ranked by meetings booked and reply volume</p>
+                    </div>
+                    <span class="text-xs tabular-nums text-base-content/70">
+                        {{ count($byCampaign) }} {{ \Illuminate\Support\Str::plural('campaign', count($byCampaign)) }}
+                    </span>
+                </div>
+
+                @if(empty($byCampaign))
+                    <div class="p-8 text-center text-sm text-base-content/70">
+                        No campaign recipient activity matches the current filter window.
+                    </div>
+                @else
+                    <div class="overflow-x-auto">
+                        <table class="table table-sm w-full">
+                            <thead>
+                                <tr class="text-xs text-base-content/75 border-b border-base-200">
+                                    <th>Campaign</th>
+                                    <th>Platform</th>
+                                    <th class="text-right">Enrolled</th>
+                                    <th class="text-right">Contacted</th>
+                                    <th class="text-right">Conn / Open</th>
+                                    <th class="text-right">Replied</th>
+                                    <th class="text-right">Reply %</th>
+                                    <th class="text-right">Positive %</th>
+                                    <th class="text-right">Booked</th>
+                                    <th class="text-right">Book / Contact %</th>
+                                    <th class="text-right">Book / Reply %</th>
+                                    <th class="text-right">Median Reply</th>
+                                </tr>
+                            </thead>
+                            <tbody class="tabular-nums">
+                                @foreach($byCampaign as $row)
+                                    @php
+                                        $platformBadge = match ($row['platform']) {
+                                            'skool' => 'badge-secondary text-white',
+                                            'x' => 'badge-neutral text-white',
+                                            'instagram' => 'badge-accent text-white',
+                                            'facebook' => 'badge-info text-white',
+                                            'email' => 'badge-warning',
+                                            default => 'badge-primary text-white',
+                                        };
+                                    @endphp
+                                    <tr class="hover:bg-base-200/40">
+                                        <td class="font-medium">
+                                            @if(($row['source_type'] ?? 'social') === 'social' && ! empty($row['id']))
+                                                <a
+                                                    href="{{ route('laravel-crm.linkedin-campaigns.show', $row['id']) }}"
+                                                    class="link link-hover text-base-content"
+                                                >
+                                                    {{ $row['name'] }}
+                                                </a>
+                                            @else
+                                                <span>{{ $row['name'] }}</span>
+                                            @endif
+                                        </td>
+                                        <td>
+                                            <span class="badge badge-sm {{ $platformBadge }}">{{ strtoupper($row['platform']) }}</span>
+                                        </td>
+                                        <td class="text-right font-medium">{{ number_format($row['enrolled']) }}</td>
+                                        <td class="text-right">{{ number_format($row['contacted']) }}</td>
+                                        <td class="text-right">
+                                            {{ number_format($row['connected_or_opened']) }}
+                                            <span class="text-xs text-base-content/65">({{ number_format((float) $row['connection_or_open_rate_pct'], 1) }}%)</span>
+                                        </td>
+                                        <td class="text-right">{{ number_format($row['replied']) }}</td>
+                                        <td class="text-right font-medium">{{ number_format((float) $row['reply_rate_pct'], 1) }}%</td>
+                                        <td class="text-right">{{ number_format((float) $row['positive_reply_rate_pct'], 1) }}%</td>
+                                        <td class="text-right font-semibold {{ $row['meetings_booked'] > 0 ? 'text-success' : '' }}">
+                                            {{ number_format($row['meetings_booked']) }}
+                                        </td>
+                                        <td class="text-right font-medium">{{ number_format((float) $row['booking_rate_of_contacted_pct'], 1) }}%</td>
+                                        <td class="text-right">{{ number_format((float) $row['booking_rate_of_replied_pct'], 1) }}%</td>
+                                        <td class="text-right text-base-content/80">{{ $row['median_time_to_reply_label'] }}</td>
+                                    </tr>
+                                @endforeach
+                            </tbody>
+                        </table>
+                    </div>
+                @endif
+            </div>
+        </div>
+    @endif
+</div>
