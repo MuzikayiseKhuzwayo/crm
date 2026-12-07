@@ -1934,12 +1934,14 @@ class LinkedinOutreachService
 
         if ($nextStep !== null) {
             $delayHours = (int) ($nextStep['delay_hours'] ?? 0);
-            $jitterSeconds = $this->computeJitterSeconds($campaign);
+            $nextActionAt = $delayHours > 0
+                ? $now->copy()->addHours($delayHours)->addSeconds($this->computeJitterSeconds($campaign))
+                : $now;
 
             $recipient->update([
                 'status' => LinkedinCampaignRecipient::STATUS_CONNECTED,
                 'connected_at' => $now,
-                'next_action_at' => $now->copy()->addHours($delayHours)->addSeconds($jitterSeconds),
+                'next_action_at' => $nextActionAt,
                 'attempt_count' => 0,
                 'last_error_code' => null,
                 'last_error_message' => null,
