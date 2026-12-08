@@ -42,3 +42,9 @@ Route::group(['prefix' => 'p/sms'], function () {
         ->middleware('throttle:30,1')
         ->name('laravel-crm.sms-tracking.unsubscribe.confirm');
 });
+
+Route::group(['prefix' => 'p/assets'], function () {
+    Route::post('{asset}/events', 'VentureDrake\LaravelCrm\Http\Controllers\Portal\OutreachAssetPortalController@trackEvent')
+        ->middleware('throttle:120,1')
+        ->name('laravel-crm.portal.outreach-assets.events');
+});

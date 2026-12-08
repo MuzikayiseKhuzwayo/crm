@@ -164,7 +164,7 @@ class LinkedinMessageRenderer
      */
     public function extractVariables(LinkedinCampaignRecipient $recipient): array
     {
-        $recipient->loadMissing(['lead.organization', 'lead.person', 'person.organization']);
+        $recipient->loadMissing(['campaign', 'lead.organization', 'lead.person', 'person.organization']);
 
         $lead = $recipient->lead;
         $person = $recipient->person ?? $lead?->person;
@@ -230,7 +230,7 @@ class LinkedinMessageRenderer
             if (! $asset) {
                 continue;
             }
-            $url = $asset->publicUrl();
+            $url = $this->decorateAssetUrl($asset->publicUrl(), $recipient);
             $urls[$phaseKey.'_url'] = $url;
             if (preg_match('/^(phase_\d+)_/', $phaseKey, $m)) {
                 $urls[$m[1].'_url'] = $url;
@@ -241,10 +241,30 @@ class LinkedinMessageRenderer
         }
 
         if ($urls['asset_url'] === '' && $leadAssets->isNotEmpty()) {
-            $urls['asset_url'] = $leadAssets->first()->publicUrl();
+            $urls['asset_url'] = $this->decorateAssetUrl($leadAssets->first()->publicUrl(), $recipient);
         }
 
         return $urls;
+    }
+
+    protected function decorateAssetUrl(string $baseUrl, LinkedinCampaignRecipient $recipient): string
+    {
+        $campaign = $recipient->campaign;
+        $platform = strtolower(trim((string) ($recipient->platform ?: $campaign?->effectivePlatform() ?: '')));
+
+        $params = array_filter([
+            'c' => $campaign?->external_id ?: ($recipient->linkedin_campaign_id ? (string) $recipient->linkedin_campaign_id : null),
+            'r' => $recipient->external_id ?: null,
+            'src' => $platform !== '' ? $platform : null,
+        ], static fn ($v) => is_string($v) && trim($v) !== '');
+
+        if (empty($params)) {
+            return $baseUrl;
+        }
+
+        $separator = str_contains($baseUrl, '?') ? '&' : '?';
+
+        return $baseUrl.$separator.http_build_query($params);
     }
 
     public function maxLengthForType(?string $type): int

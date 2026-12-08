@@ -6,12 +6,14 @@ use Carbon\Carbon;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Schema;
 use VentureDrake\LaravelCrm\Models\EmailCampaign;
 use VentureDrake\LaravelCrm\Models\EmailCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachEvent;
+use VentureDrake\LaravelCrm\Models\OutreachAssetEvent;
 use VentureDrake\LaravelCrm\Services\Ai\OutreachLlmClient;
 
 class OutreachAnalyticsService
@@ -222,6 +224,195 @@ class OutreachAnalyticsService
             'step_attribution' => $stepAttribution,
             'ai_engine' => $includeAiHealth ? $this->aiEngineStatus() : $this->staticAiEngineStatus(),
             'reply_autonomy' => $this->replyAutonomyMetrics(),
+            'asset_engagement' => $this->assetEngagementSummary($from, $platform, $campaignFilter),
+        ];
+    }
+
+    /**
+     * Summarize outreach asset page views, sources, interactions, downloads/saves,
+     * anti-selling modal impressions, and meeting CTA clicks.
+     *
+     * @return array<string, mixed>
+     */
+    protected function assetEngagementSummary(
+        ?CarbonInterface $from,
+        ?string $platform,
+        ?string $campaignFilter
+    ): array {
+        $empty = [
+            'totals' => [
+                'views' => 0,
+                'unique_visitors' => 0,
+                'downloads' => 0,
+                'saves_and_copies' => 0,
+                'deep_reads' => 0,
+                'avg_dwell_seconds' => 0,
+                'modal_shown' => 0,
+                'cta_clicks' => 0,
+                'cta_rate_pct' => 0.0,
+            ],
+            'by_source' => [],
+            'top_assets' => [],
+        ];
+
+        try {
+            $eventTable = (new OutreachAssetEvent)->getTable();
+            if (! Schema::hasTable($eventTable)) {
+                return $empty;
+            }
+        } catch (\Throwable) {
+            return $empty;
+        }
+
+        $query = OutreachAssetEvent::query()->with(['asset', 'campaign']);
+
+        if ($from !== null) {
+            $query->where('occurred_at', '>=', $from);
+        }
+
+        if ($platform !== null) {
+            $query->where('source', $platform);
+        }
+
+        if ($campaignFilter !== null) {
+            $parts = explode(':', $campaignFilter, 2);
+            if (count($parts) === 2 && $parts[0] === 'social' && ctype_digit($parts[1])) {
+                $query->where('linkedin_campaign_id', (int) $parts[1]);
+            } elseif (ctype_digit($campaignFilter)) {
+                $query->where('linkedin_campaign_id', (int) $campaignFilter);
+            }
+        }
+
+        $events = $query->orderByDesc('occurred_at')->limit(5000)->get();
+        if ($events->isEmpty()) {
+            return $empty;
+        }
+
+        $views = 0;
+        $downloads = 0;
+        $savesAndCopies = 0;
+        $modalShown = 0;
+        $ctaClicks = 0;
+        $uniqueVisitors = [];
+        $deepReadVisitors = [];
+        $dwellByVisitorAsset = [];
+        $sourceCounts = [];
+        $byAsset = [];
+
+        foreach ($events as $event) {
+            $assetId = (int) $event->outreach_asset_id;
+            $visitorKey = (string) ($event->visitor_id ?: 'e_'.$event->id);
+            $type = (string) $event->event_type;
+
+            if (! isset($byAsset[$assetId])) {
+                $byAsset[$assetId] = [
+                    'asset_id' => $assetId,
+                    'external_id' => $event->asset?->external_id,
+                    'title' => $event->asset?->title ?? 'Asset #'.$assetId,
+                    'engine' => $event->asset?->engine ?? 'general',
+                    'campaign_name' => $event->campaign?->name,
+                    'public_url' => $event->asset?->publicUrl(),
+                    'views' => 0,
+                    'visitors' => [],
+                    'downloads' => 0,
+                    'saves_and_copies' => 0,
+                    'modal_shown' => 0,
+                    'cta_clicks' => 0,
+                    'dwell_by_visitor' => [],
+                ];
+            }
+
+            if ($event->campaign?->name && ! $byAsset[$assetId]['campaign_name']) {
+                $byAsset[$assetId]['campaign_name'] = $event->campaign->name;
+            }
+
+            if ($type === OutreachAssetEvent::EVENT_PAGE_VIEW) {
+                $views++;
+                $uniqueVisitors[$visitorKey] = true;
+                $byAsset[$assetId]['views']++;
+                $byAsset[$assetId]['visitors'][$visitorKey] = true;
+
+                $src = strtolower(trim((string) ($event->source ?: 'direct')));
+                $sourceCounts[$src] = ($sourceCounts[$src] ?? 0) + 1;
+            } elseif (in_array($type, [OutreachAssetEvent::EVENT_DOWNLOAD_PNG, OutreachAssetEvent::EVENT_DOWNLOAD_PDF], true)) {
+                $downloads++;
+                $byAsset[$assetId]['downloads']++;
+            } elseif (in_array($type, [OutreachAssetEvent::EVENT_COPY_TEXT, OutreachAssetEvent::EVENT_PRINT_SAVE, OutreachAssetEvent::EVENT_EXPAND_TEXT], true)) {
+                $savesAndCopies++;
+                $byAsset[$assetId]['saves_and_copies']++;
+            } elseif ($type === OutreachAssetEvent::EVENT_SCROLL && ((int) $event->event_value) >= 50) {
+                $deepReadVisitors[$assetId.':'.$visitorKey] = true;
+            } elseif ($type === OutreachAssetEvent::EVENT_DWELL && ((int) $event->event_value) > 0) {
+                $sec = (int) $event->event_value;
+                $pairKey = $assetId.':'.$visitorKey;
+                $dwellByVisitorAsset[$pairKey] = max($dwellByVisitorAsset[$pairKey] ?? 0, $sec);
+                $byAsset[$assetId]['dwell_by_visitor'][$visitorKey] = max(
+                    $byAsset[$assetId]['dwell_by_visitor'][$visitorKey] ?? 0,
+                    $sec
+                );
+            } elseif ($type === OutreachAssetEvent::EVENT_MODAL_SHOWN) {
+                $modalShown++;
+                $byAsset[$assetId]['modal_shown']++;
+            } elseif ($type === OutreachAssetEvent::EVENT_CTA_CLICK) {
+                $ctaClicks++;
+                $byAsset[$assetId]['cta_clicks']++;
+            }
+        }
+
+        arsort($sourceCounts);
+        $bySource = [];
+        foreach ($sourceCounts as $src => $count) {
+            $bySource[] = [
+                'source' => $src,
+                'views' => $count,
+            ];
+        }
+
+        $topAssets = [];
+        foreach ($byAsset as $row) {
+            $dwellVals = array_values($row['dwell_by_visitor']);
+            $avgDwell = ! empty($dwellVals) ? (int) round(array_sum($dwellVals) / count($dwellVals)) : 0;
+            $base = max(1, (int) $row['views']);
+            $topAssets[] = [
+                'asset_id' => $row['asset_id'],
+                'external_id' => $row['external_id'],
+                'title' => $row['title'],
+                'engine' => $row['engine'],
+                'campaign_name' => $row['campaign_name'],
+                'public_url' => $row['public_url'],
+                'views' => $row['views'],
+                'unique_visitors' => count($row['visitors']),
+                'downloads' => $row['downloads'],
+                'saves_and_copies' => $row['saves_and_copies'],
+                'avg_dwell_seconds' => $avgDwell,
+                'modal_shown' => $row['modal_shown'],
+                'cta_clicks' => $row['cta_clicks'],
+                'cta_rate_pct' => $row['views'] > 0 ? round(($row['cta_clicks'] / $base) * 100, 1) : 0.0,
+            ];
+        }
+
+        usort($topAssets, static function (array $a, array $b): int {
+            return [$b['cta_clicks'], $b['downloads'], $b['views']]
+                <=> [$a['cta_clicks'], $a['downloads'], $a['views']];
+        });
+
+        $allDwells = array_values($dwellByVisitorAsset);
+        $avgDwellTotal = ! empty($allDwells) ? (int) round(array_sum($allDwells) / count($allDwells)) : 0;
+
+        return [
+            'totals' => [
+                'views' => $views,
+                'unique_visitors' => count($uniqueVisitors),
+                'downloads' => $downloads,
+                'saves_and_copies' => $savesAndCopies,
+                'deep_reads' => count($deepReadVisitors),
+                'avg_dwell_seconds' => $avgDwellTotal,
+                'modal_shown' => $modalShown,
+                'cta_clicks' => $ctaClicks,
+                'cta_rate_pct' => $views > 0 ? round(($ctaClicks / $views) * 100, 1) : 0.0,
+            ],
+            'by_source' => array_slice($bySource, 0, 8),
+            'top_assets' => array_slice($topAssets, 0, 15),
         ];
     }
 

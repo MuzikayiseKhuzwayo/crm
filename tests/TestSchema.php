@@ -1632,6 +1632,12 @@ class TestSchema
                 $table->string('community_url')->nullable();
                 $table->string('reply_booking_url', 500)->nullable();
                 $table->text('reply_knowledge_snippet')->nullable();
+                $table->string('asset_modal_eyebrow', 255)->nullable();
+                $table->string('asset_modal_hook', 255)->nullable();
+                $table->text('asset_modal_body')->nullable();
+                $table->string('asset_modal_cta', 120)->nullable();
+                $table->string('asset_modal_reassurance', 255)->nullable();
+                $table->unsignedSmallInteger('asset_modal_delay_seconds')->nullable();
                 $table->boolean('warmup_enabled')->default(false);
                 $table->unsignedTinyInteger('warmup_cap_percent')->default(40);
                 $table->string('name');
@@ -1856,6 +1862,32 @@ class TestSchema
                 $table->unsignedBigInteger('user_updated_id')->nullable();
                 $table->timestamps();
                 $table->softDeletes();
+            });
+        }
+
+        if (! Schema::hasTable($prefix.'outreach_asset_events')) {
+            Schema::create($prefix.'outreach_asset_events', function (Blueprint $table) {
+                $table->id();
+                $table->unsignedBigInteger('team_id')->nullable()->index('crm_oae_team_id_idx');
+                $table->unsignedBigInteger('outreach_asset_id')->index('crm_oae_asset_id_idx');
+                $table->unsignedBigInteger('linkedin_campaign_id')->nullable()->index('crm_oae_campaign_id_idx');
+                $table->unsignedBigInteger('linkedin_campaign_recipient_id')->nullable()->index('crm_oae_recipient_id_idx');
+                $table->unsignedBigInteger('lead_id')->nullable()->index('crm_oae_lead_id_idx');
+                $table->string('visitor_id', 64)->nullable()->index('crm_oae_visitor_id_idx');
+                $table->string('event_type', 40)->index('crm_oae_event_type_idx');
+                $table->unsignedInteger('event_value')->nullable();
+                $table->string('source', 64)->nullable()->index('crm_oae_source_idx');
+                $table->string('utm_source', 100)->nullable();
+                $table->string('utm_medium', 100)->nullable();
+                $table->string('utm_campaign', 120)->nullable();
+                $table->string('referrer', 500)->nullable();
+                $table->string('referrer_host', 190)->nullable()->index('crm_oae_ref_host_idx');
+                $table->string('device_type', 20)->nullable();
+                $table->char('ip_hash', 64)->nullable();
+                $table->string('user_agent', 500)->nullable();
+                $table->json('metadata')->nullable();
+                $table->timestamp('occurred_at')->index('crm_oae_occurred_at_idx');
+                $table->timestamps();
             });
         }
 

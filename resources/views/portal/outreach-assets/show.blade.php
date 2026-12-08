@@ -1,10 +1,22 @@
 @php
-    $bookingUrl = config(
-        'laravel-crm.outreach_assets.booking_url',
-        'https://calendly.com/muzikhuzwayo-techfusion-ventures/30min'
-    );
-    $engineKey = strtolower((string) ($asset->engine ?? 'general'));
+    $modal = is_array($modal ?? null)
+        ? $modal
+        : (new \VentureDrake\LaravelCrm\Services\OutreachAssetModalResolver)->resolve($asset, request());
+    $bookingUrl = (string) ($modal['booking_url'] ?? 'https://calendly.com/muzikhuzwayo-techfusion-ventures/30min');
+    $brandName = (string) ($modal['brand_name'] ?? 'Techfusion Automata');
+    $brandSubtitle = (string) ($modal['brand_subtitle'] ?? 'AI Systems & Automation Architecture');
+    $brandFooterLeft = (string) ($modal['brand_footer_left'] ?? 'techfusion-ventures.xyz · Techfusion Automata (Pty) Ltd');
+    $brandEmail = (string) ($modal['brand_email'] ?? 'muzikhuzwayo@techfusion-ventures.xyz');
+    $modalDelayMs = max(1000, ((int) ($modal['delay_seconds'] ?? 10)) * 1000);
     $logoDataUri = (string) ($logoDataUri ?? '');
+    $attributionQuery = is_array($attributionQuery ?? null) ? $attributionQuery : [];
+    $eventsUrl = (string) ($eventsUrl ?? route('laravel-crm.portal.outreach-assets.events', ['asset' => $asset->external_id]));
+
+    $imageDownloadUrl = ! empty($imageUrl)
+        ? $imageUrl.'?'.http_build_query(array_merge($attributionQuery, ['download' => '1']))
+        : null;
+    $pdfInlineUrl = $asset->pdfUrl().'?inline=1#view=FitH';
+    $pdfDownloadUrl = $asset->pdfUrl().(! empty($attributionQuery) ? '?'.http_build_query($attributionQuery) : '');
 
     $isP0 = $asset->phase_number <= 1 || $asset->campaign_track === \VentureDrake\LaravelCrm\Models\OutreachAsset::TRACK_PRE_MEETING_WARMUP;
     $dateLabel = strtoupper(($asset->generated_at ?? now())->format('M Y'));
@@ -19,37 +31,22 @@
     $heroTitle = (string) ($content['headline'] ?? $asset->title);
     $heroIntro = (string) ($content['executive_summary'] ?? '');
 
-    $modalCopy = match ($engineKey) {
-        'property' => [
-            'eyebrow' => 'Before you spend another euro on Meta ads',
-            'hook' => 'Stop buying more Meta clicks — and don\'t hire another advisor.',
-            'body' => 'Most cross-border agencies pour budget into new campaigns while 60–95% of paid buyers quietly book with whichever competitor replies first on WhatsApp. Take 15 minutes on a live screen share — no slide deck, no generic pitch. We\'ll inspect your exact enquiry path live, hand you the 10-minute fix order your team can run today, and show how sub-60s multi-language triage plugs into your existing CRM.',
-            'cta' => 'Pick a 15-Min Walkthrough Slot',
-            'reassurance' => 'Zero pitch deck · Keep the architecture notes either way · Written performance guarantee if we build',
-        ],
-        'dental' => [
-            'eyebrow' => 'Before you spend another dollar on patient ads',
-            'hook' => 'Don\'t buy more patient ads — and don\'t replace your practice software.',
-            'body' => '97.5% of paid-ad dental clinics miss the 15-minute response window while patients scroll to the next clinic. Take 15 minutes with us live — no slide deck. We\'ll test your after-hours enquiry path on screen, hand you the recovery playbook, and show how our sub-60s AI coordinator adds at least +10% booked consultations in 30 days (backed by a written 100% money-back guarantee).',
-            'cta' => 'Pick a 15-Min Walkthrough Slot',
-            'reassurance' => 'Zero front-desk disruption · Keep the fix sheet either way · +10% in 30 days written guarantee',
-        ],
-        default => [
-            'eyebrow' => 'Before you build another funnel',
-            'hook' => 'Don\'t build another funnel — and don\'t hire us yet.',
-            'body' => 'Most operators spend months chasing new traffic while verifiable leaks in DNS, tracking, and follow-up quietly drain warm buyers every day. Take 15 minutes on a live screen share — no pitch deck. We\'ll verify your top 2 live leaks in real time, hand you the exact fix order, and show how our 90-day systems build is backed by a written 2× baseline money-back guarantee.',
-            'cta' => 'Pick a 15-Min Walkthrough Slot',
-            'reassurance' => 'Zero pitch deck · Keep the fix order either way · Written 90-day 2× baseline guarantee',
-        ],
-    };
+    $modalCopy = [
+        'eyebrow' => (string) ($modal['eyebrow'] ?? ''),
+        'hook' => (string) ($modal['hook'] ?? ''),
+        'body' => (string) ($modal['body'] ?? ''),
+        'cta' => (string) ($modal['cta'] ?? 'Book 15-Min Live Walkthrough'),
+        'reassurance' => (string) ($modal['reassurance'] ?? ''),
+    ];
+    $topbarCta = (string) ($modal['topbar_cta'] ?? $modalCopy['cta']);
 @endphp
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{{ $ogTitle ?? ($asset->title.' — Techfusion Automata') }}</title>
-    <meta name="description" content="{{ $ogDescription ?? 'Bespoke diagnostic briefing prepared by Techfusion Automata.' }}">
+    <title>{{ $ogTitle ?? ($asset->title.' — '.$brandName) }}</title>
+    <meta name="description" content="{{ $ogDescription ?? ('Bespoke diagnostic briefing prepared by '.$brandName.'.') }}">
     <link rel="canonical" href="{{ $canonicalUrl ?? $asset->publicUrl() }}">
 
     {{-- Browser tab logo / favicon --}}
@@ -61,10 +58,10 @@
 
     {{-- Open Graph (Facebook, Instagram, LinkedIn, WhatsApp) --}}
     <meta property="og:type" content="article">
-    <meta property="og:site_name" content="Techfusion Automata">
+    <meta property="og:site_name" content="{{ $brandName }}">
     <meta property="og:url" content="{{ $canonicalUrl ?? $asset->publicUrl() }}">
-    <meta property="og:title" content="{{ $ogTitle ?? ($asset->title.' — Techfusion Automata') }}">
-    <meta property="og:description" content="{{ $ogDescription ?? 'Bespoke diagnostic briefing prepared by Techfusion Automata.' }}">
+    <meta property="og:title" content="{{ $ogTitle ?? ($asset->title.' — '.$brandName) }}">
+    <meta property="og:description" content="{{ $ogDescription ?? ('Bespoke diagnostic briefing prepared by '.$brandName.'.') }}">
     @if(!empty($ogImageUrl))
         <meta property="og:image" content="{{ $ogImageUrl }}">
         <meta property="og:image:secure_url" content="{{ $ogImageUrl }}">
@@ -441,15 +438,15 @@
         @if(!empty($imageUrl))
             <div class="topbar" style="padding-bottom: 14px; margin-bottom: 16px; justify-content: flex-end;">
                 <div class="topbar-right">
-                    <button type="button" class="btn btn-solid" id="open-booking-modal">Book 30-Min Walkthrough</button>
-                    <a class="btn" href="{{ $imageUrl }}" download="{{ ($asset->slug ?: 'asset').'.png' }}">Download PNG</a>
+                    <button type="button" class="btn btn-solid" id="open-booking-modal">{{ $topbarCta }}</button>
+                    <a class="btn" id="download-png-btn" href="{{ $imageDownloadUrl }}" download="{{ ($asset->slug ?: 'asset').'.png' }}">Download PNG</a>
                 </div>
             </div>
             <div class="visual-frame">
                 <img src="{{ $imageUrl }}" alt="{{ $asset->title }}" loading="eager">
             </div>
             @if(!empty($asset->rendered_html))
-                <details class="text-companion">
+                <details class="text-companion" id="text-companion-details">
                     <summary>View copy-paste text version</summary>
                     <div style="margin-top: 14px;">{!! $asset->rendered_html !!}</div>
                 </details>
@@ -458,33 +455,33 @@
             <div class="topbar" style="padding-bottom: 14px; margin-bottom: 16px;">
                 <div class="brand-lockup">
                     @if($logoDataUri !== '')
-                        <img src="{{ $logoDataUri }}" alt="Techfusion Automata" class="brand-logo" />
+                        <img src="{{ $logoDataUri }}" alt="{{ $brandName }}" class="brand-logo" />
                     @endif
                     <div>
                         <div class="brand-name">{{ $asset->title }}</div>
-                        <div class="brand-sub">Techfusion Automata &middot; Executive Assessment PDF</div>
+                        <div class="brand-sub">{{ $brandName }} &middot; Executive Assessment PDF</div>
                     </div>
                 </div>
                 <div class="topbar-right">
-                    <button type="button" class="btn btn-solid" id="open-booking-modal">Book 30-Min Walkthrough</button>
-                    <a class="btn" href="{{ $asset->pdfUrl() }}">Download PDF</a>
+                    <button type="button" class="btn btn-solid" id="open-booking-modal">{{ $topbarCta }}</button>
+                    <a class="btn" id="download-pdf-btn" href="{{ $pdfDownloadUrl }}" download="{{ ($asset->slug ?: 'briefing').'.pdf' }}">Download PDF</a>
                 </div>
             </div>
-            <iframe class="pdf-frame" src="{{ $asset->pdfUrl() }}#view=FitH" title="{{ $asset->title }}"></iframe>
+            <iframe class="pdf-frame" src="{{ $pdfInlineUrl }}" title="{{ $asset->title }}"></iframe>
         @else
             <header class="topbar">
                 <div class="brand-lockup">
                     @if($logoDataUri !== '')
-                        <img src="{{ $logoDataUri }}" alt="Techfusion Automata" class="brand-logo" />
+                        <img src="{{ $logoDataUri }}" alt="{{ $brandName }}" class="brand-logo" />
                     @endif
                     <div>
-                        <div class="brand-name">Techfusion Automata</div>
-                        <div class="brand-sub">AI Systems &amp; Automation Architecture</div>
+                        <div class="brand-name">{{ $brandName }}</div>
+                        <div class="brand-sub">{{ $brandSubtitle }}</div>
                     </div>
                 </div>
                 <div class="topbar-right">
                     <span class="top-pill {{ $isP0 ? 'p0' : '' }}">{{ $pillText }}</span>
-                    <button type="button" class="btn btn-solid" id="open-booking-modal">Book 30-Min Walkthrough</button>
+                    <button type="button" class="btn btn-solid" id="open-booking-modal">{{ $topbarCta }}</button>
                 </div>
             </header>
 
@@ -509,54 +506,194 @@
             <h2 class="modal-hook" id="tf-booking-title">{{ $modalCopy['hook'] }}</h2>
             <p class="modal-body">{{ $modalCopy['body'] }}</p>
 
-            <a class="btn btn-solid modal-cta" href="{{ $bookingUrl }}" target="_blank" rel="noopener noreferrer">
+            <a class="btn btn-solid modal-cta" id="tf-modal-cta" href="{{ $bookingUrl }}" target="_blank" rel="noopener noreferrer">
                 {{ $modalCopy['cta'] }} &rarr;
             </a>
             <div class="modal-reassurance">{{ $modalCopy['reassurance'] }}</div>
 
             <div class="modal-footer">
-                <span>techfusion-ventures.xyz &middot; Techfusion Automata (Pty) Ltd</span>
-                <span><a href="mailto:muzikhuzwayo@techfusion-ventures.xyz">muzikhuzwayo@techfusion-ventures.xyz</a></span>
+                <span>{{ $brandFooterLeft }}</span>
+                <span><a id="tf-modal-email" href="mailto:{{ $brandEmail }}">{{ $brandEmail }}</a></span>
             </div>
         </div>
     </dialog>
 
     <script>
         (function () {
-            var dialog = document.getElementById('tf-booking-modal');
-            var openBtn = document.getElementById('open-booking-modal');
-            var closeBtn = document.getElementById('close-booking-modal');
-            if (!dialog || typeof dialog.showModal !== 'function') return;
-
+            var eventsUrl = @json($eventsUrl);
+            var attribution = @json($attributionQuery);
+            var delayMs = {{ (int) $modalDelayMs }};
             var storageKey = 'tf_booking_modal_shown_{{ $asset->external_id }}';
-            var openModal = function () {
-                if (!dialog.open) {
-                    dialog.showModal();
+            var visitorKey = 'tf_asset_visitor_id';
+
+            var getVisitorId = function () {
+                try {
+                    var existing = localStorage.getItem(visitorKey);
+                    if (existing) return existing;
+                    var generated = 'v_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+                    localStorage.setItem(visitorKey, generated);
+                    return generated;
+                } catch (e) {
+                    return 'v_' + Date.now().toString(36);
                 }
             };
 
-            if (openBtn) {
-                openBtn.addEventListener('click', openModal);
+            var visitorId = getVisitorId();
+
+            var track = function (eventType, eventValue, metadata) {
+                try {
+                    var payload = {
+                        event_type: eventType,
+                        event_value: typeof eventValue === 'number' ? Math.round(eventValue) : null,
+                        visitor_id: visitorId,
+                        referrer: document.referrer || null,
+                        metadata: metadata || null
+                    };
+                    if (attribution && typeof attribution === 'object') {
+                        for (var k in attribution) {
+                            if (Object.prototype.hasOwnProperty.call(attribution, k)) {
+                                payload[k] = attribution[k];
+                            }
+                        }
+                    }
+                    var body = JSON.stringify(payload);
+                    if (navigator.sendBeacon) {
+                        var blob = new Blob([body], { type: 'application/json' });
+                        navigator.sendBeacon(eventsUrl, blob);
+                    } else if (window.fetch) {
+                        fetch(eventsUrl, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: body,
+                            keepalive: true
+                        }).catch(function () {});
+                    }
+                } catch (e) {}
+            };
+
+            var dialog = document.getElementById('tf-booking-modal');
+            var openBtn = document.getElementById('open-booking-modal');
+            var closeBtn = document.getElementById('close-booking-modal');
+            var ctaLink = document.getElementById('tf-modal-cta');
+            var emailLink = document.getElementById('tf-modal-email');
+            var detailsEl = document.getElementById('text-companion-details');
+
+            if (dialog && typeof dialog.showModal === 'function') {
+                var openModal = function (trigger) {
+                    if (!dialog.open) {
+                        dialog.showModal();
+                        track('modal_shown', null, { trigger: trigger || 'manual' });
+                    }
+                };
+
+                if (openBtn) {
+                    openBtn.addEventListener('click', function () {
+                        openModal('manual');
+                    });
+                }
+                if (closeBtn) {
+                    closeBtn.addEventListener('click', function () {
+                        dialog.close();
+                        track('modal_dismissed', null, { method: 'close_button' });
+                    });
+                }
+                dialog.addEventListener('cancel', function () {
+                    track('modal_dismissed', null, { method: 'escape' });
+                });
+                dialog.addEventListener('click', function (e) {
+                    var rect = dialog.getBoundingClientRect();
+                    var inDialog = e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom;
+                    if (!inDialog) {
+                        dialog.close();
+                        track('modal_dismissed', null, { method: 'backdrop' });
+                    }
+                });
+
+                try {
+                    if (!sessionStorage.getItem(storageKey)) {
+                        setTimeout(function () {
+                            try { sessionStorage.setItem(storageKey, '1'); } catch (e) {}
+                            openModal('auto');
+                        }, delayMs);
+                    }
+                } catch (e) {
+                    setTimeout(function () { openModal('auto'); }, delayMs);
+                }
             }
-            if (closeBtn) {
-                closeBtn.addEventListener('click', function () {
-                    dialog.close();
+
+            if (ctaLink) {
+                ctaLink.addEventListener('click', function () {
+                    track('cta_click', null, { placement: 'modal', booking_url: ctaLink.href });
                 });
             }
-            dialog.addEventListener('click', function (e) {
-                var rect = dialog.getBoundingClientRect();
-                var inDialog = e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom;
-                if (!inDialog) {
-                    dialog.close();
+            if (emailLink) {
+                emailLink.addEventListener('click', function () {
+                    track('email_click', null, { placement: 'modal' });
+                });
+            }
+            if (detailsEl) {
+                detailsEl.addEventListener('toggle', function () {
+                    if (detailsEl.open) {
+                        track('expand_text', null, null);
+                    }
+                });
+            }
+
+            // Scroll depth milestones (25 / 50 / 75 / 100%)
+            var firedScroll = {};
+            var checkScroll = function () {
+                var doc = document.documentElement;
+                var scrollable = Math.max(1, doc.scrollHeight - window.innerHeight);
+                var pct = Math.min(100, Math.round((window.scrollY / scrollable) * 100));
+                [25, 50, 75, 100].forEach(function (milestone) {
+                    if (pct >= milestone && !firedScroll[milestone]) {
+                        firedScroll[milestone] = true;
+                        track('scroll', milestone, null);
+                    }
+                });
+            };
+            window.addEventListener('scroll', checkScroll, { passive: true });
+
+            // Copy & print/save signals
+            var copyTracked = false;
+            document.addEventListener('copy', function () {
+                if (!copyTracked) {
+                    copyTracked = true;
+                    track('copy_text', null, null);
+                }
+            });
+            window.addEventListener('beforeprint', function () {
+                track('print_save', null, { method: 'print' });
+            });
+            document.addEventListener('keydown', function (e) {
+                if ((e.ctrlKey || e.metaKey) && String(e.key || '').toLowerCase() === 's') {
+                    track('print_save', null, { method: 'save_shortcut' });
                 }
             });
 
-            if (!sessionStorage.getItem(storageKey)) {
-                setTimeout(function () {
-                    sessionStorage.setItem(storageKey, '1');
-                    openModal();
-                }, 10000);
-            }
+            // Active visible dwell time flushed on hide/leave
+            var visibleStart = document.visibilityState === 'hidden' ? null : Date.now();
+            var accumulatedMs = 0;
+            var lastReportedSec = 0;
+            var flushDwell = function () {
+                if (visibleStart !== null) {
+                    accumulatedMs += Math.max(0, Date.now() - visibleStart);
+                    visibleStart = null;
+                }
+                var totalSec = Math.round(accumulatedMs / 1000);
+                if (totalSec > lastReportedSec && totalSec >= 2) {
+                    lastReportedSec = totalSec;
+                    track('dwell', totalSec, null);
+                }
+            };
+            document.addEventListener('visibilitychange', function () {
+                if (document.visibilityState === 'hidden') {
+                    flushDwell();
+                } else {
+                    visibleStart = Date.now();
+                }
+            });
+            window.addEventListener('pagehide', flushDwell);
         })();
     </script>
 </body>

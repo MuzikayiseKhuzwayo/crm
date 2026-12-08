@@ -472,6 +472,7 @@ class OutreachAnalytics extends Component
             'byPlatform' => $summary['by_platform'],
             'aiEngine' => $summary['ai_engine'],
             'replyAutonomy' => $summary['reply_autonomy'] ?? [],
+            'assetEngagement' => $summary['asset_engagement'] ?? [],
             'replyDrafts' => $replyDrafts,
             'hasTrendData' => $hasTrendData,
             'hasComparisonData' => $hasComparisonData,

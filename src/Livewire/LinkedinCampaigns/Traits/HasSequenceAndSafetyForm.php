@@ -22,6 +22,18 @@ trait HasSequenceAndSafetyForm
 
     public string $reply_knowledge_snippet = '';
 
+    public string $asset_modal_eyebrow = '';
+
+    public string $asset_modal_hook = '';
+
+    public string $asset_modal_body = '';
+
+    public string $asset_modal_cta = '';
+
+    public string $asset_modal_reassurance = '';
+
+    public ?int $asset_modal_delay_seconds = null;
+
     public bool $warmup_enabled = false;
 
     public int $warmup_cap_percent = 40;
@@ -94,6 +106,12 @@ trait HasSequenceAndSafetyForm
         $this->community_url = (string) ($campaign->community_url ?? '');
         $this->reply_booking_url = (string) ($campaign->reply_booking_url ?? '');
         $this->reply_knowledge_snippet = (string) ($campaign->reply_knowledge_snippet ?? '');
+        $this->asset_modal_eyebrow = (string) ($campaign->asset_modal_eyebrow ?? '');
+        $this->asset_modal_hook = (string) ($campaign->asset_modal_hook ?? '');
+        $this->asset_modal_body = (string) ($campaign->asset_modal_body ?? '');
+        $this->asset_modal_cta = (string) ($campaign->asset_modal_cta ?? '');
+        $this->asset_modal_reassurance = (string) ($campaign->asset_modal_reassurance ?? '');
+        $this->asset_modal_delay_seconds = $campaign->asset_modal_delay_seconds !== null ? (int) $campaign->asset_modal_delay_seconds : null;
         $this->warmup_enabled = (bool) $campaign->warmup_enabled;
         $this->warmup_cap_percent = (int) ($campaign->warmup_cap_percent ?: 40);
         $this->status = (string) $campaign->status;
@@ -282,6 +300,12 @@ trait HasSequenceAndSafetyForm
             'community_url' => 'nullable|string|max:255',
             'reply_booking_url' => 'nullable|url|max:500',
             'reply_knowledge_snippet' => 'nullable|string|max:4000',
+            'asset_modal_eyebrow' => 'nullable|string|max:255',
+            'asset_modal_hook' => 'nullable|string|max:255',
+            'asset_modal_body' => 'nullable|string|max:2000',
+            'asset_modal_cta' => 'nullable|string|max:120',
+            'asset_modal_reassurance' => 'nullable|string|max:255',
+            'asset_modal_delay_seconds' => 'nullable|integer|min:1|max:120',
             'warmup_enabled' => 'boolean',
             'warmup_cap_percent' => 'required|integer|min:1|max:100',
             'daily_connect_limit' => 'required|integer|min:1|max:100',

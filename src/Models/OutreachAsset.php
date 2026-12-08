@@ -169,6 +169,11 @@ class OutreachAsset extends Model
         return $this->belongsTo(LinkedinCampaign::class, 'linkedin_campaign_id');
     }
 
+    public function events()
+    {
+        return $this->hasMany(OutreachAssetEvent::class, 'outreach_asset_id');
+    }
+
     public function isReady(): bool
     {
         return $this->status === self::STATUS_READY;

@@ -66,6 +66,53 @@
         />
     </div>
 
+    <div class="grid gap-4 rounded-xl border border-base-300 bg-base-200/30 p-4">
+        <div>
+            <h4 class="text-sm font-semibold text-base-content">Asset Page Anti-Selling Popup Modal (Campaign Specific)</h4>
+            <p class="text-xs text-base-content/70">Customizes the timed popup modal shown on every outreach asset link sent by this campaign. Uses the Booking / Calendar Link above. Leave blank to use the persona/engine default.</p>
+        </div>
+        <div class="grid md:grid-cols-3 gap-4">
+            <x-mary-input
+                wire:model="asset_modal_eyebrow"
+                label="Wait Eyebrow"
+                placeholder="Wait — before you spend another euro on Meta ads"
+                class="md:col-span-2"
+            />
+            <x-mary-input
+                wire:model="asset_modal_delay_seconds"
+                type="number"
+                min="1"
+                max="120"
+                label="Popup Delay (seconds)"
+                placeholder="10"
+                hint="Default: 10s"
+            />
+        </div>
+        <x-mary-input
+            wire:model="asset_modal_hook"
+            label="Anti-Selling Hook Headline"
+            placeholder="Don't buy more ads — and don't hire us yet."
+        />
+        <x-mary-textarea
+            wire:model="asset_modal_body"
+            label="Why Pay Attention (Body Copy)"
+            rows="3"
+            placeholder="Explain the core leak/cost-of-inaction and what they get in the walkthrough..."
+        />
+        <div class="grid md:grid-cols-2 gap-4">
+            <x-mary-input
+                wire:model="asset_modal_cta"
+                label="Meeting Button Label"
+                placeholder="Book 15-Min Live Walkthrough"
+            />
+            <x-mary-input
+                wire:model="asset_modal_reassurance"
+                label="Reassurance Line"
+                placeholder="Zero pitch deck · Keep the fix notes either way"
+            />
+        </div>
+    </div>
+
     <div class="grid md:grid-cols-3 gap-4">
         <x-mary-input
             wire:model="daily_connect_limit"

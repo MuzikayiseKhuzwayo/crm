@@ -741,5 +741,112 @@
                 @endif
             </div>
         </div>
+
+        @php
+            $assetTotals = $assetEngagement['totals'] ?? [];
+            $assetSources = $assetEngagement['by_source'] ?? [];
+            $topAssets = $assetEngagement['top_assets'] ?? [];
+        @endphp
+        <div class="mt-6 rounded-xl border border-base-300 bg-base-100 p-5" data-slot="asset-engagement-analytics">
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-base-200">
+                <div>
+                    <h3 class="text-sm font-semibold text-base-content">Outreach Asset Engagement &amp; Modal Conversion</h3>
+                    <p class="text-xs text-base-content/70">Entry sources, dwell time, downloads/saves, anti-selling modal impressions, and meeting CTA clicks across every public asset page.</p>
+                </div>
+                @if(! empty($assetSources))
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        @foreach($assetSources as $src)
+                            <span class="badge badge-sm badge-ghost tabular-nums">{{ ucfirst((string) $src['source']) }}: {{ number_format((int) $src['views']) }}</span>
+                        @endforeach
+                    </div>
+                @endif
+            </div>
+
+            <div class="mt-4 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
+                <div class="rounded-lg border border-base-200 bg-base-200/30 p-3">
+                    <div class="text-[11px] uppercase tracking-wide text-base-content/60">Asset Views</div>
+                    <div class="mt-1 text-lg font-bold tabular-nums text-base-content">{{ number_format((int) ($assetTotals['views'] ?? 0)) }}</div>
+                </div>
+                <div class="rounded-lg border border-base-200 bg-base-200/30 p-3">
+                    <div class="text-[11px] uppercase tracking-wide text-base-content/60">Unique Visitors</div>
+                    <div class="mt-1 text-lg font-bold tabular-nums text-base-content">{{ number_format((int) ($assetTotals['unique_visitors'] ?? 0)) }}</div>
+                </div>
+                <div class="rounded-lg border border-base-200 bg-base-200/30 p-3">
+                    <div class="text-[11px] uppercase tracking-wide text-base-content/60">Downloads</div>
+                    <div class="mt-1 text-lg font-bold tabular-nums text-base-content">{{ number_format((int) ($assetTotals['downloads'] ?? 0)) }}</div>
+                </div>
+                <div class="rounded-lg border border-base-200 bg-base-200/30 p-3">
+                    <div class="text-[11px] uppercase tracking-wide text-base-content/60">Saves / Copies</div>
+                    <div class="mt-1 text-lg font-bold tabular-nums text-base-content">{{ number_format((int) ($assetTotals['saves_and_copies'] ?? 0)) }}</div>
+                </div>
+                <div class="rounded-lg border border-base-200 bg-base-200/30 p-3">
+                    <div class="text-[11px] uppercase tracking-wide text-base-content/60">50%+ Scroll</div>
+                    <div class="mt-1 text-lg font-bold tabular-nums text-base-content">{{ number_format((int) ($assetTotals['deep_reads'] ?? 0)) }}</div>
+                </div>
+                <div class="rounded-lg border border-base-200 bg-base-200/30 p-3">
+                    <div class="text-[11px] uppercase tracking-wide text-base-content/60">Avg Dwell</div>
+                    <div class="mt-1 text-lg font-bold tabular-nums text-base-content">{{ (int) ($assetTotals['avg_dwell_seconds'] ?? 0) }}s</div>
+                </div>
+                <div class="rounded-lg border border-base-200 bg-base-200/30 p-3">
+                    <div class="text-[11px] uppercase tracking-wide text-base-content/60">Modal Shown</div>
+                    <div class="mt-1 text-lg font-bold tabular-nums text-base-content">{{ number_format((int) ($assetTotals['modal_shown'] ?? 0)) }}</div>
+                </div>
+                <div class="rounded-lg border border-base-200 bg-base-200/30 p-3">
+                    <div class="text-[11px] uppercase tracking-wide text-base-content/60">Meeting CTAs</div>
+                    <div class="mt-1 text-lg font-bold tabular-nums text-base-content">
+                        {{ number_format((int) ($assetTotals['cta_clicks'] ?? 0)) }}
+                        <span class="text-xs font-medium text-base-content/65">({{ number_format((float) ($assetTotals['cta_rate_pct'] ?? 0), 1) }}%)</span>
+                    </div>
+                </div>
+            </div>
+
+            @if(! empty($topAssets))
+                <div class="mt-4 overflow-x-auto">
+                    <table class="table table-sm">
+                        <thead>
+                            <tr class="text-xs text-base-content/65">
+                                <th>Asset</th>
+                                <th>Campaign / Engine</th>
+                                <th class="text-right">Views</th>
+                                <th class="text-right">Uniques</th>
+                                <th class="text-right">Downloads</th>
+                                <th class="text-right">Saves/Copies</th>
+                                <th class="text-right">Avg Dwell</th>
+                                <th class="text-right">Modal Shown</th>
+                                <th class="text-right">CTA Clicks</th>
+                            </tr>
+                        </thead>
+                        <tbody class="tabular-nums">
+                            @foreach($topAssets as $assetRow)
+                                <tr>
+                                    <td class="font-medium text-base-content">
+                                        @if(! empty($assetRow['public_url']))
+                                            <a href="{{ $assetRow['public_url'] }}" target="_blank" rel="noopener noreferrer" class="link link-hover">{{ $assetRow['title'] }}</a>
+                                        @else
+                                            {{ $assetRow['title'] }}
+                                        @endif
+                                    </td>
+                                    <td class="text-xs text-base-content/75">
+                                        {{ $assetRow['campaign_name'] ?: ucfirst((string) $assetRow['engine']) }}
+                                    </td>
+                                    <td class="text-right">{{ number_format((int) $assetRow['views']) }}</td>
+                                    <td class="text-right">{{ number_format((int) $assetRow['unique_visitors']) }}</td>
+                                    <td class="text-right">{{ number_format((int) $assetRow['downloads']) }}</td>
+                                    <td class="text-right">{{ number_format((int) $assetRow['saves_and_copies']) }}</td>
+                                    <td class="text-right">{{ (int) $assetRow['avg_dwell_seconds'] }}s</td>
+                                    <td class="text-right">{{ number_format((int) $assetRow['modal_shown']) }}</td>
+                                    <td class="text-right font-semibold">
+                                        {{ number_format((int) $assetRow['cta_clicks']) }}
+                                        <span class="text-xs font-normal text-base-content/60">({{ number_format((float) $assetRow['cta_rate_pct'], 1) }}%)</span>
+                                    </td>
+                                </tr>
+                            @endforeach
+                        </tbody>
+                    </table>
+                </div>
+            @else
+                <p class="mt-4 text-xs text-base-content/65">No asset engagement events recorded for the selected filters yet.</p>
+            @endif
+        </div>
     @endif
 </div>

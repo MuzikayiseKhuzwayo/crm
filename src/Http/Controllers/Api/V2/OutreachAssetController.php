@@ -66,6 +66,7 @@ class OutreachAssetController extends ApiController
     {
         $validated = $request->validate([
             'lead_id' => ['required', 'string', 'uuid'],
+            'campaign_id' => ['nullable', 'string', 'max:64'],
             'campaign_track' => ['nullable', 'string', Rule::in(OutreachAsset::TRACKS)],
             'phase_key' => ['nullable', 'string', 'max:60'],
             'engine' => ['nullable', 'string', 'max:50'],
@@ -87,9 +88,14 @@ class OutreachAssetController extends ApiController
             return response()->json(['message' => "Invalid phase_key '{$phaseKey}' for track '{$track}'."], 422);
         }
 
+        $campaign = ! empty($validated['campaign_id'])
+            ? $this->resolveCampaignByIdentifier((string) $validated['campaign_id'])
+            : null;
+
         $options = [
+            'campaign_id' => $campaign?->id,
             'engine' => $validated['engine'] ?? null,
-            'brand_persona' => $validated['brand_persona'] ?? LinkedinCampaign::PERSONA_TECHFUSION_AUTOMATA,
+            'brand_persona' => $validated['brand_persona'] ?? $campaign?->brand_persona ?? LinkedinCampaign::PERSONA_TECHFUSION_AUTOMATA,
             'probe_website' => (bool) ($validated['probe_website'] ?? true),
             'force' => (bool) ($validated['force'] ?? false),
             'user_id' => $request->user()?->id,
@@ -123,6 +129,7 @@ class OutreachAssetController extends ApiController
     {
         $validated = $request->validate([
             'lead_id' => ['nullable', 'string', 'uuid'],
+            'campaign_id' => ['nullable', 'string', 'max:64'],
             'engine' => ['required', 'string', 'max:50'],
             'campaign_track' => ['nullable', 'string', Rule::in(OutreachAsset::TRACKS)],
             'phase_key' => ['required', 'string', 'max:60'],
@@ -189,9 +196,14 @@ class OutreachAssetController extends ApiController
             $matchQuery->whereNull('lead_id')->where('engine', strtolower($validated['engine']));
         }
 
+        $campaign = ! empty($validated['campaign_id'])
+            ? $this->resolveCampaignByIdentifier((string) $validated['campaign_id'])
+            : null;
+
         $asset = $matchQuery->first() ?? new OutreachAsset([
-            'team_id' => $lead?->team_id,
+            'team_id' => $lead?->team_id ?? $campaign?->team_id,
             'lead_id' => $lead?->id,
+            'linkedin_campaign_id' => $campaign?->id,
             'engine' => strtolower($validated['engine']),
             'campaign_track' => $track,
             'phase_key' => $validated['phase_key'],
@@ -199,6 +211,10 @@ class OutreachAssetController extends ApiController
             'user_owner_id' => $lead?->user_owner_id ?? $request->user()?->id,
             'user_created_id' => $request->user()?->id,
         ]);
+
+        if ($campaign && ! $asset->linkedin_campaign_id) {
+            $asset->linkedin_campaign_id = $campaign->id;
+        }
 
         $asset->title = $validated['title'];
         $asset->brand_persona = $validated['brand_persona'] ?? LinkedinCampaign::PERSONA_TECHFUSION_AUTOMATA;
@@ -226,6 +242,20 @@ class OutreachAssetController extends ApiController
         return response()->json([
             'data' => $this->formatAsset($asset),
         ], 201);
+    }
+
+    protected function resolveCampaignByIdentifier(string $identifier): ?LinkedinCampaign
+    {
+        $trimmed = trim($identifier);
+        if ($trimmed === '') {
+            return null;
+        }
+
+        if (ctype_digit($trimmed)) {
+            return LinkedinCampaign::query()->where('id', (int) $trimmed)->first();
+        }
+
+        return LinkedinCampaign::query()->where('external_id', $trimmed)->first();
     }
 
     protected function formatAsset(OutreachAsset $asset): array

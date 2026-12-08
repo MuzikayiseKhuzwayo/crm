@@ -107,6 +107,7 @@ class LinkedinCampaign extends Model
         'dms_sent_count' => 'integer',
         'replied_count' => 'integer',
         'failed_count' => 'integer',
+        'asset_modal_delay_seconds' => 'integer',
     ];
 
     protected $searchable = [
