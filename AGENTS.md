@@ -236,3 +236,22 @@ php artisan laravelcrm:import-linkedin-leads /path/to/dataset.json [--user=1] [-
 - **Money formatting**: `cknow/laravel-money` — provides the `money($amount, $currency)` global helper
 - **Laravel Boost**: `laravel/boost` (dev) is installed — AI agents can use its MCP tooling for guideline lookups and tinker introspection when available
 
+## Production Outreach Audit (`crm-prod-server`)
+
+The production CRM at `/var/www/laravel-crm` runs via Orchestra Testbench with MySQL credentials stored in `/var/www/laravel-crm/vendor/orchestra/testbench-core/laravel/.env`. Always read `DB_*` from that `.env` (never assume `root@localhost`) and run `SHOW COLUMNS` before guessing column names:
+
+```bash
+ENV_FILE="/var/www/laravel-crm/vendor/orchestra/testbench-core/laravel/.env"
+DB_USER=$(grep -E '^DB_USERNAME=' "$ENV_FILE" | cut -d= -f2- | tr -d '"' | tr -d "'")
+DB_PASS=$(grep -E '^DB_PASSWORD=' "$ENV_FILE" | cut -d= -f2- | tr -d '"' | tr -d "'")
+DB_NAME=$(grep -E '^DB_DATABASE=' "$ENV_FILE" | cut -d= -f2- | tr -d '"' | tr -d "'")
+
+# Confirm schema first when inspecting unfamiliar columns:
+mysql -u "$DB_USER" -p"$DB_PASS" "$DB_NAME" -e "SHOW COLUMNS FROM crm_linkedin_campaigns; SHOW COLUMNS FROM crm_linkedin_campaign_recipients;"
+
+# Check active campaigns, recent outreach events, and nginx API traffic:
+mysql -u "$DB_USER" -p"$DB_PASS" "$DB_NAME" -t -e "SELECT linkedin_campaign_id, platform, account_key, action, COUNT(*) AS cnt, MAX(occurred_at) AS last_at FROM crm_linkedin_outreach_events WHERE occurred_at >= NOW() - INTERVAL 6 HOUR GROUP BY linkedin_campaign_id, platform, account_key, action ORDER BY last_at DESC;"
+grep '/crm/api/v2/outreach/' /var/log/nginx/access.log | tail -n 25
+```
+
+
