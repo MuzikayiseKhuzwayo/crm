@@ -161,7 +161,8 @@ composer format      # alias for pint -v
 composer format-test # dry-run formatting check
 
 # Tests
-composer test        # Pest (uses testbench, SQLite in-memory) — runs vendor/bin/pest
+composer test                   # Pest (uses testbench, SQLite in-memory) — runs vendor/bin/pest
+.\vendor\bin\pest.bat --parallel # Windows PowerShell direct wrapper (when composer is not on PATH)
 vendor/bin/phpunit --testsuite Unit     # PHPUnit unit tests only
 vendor/bin/phpunit --testsuite Feature  # PHPUnit feature tests only
 
