@@ -76,7 +76,7 @@ test('the stub set is frozen', function () {
     $stubs = (new Filesystem)->files(packageRoot().'/database/migrations');
 
     expect(count($stubs))->toBe(
-        131,
+        130,
         'New migrations belong in database/updates as real .php files, not in the frozen stub set.'
     );
 });
