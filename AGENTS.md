@@ -215,7 +215,7 @@ php artisan laravelcrm:import-linkedin-leads /path/to/dataset.json [--user=1] [-
 
 ## Adding a New CRM Entity (checklist)
 
-1. Migration with `crm_` prefix table and `external_id`, `team_id`, `user_created_id`, `user_updated_id` columns
+1. Migration in `database/updates/` as a real timestamped `.php` file (`YYYY_MM_DD_HHMMSS_*.php`) with `crm_` prefix table and `external_id`, `team_id`, `user_created_id`, `user_updated_id` columns (**invariant:** `database/migrations/*.stub` is frozen at 130 files and enforced by `MigrationDeliveryTest` — never add new `.stub` files there)
 2. Model in `src/Models/` extending base `Model`
 3. Observer in `src/Observers/` — set `external_id` (UUID), auto-increment `number`/`*_id` on `creating`
 4. Policy in `src/Policies/` — register in `ServiceProvider::$policies`
