@@ -2245,3 +2245,137 @@ it('attaches per-campaign identity and effective settings to every claimed task 
         Carbon::setTestNow();
     }
 });
+
+test('claimNextTask rotates fairly across platforms so >50 older queued leads on one platform never starve another', function () {
+    $now = Carbon::parse('2026-12-08 14:00:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    try {
+        $service = new LinkedinOutreachService;
+
+        $facebookCampaign = LinkedinCampaign::create([
+            'team_id' => 1,
+            'name' => 'Dental Facebook Backlog',
+            'platform' => LinkedinCampaign::PLATFORM_FACEBOOK,
+            'account_key' => 'techfusion_automata',
+            'status' => LinkedinCampaign::STATUS_ACTIVE,
+            'daily_dm_limit' => 50,
+            'min_delay_seconds' => 0,
+            'max_delay_seconds' => 0,
+            'active_days' => [1, 2, 3, 4, 5, 6, 7],
+            'active_start_hour' => 0,
+            'active_end_hour' => 24,
+            'timezone' => 'UTC',
+            'sequence_steps' => [
+                ['step' => 1, 'action' => 'dm', 'delay_hours' => 0, 'body' => 'Hi {{first_name}}'],
+            ],
+        ]);
+
+        $instagramCampaign = LinkedinCampaign::create([
+            'team_id' => 1,
+            'name' => 'Dental Instagram Backlog',
+            'platform' => LinkedinCampaign::PLATFORM_INSTAGRAM,
+            'account_key' => 'techfusion_automata',
+            'status' => LinkedinCampaign::STATUS_ACTIVE,
+            'daily_dm_limit' => 50,
+            'min_delay_seconds' => 0,
+            'max_delay_seconds' => 0,
+            'active_days' => [1, 2, 3, 4, 5, 6, 7],
+            'active_start_hour' => 0,
+            'active_end_hour' => 24,
+            'timezone' => 'UTC',
+            'sequence_steps' => [
+                ['step' => 1, 'action' => 'dm', 'delay_hours' => 0, 'body' => 'Hi {{first_name}}'],
+            ],
+        ]);
+
+        $linkedinCampaign = LinkedinCampaign::create([
+            'team_id' => 1,
+            'name' => 'Dental LinkedIn Starved',
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'account_key' => 'techfusion_automata',
+            'status' => LinkedinCampaign::STATUS_ACTIVE,
+            'daily_connect_limit' => 20,
+            'min_delay_seconds' => 0,
+            'max_delay_seconds' => 0,
+            'active_days' => [1, 2, 3, 4, 5, 6, 7],
+            'active_start_hour' => 0,
+            'active_end_hour' => 24,
+            'timezone' => 'UTC',
+            'sequence_steps' => [
+                ['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'body' => 'Hi {{first_name}}'],
+            ],
+        ]);
+
+        // Seed 60 older Facebook leads and 60 older Instagram leads (exceeding the 50-row query limit).
+        for ($i = 1; $i <= 60; $i++) {
+            LinkedinCampaignRecipient::create([
+                'team_id' => 1,
+                'linkedin_campaign_id' => $facebookCampaign->id,
+                'platform' => LinkedinCampaign::PLATFORM_FACEBOOK,
+                'profile_url' => "https://www.facebook.com/dental.clinic.{$i}",
+                'linkedin_url' => '',
+                'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+                'current_step' => 0,
+                'next_action_at' => $now->copy()->subHours(2),
+            ]);
+            LinkedinCampaignRecipient::create([
+                'team_id' => 1,
+                'linkedin_campaign_id' => $instagramCampaign->id,
+                'platform' => LinkedinCampaign::PLATFORM_INSTAGRAM,
+                'profile_url' => "https://www.instagram.com/dental_clinic_{$i}/",
+                'linkedin_url' => '',
+                'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+                'current_step' => 0,
+                'next_action_at' => $now->copy()->subHours(2),
+            ]);
+        }
+
+        // Seed newer LinkedIn leads that previously starved behind the 120 older FB/IG rows.
+        for ($i = 1; $i <= 2; $i++) {
+            LinkedinCampaignRecipient::create([
+                'team_id' => 1,
+                'linkedin_campaign_id' => $linkedinCampaign->id,
+                'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+                'profile_url' => "https://www.linkedin.com/in/dental-owner-{$i}/",
+                'linkedin_url' => "https://www.linkedin.com/in/dental-owner-{$i}/",
+                'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+                'current_step' => 0,
+                'next_action_at' => $now->copy()->subHour(),
+            ]);
+        }
+
+        // Simulate recent Facebook & Instagram activity today while LinkedIn has none yet.
+        LinkedinOutreachEvent::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $facebookCampaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_FACEBOOK,
+            'account_key' => 'techfusion_automata',
+            'action' => LinkedinOutreachEvent::ACTION_SKIPPED,
+            'step' => 1,
+            'occurred_at' => $now->copy()->subMinute(),
+        ]);
+        LinkedinOutreachEvent::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $instagramCampaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_INSTAGRAM,
+            'account_key' => 'techfusion_automata',
+            'action' => LinkedinOutreachEvent::ACTION_DM_SENT,
+            'step' => 1,
+            'occurred_at' => $now->copy()->subMinutes(3),
+        ]);
+
+        // 1st claim: untouched LinkedIn goes first.
+        $first = $service->claimNextTask(1, 'worker-multi', 300, null, 'techfusion_automata', ['linkedin', 'facebook', 'instagram']);
+        // 2nd claim: least-recently-active Instagram (-3m) goes next.
+        $second = $service->claimNextTask(1, 'worker-multi', 300, null, 'techfusion_automata', ['linkedin', 'facebook', 'instagram']);
+        // 3rd claim: Facebook (-1m) goes before LinkedIn (0m / active lease).
+        $third = $service->claimNextTask(1, 'worker-multi', 300, null, 'techfusion_automata', ['linkedin', 'facebook', 'instagram']);
+
+        expect($first)->not->toBeNull()->and($first['platform'])->toBe('linkedin')
+            ->and($second)->not->toBeNull()->and($second['platform'])->toBe('instagram')
+            ->and($third)->not->toBeNull()->and($third['platform'])->toBe('facebook');
+    } finally {
+        Carbon::setTestNow();
+    }
+});
