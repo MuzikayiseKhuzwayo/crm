@@ -1069,8 +1069,8 @@ return [
     'ok' => 'ok',
     'record' => 'record',
 
-    // LinkedIn Outreach
-    'linkedin_outreach' => 'LinkedIn outreach',
+    // Multichannel Outreach
+    'linkedin_outreach' => 'Multichannel Outreach',
     'linkedin_campaigns' => 'LinkedIn campaigns',
     'linkedin_campaign' => 'LinkedIn campaign',
     'linkedin_templates' => 'LinkedIn templates',

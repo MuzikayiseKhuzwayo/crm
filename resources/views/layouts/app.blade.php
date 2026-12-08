@@ -185,7 +185,7 @@
                 @endhassmsmarketingenabled
 
                 @can('viewAny', \VentureDrake\LaravelCrm\Models\LinkedinCampaign::class)
-                    <x-mary-menu-item title="{{ ucfirst(__('laravel-crm::lang.linkedin_outreach')) }}" icon="fab.linkedin" link="{{ url(route('laravel-crm.linkedin-campaigns.index')) }}" />
+                    <x-mary-menu-item title="{{ ucfirst(__('laravel-crm::lang.linkedin_outreach')) }}" icon="o-megaphone" link="{{ url(route('laravel-crm.linkedin-campaigns.index')) }}" />
                     <x-mary-menu-item title="Outreach Analytics" icon="o-chart-bar" link="{{ url(route('laravel-crm.outreach-analytics.index')) }}" />
                 @endcan
                 @can('viewAny', \VentureDrake\LaravelCrm\Models\OutreachPost::class)
