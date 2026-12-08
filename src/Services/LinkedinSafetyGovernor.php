@@ -19,6 +19,7 @@ class LinkedinSafetyGovernor
         LinkedinCampaign::PLATFORM_INSTAGRAM => 2,
         LinkedinCampaign::PLATFORM_FACEBOOK => 3,
     ];
+
     /**
      * Evaluate whether a campaign (scoped by team_id, platform, and account_key) is allowed
      * to execute the given outreach action right now.
@@ -45,36 +46,43 @@ class LinkedinSafetyGovernor
         $connectsToday = $this->scopedEventsQuery($campaign->team_id, $platform, $accountKey)
             ->where('action', LinkedinOutreachEvent::ACTION_CONNECT_SENT)
             ->where('occurred_at', '>=', $startOfDayUtc)
+            ->where('occurred_at', '<=', $nowUtc)
             ->count();
 
         $connectsThisWeek = $this->scopedEventsQuery($campaign->team_id, $platform, $accountKey)
             ->where('action', LinkedinOutreachEvent::ACTION_CONNECT_SENT)
             ->where('occurred_at', '>=', $rollingWeekStartUtc)
+            ->where('occurred_at', '<=', $nowUtc)
             ->count();
 
         $dmsToday = $this->scopedEventsQuery($campaign->team_id, $platform, $accountKey)
             ->where('action', LinkedinOutreachEvent::ACTION_DM_SENT)
             ->where('occurred_at', '>=', $startOfDayUtc)
+            ->where('occurred_at', '<=', $nowUtc)
             ->count();
 
         $dmsThisWeek = $this->scopedEventsQuery($campaign->team_id, $platform, $accountKey)
             ->where('action', LinkedinOutreachEvent::ACTION_DM_SENT)
             ->where('occurred_at', '>=', $rollingWeekStartUtc)
+            ->where('occurred_at', '<=', $nowUtc)
             ->count();
 
         $followsToday = $this->scopedEventsQuery($campaign->team_id, $platform, $accountKey)
             ->where('action', LinkedinOutreachEvent::ACTION_FOLLOW_SENT)
             ->where('occurred_at', '>=', $startOfDayUtc)
+            ->where('occurred_at', '<=', $nowUtc)
             ->count();
 
         $likesToday = $this->scopedEventsQuery($campaign->team_id, $platform, $accountKey)
             ->where('action', LinkedinOutreachEvent::ACTION_LIKES_SENT)
             ->where('occurred_at', '>=', $startOfDayUtc)
+            ->where('occurred_at', '<=', $nowUtc)
             ->count();
 
         $commentsToday = $this->scopedEventsQuery($campaign->team_id, $platform, $accountKey)
             ->where('action', LinkedinOutreachEvent::ACTION_COMMENT_SENT)
             ->where('occurred_at', '>=', $startOfDayUtc)
+            ->where('occurred_at', '<=', $nowUtc)
             ->count();
 
         $dailyConnectLimit = $campaign->effectiveLimit((int) $campaign->daily_connect_limit);
@@ -222,6 +230,7 @@ class LinkedinSafetyGovernor
                     LinkedinOutreachEvent::ACTION_LIKES_SENT,
                     LinkedinOutreachEvent::ACTION_COMMENT_SENT,
                 ])
+                ->where('occurred_at', '<=', $nowUtc)
                 ->orderBy('occurred_at', 'desc')
                 ->first();
 

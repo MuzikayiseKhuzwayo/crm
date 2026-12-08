@@ -1945,3 +1945,98 @@ test('reclaimAllExpiredLeases reclaims stale expired leases across teams without
         ->and($activeLease->status)->toBe(LinkedinCampaignRecipient::STATUS_LEASED)
         ->and($activeLease->lease_token)->toBe('active-tok-2');
 });
+
+test('syncInboxEvents ignores connect notes even after template edits and clamps future timestamps to now', function () {
+    $now = Carbon::parse('2026-12-08 05:25:30', 'UTC');
+    Carbon::setTestNow($now);
+
+    $service = new LinkedinOutreachService;
+
+    // Campaign step 1 copy was edited after the connect note was originally sent
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Edited Template Campaign',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'default',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'min_delay_seconds' => 30,
+        'max_delay_seconds' => 30,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'body' => 'Hi {{first_name}} — saw you work at {{company|your desk}}. Glad to connect.'],
+            ['step' => 2, 'action' => 'dm', 'body' => 'Thanks for connecting, {{first_name}}.', 'delay_hours' => 4],
+        ],
+    ]);
+
+    $personConnect = Person::create(['team_id' => 1, 'first_name' => 'Adriano', 'last_name' => 'Beqiri']);
+    $connectRecipient = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'person_id' => $personConnect->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/adriano-edited-note/',
+        'status' => LinkedinCampaignRecipient::STATUS_CONNECT_SENT,
+        'current_step' => 1,
+        'connect_sent_at' => $now->copy()->subDays(10),
+    ]);
+
+    // Original connect_sent event recorded the old template text (and no LinkedinOutreachMessage row exists)
+    LinkedinOutreachEvent::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'linkedin_campaign_recipient_id' => $connectRecipient->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'default',
+        'action' => LinkedinOutreachEvent::ACTION_CONNECT_SENT,
+        'step' => 1,
+        'payload' => [
+            'sent_text' => 'Hi Adriano — saw your quant work at Markt. Glad to connect.',
+            'message_body' => 'Hi Adriano — saw your quant work at Markt. Glad to connect.',
+        ],
+        'occurred_at' => $now->copy()->subDays(10),
+    ]);
+
+    $personManual = Person::create(['team_id' => 1, 'first_name' => 'Sam', 'last_name' => 'Lee']);
+    $manualRecipient = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'person_id' => $personManual->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/sam-future-ts/',
+        'status' => LinkedinCampaignRecipient::STATUS_CONNECTED,
+        'current_step' => 1,
+        'connect_sent_at' => $now->copy()->subDays(2),
+        'connected_at' => $now->copy()->subHours(5),
+    ]);
+
+    $counts = $service->syncInboxEvents(
+        1,
+        ['adriano-edited-note'],
+        [],
+        [
+            [
+                'slug' => 'adriano-edited-note',
+                'snippet' => 'Hi Adriano — saw your quant work at Markt. Glad to connect.',
+                'sent_at' => $now->copy()->addHours(11)->toIso8601String(),
+            ],
+            [
+                'slug' => 'sam-future-ts',
+                'snippet' => 'Manual DM sent earlier today outside worker.',
+                'sent_at' => $now->copy()->addHours(11)->toIso8601String(),
+            ],
+        ]
+    );
+
+    $connectRecipient->refresh();
+    $manualRecipient->refresh();
+
+    expect($counts['accepted'])->toBe(1)
+        ->and($counts['outbound_synced'])->toBe(1)
+        ->and($connectRecipient->status)->toBe(LinkedinCampaignRecipient::STATUS_CONNECTED)
+        ->and($connectRecipient->current_step)->toBe(1)
+        ->and($connectRecipient->last_dm_sent_at)->toBeNull()
+        ->and($manualRecipient->status)->toBe(LinkedinCampaignRecipient::STATUS_COMPLETED)
+        ->and($manualRecipient->last_dm_sent_at->equalTo($now))->toBeTrue();
+
+    $futureEvents = LinkedinOutreachEvent::withoutGlobalScope(BelongsToTeamsScope::class)
+        ->where('occurred_at', '>', $now)
+        ->count();
+    expect($futureEvents)->toBe(0);
+});

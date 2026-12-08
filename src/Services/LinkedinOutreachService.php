@@ -1439,7 +1439,7 @@ class LinkedinOutreachService
                 }
 
                 $snippet = trim((string) ($reply['snippet'] ?? ''));
-                $repliedAt = ! empty($reply['replied_at']) ? Carbon::parse($reply['replied_at']) : $now;
+                $repliedAt = $this->parseInboxTimestamp($reply['replied_at'] ?? null, $now);
                 $timestampPrecision = $reply['timestamp_precision'] ?? (! empty($reply['replied_at']) ? 'parsed' : 'estimated');
 
                 $matchingRecipients = $slug !== null
@@ -1630,7 +1630,7 @@ class LinkedinOutreachService
                     continue;
                 }
 
-                $sentAt = ! empty($item['sent_at']) ? Carbon::parse($item['sent_at']) : $now;
+                $sentAt = $this->parseInboxTimestamp($item['sent_at'] ?? null, $now);
                 $timestampPrecision = $item['timestamp_precision'] ?? (! empty($item['sent_at']) ? 'parsed' : 'estimated');
 
                 $matchingRecipients = $slug !== null
@@ -1852,9 +1852,7 @@ class LinkedinOutreachService
 
                 $snippet = trim((string) ($commentReply['snippet'] ?? ''));
                 $postUrl = trim((string) ($commentReply['post_url'] ?? ''));
-                $repliedAt = ! empty($commentReply['replied_at'])
-                    ? Carbon::parse((string) $commentReply['replied_at'])
-                    : $now;
+                $repliedAt = $this->parseInboxTimestamp($commentReply['replied_at'] ?? null, $now);
 
                 $awaitingRecipients = $this->teamRecipientsQuery($teamId)
                     ->where('platform', $targetPlatform)
@@ -1928,6 +1926,17 @@ class LinkedinOutreachService
                 'comment_replies_unlocked' => $commentRepliesUnlockedCount,
             ];
         });
+    }
+
+    protected function parseInboxTimestamp(mixed $rawTimestamp, Carbon $now): Carbon
+    {
+        if (empty($rawTimestamp)) {
+            return $now->copy();
+        }
+
+        $parsed = Carbon::parse((string) $rawTimestamp)->setTimezone($now->getTimezone());
+
+        return $parsed->gt($now) ? $now->copy() : $parsed;
     }
 
     /**
@@ -2768,6 +2777,28 @@ class LinkedinOutreachService
             ->where('direction', LinkedinOutreachMessage::DIRECTION_OUTBOUND)
             ->pluck('body_snippet')
             ->all();
+
+        // Also include historical sent_text/message_body from prior events so template edits
+        // after connect_sent don't cause inbox_sync to misclassify a connect note as a DM.
+        $sentEvents = LinkedinOutreachEvent::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->where('linkedin_campaign_recipient_id', $recipient->id)
+            ->whereIn('action', [
+                LinkedinOutreachEvent::ACTION_CONNECT_SENT,
+                LinkedinOutreachEvent::ACTION_DM_SENT,
+            ])
+            ->get(['payload']);
+
+        foreach ($sentEvents as $event) {
+            if (! is_array($event->payload)) {
+                continue;
+            }
+            foreach (['sent_text', 'message_body', 'snippet'] as $key) {
+                $val = trim((string) ($event->payload[$key] ?? ''));
+                if ($val !== '') {
+                    $outboundBodies[] = $val;
+                }
+            }
+        }
 
         $currentStep = (int) $recipient->current_step;
         foreach ($this->sortedSteps($campaign) as $step) {

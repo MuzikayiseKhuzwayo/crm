@@ -426,3 +426,52 @@ test('safety governor honors explicit custom weekly_dm_limit override on skool',
     expect($result['allowed'])->toBeTrue()
         ->and($result['remaining_today']['dm'])->toBe(1);
 });
+
+test('safety governor ignores future-dated events so stale inbox sync timestamps cannot wedge cooldown', function () {
+    $governor = new LinkedinSafetyGovernor;
+    $now = Carbon::parse('2026-12-08 05:30:00', 'UTC');
+
+    $pausedCampaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Paused Campaign',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'default',
+        'status' => LinkedinCampaign::STATUS_PAUSED,
+        'min_delay_seconds' => 30,
+        'timezone' => 'Africa/Johannesburg',
+    ]);
+
+    $activeCampaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Active Campaign',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'default',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'daily_connect_limit' => 50,
+        'daily_dm_limit' => 30,
+        'min_delay_seconds' => 30,
+        'active_days' => [1, 2, 3, 4, 5, 6, 7],
+        'active_start_hour' => 6,
+        'active_end_hour' => 20,
+        'timezone' => 'Africa/Johannesburg',
+    ]);
+
+    // Future-dated event on a paused campaign sharing (platform, account_key) must not lock cooldown
+    LinkedinOutreachEvent::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $pausedCampaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'default',
+        'action' => LinkedinOutreachEvent::ACTION_DM_SENT,
+        'occurred_at' => $now->copy()->addHours(11),
+    ]);
+
+    $connectEval = $governor->evaluate($activeCampaign, 'connect', $now);
+    $dmEval = $governor->evaluate($activeCampaign, 'dm', $now);
+
+    expect($connectEval['allowed'])->toBeTrue()
+        ->and($connectEval['reason'])->toBeNull()
+        ->and($dmEval['allowed'])->toBeTrue()
+        ->and($dmEval['reason'])->toBeNull()
+        ->and($dmEval['remaining_today']['dm'])->toBe(30);
+});
