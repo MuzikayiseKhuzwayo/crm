@@ -2141,3 +2141,107 @@ it('strips Flagship Web sender bullet prefix so thread_reconcile deduplicates co
 
     expect($step0Messages)->toBe(1);
 });
+
+it('attaches per-campaign identity and effective settings to every claimed task across multiple campaigns', function (): void {
+    $now = Carbon::parse('2026-12-08 10:00:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    try {
+        $service = new LinkedinOutreachService;
+
+        $linkedinCampaign = LinkedinCampaign::create([
+            'team_id' => 1,
+            'name' => 'Dental LinkedIn Warmup',
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'account_key' => 'techfusion_automata',
+            'status' => LinkedinCampaign::STATUS_ACTIVE,
+            'warmup_enabled' => true,
+            'warmup_cap_percent' => 40,
+            'daily_connect_limit' => 15,
+            'weekly_connect_limit' => 80,
+            'daily_dm_limit' => 30,
+            'min_delay_seconds' => 180,
+            'max_delay_seconds' => 300,
+            'active_days' => [1, 2, 3, 4, 5],
+            'active_start_hour' => 8,
+            'active_end_hour' => 18,
+            'timezone' => 'Africa/Johannesburg',
+            'sequence_steps' => [
+                ['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'body' => 'Hi {{first_name}}'],
+            ],
+        ]);
+
+        $facebookCampaign = LinkedinCampaign::create([
+            'team_id' => 1,
+            'name' => 'Dental Facebook Full Speed',
+            'platform' => LinkedinCampaign::PLATFORM_FACEBOOK,
+            'account_key' => 'techfusion_automata',
+            'status' => LinkedinCampaign::STATUS_ACTIVE,
+            'warmup_enabled' => false,
+            'daily_connect_limit' => 50,
+            'weekly_connect_limit' => 250,
+            'daily_dm_limit' => 80,
+            'min_delay_seconds' => 45,
+            'max_delay_seconds' => 90,
+            'active_days' => [1, 2, 3, 4, 5],
+            'active_start_hour' => 8,
+            'active_end_hour' => 18,
+            'timezone' => 'Africa/Johannesburg',
+            'sequence_steps' => [
+                ['step' => 1, 'action' => 'dm', 'delay_hours' => 0, 'body' => 'Hey {{first_name}}'],
+            ],
+        ]);
+
+        $p1 = Person::create(['team_id' => 1, 'first_name' => 'Ada', 'last_name' => 'Lovelace']);
+        $p2 = Person::create(['team_id' => 1, 'first_name' => 'Grace', 'last_name' => 'Hopper']);
+
+        LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $linkedinCampaign->id,
+            'person_id' => $p1->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'profile_url' => 'https://www.linkedin.com/in/ada-lovelace/',
+            'linkedin_url' => 'https://www.linkedin.com/in/ada-lovelace/',
+            'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+            'current_step' => 0,
+            'next_action_at' => $now->copy()->subMinutes(10),
+        ]);
+
+        LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $facebookCampaign->id,
+            'person_id' => $p2->id,
+            'platform' => LinkedinCampaign::PLATFORM_FACEBOOK,
+            'profile_url' => 'https://www.facebook.com/grace.hopper',
+            'linkedin_url' => '',
+            'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+            'current_step' => 0,
+            'next_action_at' => $now->copy()->subMinutes(5),
+        ]);
+
+        $firstTask = $service->claimNextTask(1, 'worker-multi', 300, null, 'techfusion_automata', ['linkedin', 'facebook']);
+        $secondTask = $service->claimNextTask(1, 'worker-multi', 300, null, 'techfusion_automata', ['linkedin', 'facebook']);
+
+        expect($firstTask)->not->toBeNull()
+            ->and($firstTask['campaign_id'])->toBe($linkedinCampaign->external_id)
+            ->and($firstTask['campaign_name'])->toBe('Dental LinkedIn Warmup')
+            ->and($firstTask['campaign_settings']['daily_connect_limit'])->toBe(6)
+            ->and($firstTask['campaign_settings']['weekly_connect_limit'])->toBe(32)
+            ->and($firstTask['campaign_settings']['daily_dm_limit'])->toBe(12)
+            ->and($firstTask['campaign_settings']['min_delay_seconds'])->toBe(180)
+            ->and($firstTask['campaign_settings']['max_delay_seconds'])->toBe(300)
+            ->and($firstTask['campaign_settings']['warmup_enabled'])->toBeTrue();
+
+        expect($secondTask)->not->toBeNull()
+            ->and($secondTask['campaign_id'])->toBe($facebookCampaign->external_id)
+            ->and($secondTask['campaign_name'])->toBe('Dental Facebook Full Speed')
+            ->and($secondTask['campaign_settings']['daily_connect_limit'])->toBe(50)
+            ->and($secondTask['campaign_settings']['weekly_connect_limit'])->toBe(250)
+            ->and($secondTask['campaign_settings']['daily_dm_limit'])->toBe(80)
+            ->and($secondTask['campaign_settings']['min_delay_seconds'])->toBe(45)
+            ->and($secondTask['campaign_settings']['max_delay_seconds'])->toBe(90)
+            ->and($secondTask['campaign_settings']['warmup_enabled'])->toBeFalse();
+    } finally {
+        Carbon::setTestNow();
+    }
+});

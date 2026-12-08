@@ -473,6 +473,9 @@ class LinkedinOutreachService
                     return [
                         'recipient_external_id' => $recipient->external_id,
                         'lease_token' => $leaseToken,
+                        'campaign_id' => $campaign->external_id,
+                        'campaign_name' => $campaign->name,
+                        'campaign_settings' => $this->buildCampaignTaskSettings($campaign),
                         'platform' => $campaign->effectivePlatform(),
                         'account_key' => $campaign->effectiveAccountKey(),
                         'brand_persona' => $campaign->brand_persona,
@@ -2325,6 +2328,9 @@ class LinkedinOutreachService
             return [
                 'recipient_external_id' => $recipient->external_id,
                 'lease_token' => $leaseToken,
+                'campaign_id' => $campaign->external_id,
+                'campaign_name' => $campaign->name,
+                'campaign_settings' => $this->buildCampaignTaskSettings($campaign),
                 'platform' => $campaign->effectivePlatform(),
                 'account_key' => $campaign->effectiveAccountKey(),
                 'brand_persona' => $campaign->brand_persona,
@@ -3258,6 +3264,44 @@ class LinkedinOutreachService
         }
 
         return $lead?->person;
+    }
+
+    /**
+     * Build the effective per-campaign limits and pacing metadata attached to every claimed task
+     * so multi-campaign workers inherit the exact settings of each lead's campaign.
+     *
+     * @return array{
+     *     daily_connect_limit: int,
+     *     weekly_connect_limit: int,
+     *     daily_dm_limit: int,
+     *     weekly_dm_limit: ?int,
+     *     daily_follow_limit: int,
+     *     daily_like_limit: int,
+     *     daily_comment_limit: int,
+     *     min_delay_seconds: int,
+     *     max_delay_seconds: int,
+     *     warmup_enabled: bool,
+     *     warmup_cap_percent: int
+     * }
+     */
+    protected function buildCampaignTaskSettings(LinkedinCampaign $campaign): array
+    {
+        $minDelay = max(0, (int) $campaign->min_delay_seconds);
+        $maxDelay = max($minDelay, (int) ($campaign->max_delay_seconds ?? $minDelay));
+
+        return [
+            'daily_connect_limit' => $campaign->effectiveLimit((int) $campaign->daily_connect_limit),
+            'weekly_connect_limit' => $campaign->effectiveLimit((int) $campaign->weekly_connect_limit),
+            'daily_dm_limit' => $campaign->effectiveLimit((int) $campaign->daily_dm_limit),
+            'weekly_dm_limit' => $campaign->effectiveWeeklyDmLimit(),
+            'daily_follow_limit' => $campaign->effectiveLimit((int) ($campaign->daily_follow_limit ?? 30)),
+            'daily_like_limit' => $campaign->effectiveLimit((int) ($campaign->daily_like_limit ?? 60)),
+            'daily_comment_limit' => $campaign->effectiveLimit((int) ($campaign->daily_comment_limit ?? 15)),
+            'min_delay_seconds' => $minDelay,
+            'max_delay_seconds' => $maxDelay,
+            'warmup_enabled' => (bool) $campaign->warmup_enabled,
+            'warmup_cap_percent' => (int) $campaign->warmup_cap_percent,
+        ];
     }
 
     /**
