@@ -1738,6 +1738,28 @@ class TestSchema
             });
         }
 
+        if (! Schema::hasTable($prefix.'outreach_brand_voices')) {
+            Schema::create($prefix.'outreach_brand_voices', function (Blueprint $table) {
+                $table->bigIncrements('id');
+                $table->string('external_id')->index('crm_obv_external_id_idx');
+                $table->unsignedBigInteger('team_id')->nullable()->index('crm_obv_team_id_idx');
+                $table->string('brand_persona', 64)->index('crm_obv_persona_idx');
+                $table->string('display_name');
+                $table->text('positioning')->nullable();
+                $table->text('voice_rules')->nullable();
+                $table->json('banned_phrases')->nullable();
+                $table->json('ip_shield_terms')->nullable();
+                $table->json('gold_examples')->nullable();
+                $table->json('platform_guidelines')->nullable();
+                $table->unsignedBigInteger('user_created_id')->nullable();
+                $table->unsignedBigInteger('user_updated_id')->nullable();
+                $table->timestamps();
+                $table->softDeletes();
+
+                $table->unique(['team_id', 'brand_persona'], 'crm_obv_team_persona_unique');
+            });
+        }
+
         if (! Schema::hasTable($prefix.'outreach_activities')) {
             Schema::create($prefix.'outreach_activities', function (Blueprint $table) {
                 $table->bigIncrements('id');

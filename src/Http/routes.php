@@ -142,6 +142,14 @@ Route::group(['prefix' => 'outreach-posts', 'middleware' => 'auth.laravel-crm'],
     Route::get('create', 'VentureDrake\LaravelCrm\Http\Controllers\OutreachPostController@create')
         ->name('laravel-crm.outreach-posts.create')
         ->middleware(['can:create,VentureDrake\LaravelCrm\Models\OutreachPost']);
+
+    Route::get('bulk-draft', 'VentureDrake\LaravelCrm\Http\Controllers\OutreachPostController@bulkDraft')
+        ->name('laravel-crm.outreach-posts.bulk-draft')
+        ->middleware(['can:create,VentureDrake\LaravelCrm\Models\OutreachPost']);
+
+    Route::get('brand-voices', 'VentureDrake\LaravelCrm\Http\Controllers\OutreachPostController@brandVoices')
+        ->name('laravel-crm.outreach-posts.brand-voices')
+        ->middleware(['can:create,VentureDrake\LaravelCrm\Models\OutreachPost']);
 });
 
 /* LinkedIn Outreach Templates */

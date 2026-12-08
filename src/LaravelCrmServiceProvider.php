@@ -203,6 +203,8 @@ use VentureDrake\LaravelCrm\Livewire\Organizations\OrganizationEdit;
 use VentureDrake\LaravelCrm\Livewire\Organizations\OrganizationImport;
 use VentureDrake\LaravelCrm\Livewire\Organizations\OrganizationIndex;
 use VentureDrake\LaravelCrm\Livewire\Organizations\OrganizationShow;
+use VentureDrake\LaravelCrm\Livewire\OutreachPosts\OutreachBrandVoiceManager;
+use VentureDrake\LaravelCrm\Livewire\OutreachPosts\OutreachPostBulkDraft;
 use VentureDrake\LaravelCrm\Livewire\OutreachPosts\OutreachPostCreate;
 use VentureDrake\LaravelCrm\Livewire\OutreachPosts\OutreachPostIndex;
 use VentureDrake\LaravelCrm\Livewire\People\PersonCreate;
@@ -1119,6 +1121,8 @@ class LaravelCrmServiceProvider extends ServiceProvider
         Livewire::component('crm-linkedin-template-edit', LinkedinTemplateEdit::class);
         Livewire::component('crm-outreach-post-index', OutreachPostIndex::class);
         Livewire::component('crm-outreach-post-create', OutreachPostCreate::class);
+        Livewire::component('crm-outreach-post-bulk-draft', OutreachPostBulkDraft::class);
+        Livewire::component('crm-outreach-brand-voice-manager', OutreachBrandVoiceManager::class);
         Livewire::component('crm-clicksend-connect', ClickSendConnect::class);
         Livewire::component('crm-deal-index', DealIndex::class);
         Livewire::component('crm-deal-board', DealBoard::class);

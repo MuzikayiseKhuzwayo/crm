@@ -19,4 +19,18 @@ class OutreachPostController extends Controller
 
         return view('laravel-crm::outreach-posts.create');
     }
+
+    public function bulkDraft()
+    {
+        $this->authorize('create', OutreachPost::class);
+
+        return view('laravel-crm::outreach-posts.bulk-draft');
+    }
+
+    public function brandVoices()
+    {
+        $this->authorize('create', OutreachPost::class);
+
+        return view('laravel-crm::outreach-posts.brand-voices');
+    }
 }

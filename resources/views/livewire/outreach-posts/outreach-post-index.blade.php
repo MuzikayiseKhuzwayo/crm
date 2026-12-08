@@ -9,6 +9,8 @@
             <x-mary-select wire:model.live="status" :options="$statuses" placeholder="All Statuses" placeholder-value="" />
             <x-mary-button label="Campaigns" link="{{ route('laravel-crm.linkedin-campaigns.index') }}" icon="o-megaphone" class="btn-outline" responsive />
             @can('create', \VentureDrake\LaravelCrm\Models\OutreachPost::class)
+                <x-mary-button label="Brand Voices" link="{{ route('laravel-crm.outreach-posts.brand-voices') }}" icon="o-adjustments-horizontal" class="btn-outline" responsive />
+                <x-mary-button label="Bulk Draft with AI" link="{{ route('laravel-crm.outreach-posts.bulk-draft') }}" icon="o-sparkles" class="btn-secondary text-white" responsive />
                 <x-mary-button label="Schedule Post" link="{{ route('laravel-crm.outreach-posts.create') }}" icon="o-plus" class="btn-primary text-white" responsive />
             @endcan
         </x-slot:actions>
@@ -96,9 +98,23 @@
                     @if(in_array($post->status, ['failed', 'draft'], true))
                         <x-mary-button label="Queue" wire:click="retry('{{ $post->external_id }}')" class="btn-xs btn-outline" />
                     @endif
-                    <x-mary-button icon="o-trash" wire:click="delete('{{ $post->external_id }}')" wire:confirm="Delete this scheduled post?" class="btn-xs btn-ghost text-error" />
+                    <x-mary-button icon="o-trash" aria-label="Delete post {{ $post->external_id }}" wire:click="delete('{{ $post->external_id }}')" wire:confirm="Delete this scheduled post?" class="btn-xs btn-ghost text-error" />
                 </div>
             @endscope
         </x-mary-table>
+        @if($posts->isEmpty())
+            <div class="py-10 text-center space-y-3 border-t border-base-200">
+                <div class="font-semibold text-base">No scheduled posts in the queue yet</div>
+                <p class="text-sm text-base-content/70 max-w-md mx-auto">
+                    Mine recent prospect questions and objections to bulk-draft posts in your Dubstrata or Techfusion Automata brand voice, or compose one manually.
+                </p>
+                @can('create', \VentureDrake\LaravelCrm\Models\OutreachPost::class)
+                    <div class="flex justify-center gap-2 pt-1">
+                        <x-mary-button label="Bulk Draft with AI" link="{{ route('laravel-crm.outreach-posts.bulk-draft') }}" icon="o-sparkles" class="btn-primary text-white btn-sm" />
+                        <x-mary-button label="Brand Voices" link="{{ route('laravel-crm.outreach-posts.brand-voices') }}" icon="o-adjustments-horizontal" class="btn-outline btn-sm" />
+                    </div>
+                @endcan
+            </div>
+        @endif
     </x-mary-card>
 </div>
