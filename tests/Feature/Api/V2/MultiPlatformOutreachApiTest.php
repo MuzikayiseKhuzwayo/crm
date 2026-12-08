@@ -6,6 +6,7 @@ use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\LeadStatus;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
+use VentureDrake\LaravelCrm\Models\LinkedinOutreachEvent;
 use VentureDrake\LaravelCrm\Models\OutreachPost;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Services\LinkedinOutreachService;
@@ -660,4 +661,105 @@ test('skool comment warm-up gate pauses in awaiting_comment_reply and unlocks ne
         ->and($claim2->json('data.action_config.reply_to_comment'))->toBeTrue()
         ->and($claim2->json('data.action_config.reply_to_handle'))->toBe('skool-founder')
         ->and($claim2->json('data.action_config.reply_context_snippet'))->toBe('We use dead-letter queues but still see duplicate webhooks!');
+});
+
+test('/crm/api/v2/outreach/status exposes per-campaign and per-platform telemetry and isolates LinkedIn caps from Facebook and switched campaigns', function () {
+    $user = outreachApiUser();
+    $headers = outreachApiHeaders($user);
+
+    $liExhausted = LinkedinCampaign::create([
+        'name' => 'LinkedIn Campaign A',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'default',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'daily_connect_limit' => 2,
+        'weekly_connect_limit' => 50,
+        'daily_dm_limit' => 20,
+        'min_delay_seconds' => 0,
+        'max_delay_seconds' => 0,
+        'active_days' => [1, 2, 3, 4, 5, 6, 7],
+        'active_start_hour' => 0,
+        'active_end_hour' => 24,
+        'timezone' => 'UTC',
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'body' => 'Hi from LI A'],
+        ],
+    ]);
+
+    $fbCampaign = LinkedinCampaign::create([
+        'name' => 'Facebook Campaign B',
+        'platform' => LinkedinCampaign::PLATFORM_FACEBOOK,
+        'account_key' => 'default',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'daily_connect_limit' => 15,
+        'weekly_connect_limit' => 80,
+        'daily_dm_limit' => 30,
+        'min_delay_seconds' => 0,
+        'max_delay_seconds' => 0,
+        'active_days' => [1, 2, 3, 4, 5, 6, 7],
+        'active_start_hour' => 0,
+        'active_end_hour' => 24,
+        'timezone' => 'UTC',
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'body' => 'Hi from FB'],
+        ],
+    ]);
+
+    // Exhaust LinkedIn Campaign A's daily connect cap (2/2)
+    for ($i = 0; $i < 2; $i++) {
+        LinkedinOutreachEvent::create([
+            'linkedin_campaign_id' => $liExhausted->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'account_key' => 'default',
+            'action' => LinkedinOutreachEvent::ACTION_CONNECT_SENT,
+            'occurred_at' => now()->subMinutes(10 + $i),
+        ]);
+    }
+
+    $fbRecipient = LinkedinCampaignRecipient::create([
+        'linkedin_campaign_id' => $fbCampaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_FACEBOOK,
+        'linkedin_url' => '',
+        'profile_url' => 'https://www.facebook.com/jane.fb',
+        'normalized_handle' => 'jane.fb',
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+        'next_action_at' => now()->subMinute(),
+    ]);
+
+    // Status across LinkedIn + Facebook shows LinkedIn connect exhausted (2 sent, 0 left) while Facebook has 15 left and is allowed
+    $statusResp = $this->getJson('/crm/api/v2/outreach/status?worker_id=w-multi&account_key=default&platforms=linkedin,facebook&action_filter=connect', $headers)
+        ->assertOk();
+
+    $statusResp
+        ->assertJsonPath('data.next_eligible_at', null)
+        ->assertJsonPath('data.platform_telemetry.linkedin.sent_today.connect', 2)
+        ->assertJsonPath('data.platform_telemetry.linkedin.remaining_today.connect', 0)
+        ->assertJsonPath('data.platform_telemetry.linkedin.allowed', false)
+        ->assertJsonPath('data.platform_telemetry.linkedin.blocked_reason', 'daily_connect_limit_reached')
+        ->assertJsonPath('data.platform_telemetry.facebook.sent_today.connect', 0)
+        ->assertJsonPath('data.platform_telemetry.facebook.remaining_today.connect', 15)
+        ->assertJsonPath('data.platform_telemetry.facebook.due_tasks_count', 1)
+        ->assertJsonPath('data.platform_telemetry.facebook.allowed', true);
+
+    // Claiming connect across both platforms succeeds with the Facebook recipient even though LinkedIn is capped
+    $this->postJson('/crm/api/v2/outreach/tasks/claim', [
+        'worker_id' => 'w-multi',
+        'account_key' => 'default',
+        'platforms' => ['linkedin', 'facebook'],
+        'action_filter' => 'connect',
+    ], $headers)
+        ->assertOk()
+        ->assertJsonPath('data.recipient_external_id', $fbRecipient->external_id)
+        ->assertJsonPath('data.platform', 'facebook');
+
+    // Updating limits with platforms=['facebook'] only updates Facebook, leaving LinkedIn untouched
+    $this->postJson('/crm/api/v2/outreach/limits', [
+        'platforms' => ['facebook'],
+        'daily_connect_limit' => 25,
+    ], $headers)
+        ->assertOk()
+        ->assertJsonPath('data.updated_count', 1);
+
+    expect($fbCampaign->fresh()->daily_connect_limit)->toBe(25)
+        ->and($liExhausted->fresh()->daily_connect_limit)->toBe(2);
 });

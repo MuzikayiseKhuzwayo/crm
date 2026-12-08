@@ -96,13 +96,15 @@ test('safety governor blocks outside working hours and on inactive days with nex
         ->toBe('2026-11-30 08:00:00');
 });
 
-test('safety governor enforces team-wide daily connect cap across multiple campaigns', function () {
+test('safety governor enforces campaign-dependent daily connect caps so switching campaigns or platforms is never barred out', function () {
     $governor = new LinkedinSafetyGovernor;
     $now = Carbon::parse('2026-11-25 11:00:00', 'Africa/Johannesburg');
 
     $campaignA = LinkedinCampaign::create([
         'team_id' => 1,
         'name' => 'Campaign A',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'default',
         'status' => LinkedinCampaign::STATUS_ACTIVE,
         'daily_connect_limit' => 2,
         'weekly_connect_limit' => 50,
@@ -113,6 +115,8 @@ test('safety governor enforces team-wide daily connect cap across multiple campa
     $campaignB = LinkedinCampaign::create([
         'team_id' => 1,
         'name' => 'Campaign B',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'default',
         'status' => LinkedinCampaign::STATUS_ACTIVE,
         'daily_connect_limit' => 2,
         'weekly_connect_limit' => 50,
@@ -120,41 +124,53 @@ test('safety governor enforces team-wide daily connect cap across multiple campa
         'timezone' => 'Africa/Johannesburg',
     ]);
 
-    $otherTeamCampaign = LinkedinCampaign::create([
-        'team_id' => 2,
-        'name' => 'Other Team Campaign',
+    $facebookCampaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Facebook Campaign',
+        'platform' => LinkedinCampaign::PLATFORM_FACEBOOK,
+        'account_key' => 'default',
         'status' => LinkedinCampaign::STATUS_ACTIVE,
-        'daily_connect_limit' => 2,
+        'daily_connect_limit' => 5,
         'weekly_connect_limit' => 50,
         'min_delay_seconds' => 0,
         'timezone' => 'Africa/Johannesburg',
     ]);
 
-    // 1 connect on campaign A, 1 connect on campaign B => team 1 has hit cap of 2
+    // 2 connects on Campaign A => Campaign A hits its cap of 2, while Campaign B and Facebook remain completely open
     LinkedinOutreachEvent::create([
         'team_id' => 1,
         'linkedin_campaign_id' => $campaignA->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'default',
         'action' => LinkedinOutreachEvent::ACTION_CONNECT_SENT,
         'occurred_at' => $now->copy()->subHours(2)->utc(),
     ]);
 
     LinkedinOutreachEvent::create([
         'team_id' => 1,
-        'linkedin_campaign_id' => $campaignB->id,
+        'linkedin_campaign_id' => $campaignA->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'default',
         'action' => LinkedinOutreachEvent::ACTION_CONNECT_SENT,
         'occurred_at' => $now->copy()->subHour()->utc(),
     ]);
 
-    $teamOneResult = $governor->evaluate($campaignA, 'connect', $now);
-    $teamTwoResult = $governor->evaluate($otherTeamCampaign, 'connect', $now);
+    $campaignAResult = $governor->evaluate($campaignA, 'connect', $now);
+    $campaignBResult = $governor->evaluate($campaignB, 'connect', $now);
+    $facebookResult = $governor->evaluate($facebookCampaign, 'connect', $now);
 
-    expect($teamOneResult['allowed'])->toBeFalse()
-        ->and($teamOneResult['reason'])->toBe('daily_connect_limit_reached')
-        ->and($teamOneResult['remaining_today']['connect'])->toBe(0)
-        ->and($teamOneResult['next_eligible_at']->copy()->setTimezone('Africa/Johannesburg')->format('Y-m-d H:i:s'))
+    expect($campaignAResult['allowed'])->toBeFalse()
+        ->and($campaignAResult['reason'])->toBe('daily_connect_limit_reached')
+        ->and($campaignAResult['sent_today']['connect'])->toBe(2)
+        ->and($campaignAResult['remaining_today']['connect'])->toBe(0)
+        ->and($campaignAResult['next_eligible_at']->copy()->setTimezone('Africa/Johannesburg')->format('Y-m-d H:i:s'))
         ->toBe('2026-11-26 08:00:00')
-        ->and($teamTwoResult['allowed'])->toBeTrue()
-        ->and($teamTwoResult['remaining_today']['connect'])->toBe(2);
+        ->and($campaignBResult['allowed'])->toBeTrue()
+        ->and($campaignBResult['sent_today']['connect'])->toBe(0)
+        ->and($campaignBResult['remaining_today']['connect'])->toBe(2)
+        ->and($facebookResult['allowed'])->toBeTrue()
+        ->and($facebookResult['sent_today']['connect'])->toBe(0)
+        ->and($facebookResult['remaining_today']['connect'])->toBe(5);
 });
 
 test('safety governor enforces team-wide weekly connect cap and daily dm cap', function () {

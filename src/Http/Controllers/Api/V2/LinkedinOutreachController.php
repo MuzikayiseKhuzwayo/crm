@@ -17,6 +17,7 @@ use VentureDrake\LaravelCrm\Http\Requests\Api\V2\SyncLinkedinInboxRequest;
 use VentureDrake\LaravelCrm\Http\Requests\Api\V2\SyncOutreachActivitiesRequest;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
+use VentureDrake\LaravelCrm\Models\LinkedinOutreachEvent;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachMessage;
 use VentureDrake\LaravelCrm\Models\OutreachActivity;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
@@ -100,13 +101,19 @@ class LinkedinOutreachController extends ApiController
 
         $this->outreachService->reclaimTeamExpiredLeases($teamId, $now);
 
+        $dueCountsByCampaign = [];
         if ($activeCampaigns->isEmpty()) {
             $dueTasksCount = 0;
         } elseif ($actionFilter === null) {
-            $dueTasksCount = $this->teamRecipientsQuery($teamId)
+            $dueCountsByCampaign = $this->teamRecipientsQuery($teamId)
                 ->whereIn('linkedin_campaign_id', $activeCampaigns->pluck('id'))
                 ->dueForAction($now)
-                ->count();
+                ->selectRaw('linkedin_campaign_id, COUNT(*) as aggregate_count')
+                ->groupBy('linkedin_campaign_id')
+                ->pluck('aggregate_count', 'linkedin_campaign_id')
+                ->map(fn ($count): int => (int) $count)
+                ->all();
+            $dueTasksCount = array_sum($dueCountsByCampaign);
         } else {
             $filteredStatusesByCampaign = [];
             foreach ($activeCampaigns as $campaign) {
@@ -119,7 +126,7 @@ class LinkedinOutreachController extends ApiController
             if (empty($filteredStatusesByCampaign)) {
                 $dueTasksCount = 0;
             } else {
-                $dueTasksCount = $this->teamRecipientsQuery($teamId)
+                $dueCountsByCampaign = $this->teamRecipientsQuery($teamId)
                     ->dueForAction($now)
                     ->where(function (Builder $q) use ($filteredStatusesByCampaign): void {
                         foreach ($filteredStatusesByCampaign as $campaignId => $statuses) {
@@ -129,7 +136,12 @@ class LinkedinOutreachController extends ApiController
                             });
                         }
                     })
-                    ->count();
+                    ->selectRaw('linkedin_campaign_id, COUNT(*) as aggregate_count')
+                    ->groupBy('linkedin_campaign_id')
+                    ->pluck('aggregate_count', 'linkedin_campaign_id')
+                    ->map(fn ($count): int => (int) $count)
+                    ->all();
+                $dueTasksCount = array_sum($dueCountsByCampaign);
             }
         }
 
@@ -146,13 +158,83 @@ class LinkedinOutreachController extends ApiController
             ? [$actionFilter]
             : LinkedinOutreachService::SUPPORTED_ACTIONS;
 
+        $campaignTelemetry = [];
+        $platformTelemetry = [];
+
+        $initPlatformBucket = static function (string $platform) use ($seenBrokenPlatforms): array {
+            return [
+                'platform' => $platform,
+                'active_campaigns_count' => 0,
+                'due_tasks_count' => 0,
+                'sent_today' => [
+                    'connect' => 0,
+                    'dm' => 0,
+                    'follow' => 0,
+                    'like_posts' => 0,
+                    'comment' => 0,
+                    'total' => 0,
+                ],
+                'sent_this_week' => [
+                    'connect' => 0,
+                    'dm' => 0,
+                ],
+                'remaining_today' => [
+                    'connect' => 0,
+                    'dm' => 0,
+                    'follow' => 0,
+                    'like_posts' => 0,
+                    'comment' => 0,
+                ],
+                'limits' => [
+                    'daily_connect_limit' => 0,
+                    'weekly_connect_limit' => 0,
+                    'daily_dm_limit' => 0,
+                    'weekly_dm_limit' => null,
+                    'daily_follow_limit' => 0,
+                    'daily_like_limit' => 0,
+                    'daily_comment_limit' => 0,
+                ],
+                'allowed' => false,
+                'blocked_reason' => null,
+                'next_eligible_at' => null,
+                'circuit_broken' => isset($seenBrokenPlatforms[$platform]),
+            ];
+        };
+
         foreach ($activeCampaigns as $campaign) {
             $evalsByAction = [];
+            $campaignRemaining = [
+                'connect' => 0,
+                'dm' => 0,
+                'follow' => 0,
+                'like_posts' => 0,
+                'comment' => 0,
+            ];
+            $campaignSentToday = [
+                'connect' => 0,
+                'dm' => 0,
+                'follow' => 0,
+                'like_posts' => 0,
+                'comment' => 0,
+            ];
+            $campaignSentThisWeek = [
+                'connect' => 0,
+                'dm' => 0,
+            ];
+
             foreach (LinkedinOutreachService::SUPPORTED_ACTIONS as $action) {
                 $eval = $this->safetyGovernor->evaluate($campaign, $action, $now);
                 $evalsByAction[$action] = $eval;
-                $remainingToday[$action] = max($remainingToday[$action], (int) ($eval['remaining_today'][$action] ?? 0));
+                $actionRemaining = (int) ($eval['remaining_today'][$action] ?? 0);
+                $campaignRemaining[$action] = $actionRemaining;
+                $remainingToday[$action] += $actionRemaining;
+                $campaignSentToday = $eval['sent_today'] ?? $campaignSentToday;
+                $campaignSentThisWeek = $eval['sent_this_week'] ?? $campaignSentThisWeek;
             }
+
+            $campaignAllowed = false;
+            $campaignBlockedReason = null;
+            $campaignNextEligible = null;
 
             foreach ($evaluatedActions as $action) {
                 $eval = $evalsByAction[$action] ?? null;
@@ -161,13 +243,147 @@ class LinkedinOutreachController extends ApiController
                 }
                 if ($eval['allowed']) {
                     $anyAllowed = true;
+                    $campaignAllowed = true;
+                } elseif ($campaignBlockedReason === null && ! empty($eval['reason'])) {
+                    $campaignBlockedReason = (string) $eval['reason'];
                 }
 
                 $candidate = $eval['next_eligible_at'];
-                if ($candidate instanceof Carbon && ($earliestNextEligible === null || $candidate->lt($earliestNextEligible))) {
-                    $earliestNextEligible = $candidate;
+                if ($candidate instanceof Carbon) {
+                    if ($earliestNextEligible === null || $candidate->lt($earliestNextEligible)) {
+                        $earliestNextEligible = $candidate;
+                    }
+                    if ($campaignNextEligible === null || $candidate->lt($campaignNextEligible)) {
+                        $campaignNextEligible = $candidate;
+                    }
                 }
             }
+
+            $campaignLimits = [
+                'daily_connect_limit' => $campaign->effectiveLimit((int) $campaign->daily_connect_limit),
+                'weekly_connect_limit' => $campaign->effectiveLimit((int) $campaign->weekly_connect_limit),
+                'daily_dm_limit' => $campaign->effectiveLimit((int) $campaign->daily_dm_limit),
+                'weekly_dm_limit' => $campaign->effectiveWeeklyDmLimit(),
+                'daily_follow_limit' => $campaign->effectiveLimit((int) ($campaign->daily_follow_limit ?? 30)),
+                'daily_like_limit' => $campaign->effectiveLimit((int) ($campaign->daily_like_limit ?? 60)),
+                'daily_comment_limit' => $campaign->effectiveLimit((int) ($campaign->daily_comment_limit ?? 15)),
+                'min_delay_seconds' => (int) $campaign->min_delay_seconds,
+            ];
+
+            $campaignDue = (int) ($dueCountsByCampaign[$campaign->id] ?? 0);
+            $campaignTelemetry[$campaign->id] = [
+                'due_tasks_count' => $campaignDue,
+                'sent_today' => $campaignSentToday,
+                'sent_this_week' => $campaignSentThisWeek,
+                'remaining_today' => $campaignRemaining,
+                'limits' => $campaignLimits,
+                'allowed' => $campaignAllowed,
+                'blocked_reason' => $campaignAllowed ? null : $campaignBlockedReason,
+                'next_eligible_at' => $campaignAllowed ? null : $campaignNextEligible?->toIso8601String(),
+            ];
+
+            $platform = $campaign->effectivePlatform();
+            if (! isset($platformTelemetry[$platform])) {
+                $platformTelemetry[$platform] = $initPlatformBucket($platform);
+            }
+            $platformTelemetry[$platform]['active_campaigns_count']++;
+            $platformTelemetry[$platform]['due_tasks_count'] += $campaignDue;
+            foreach (LinkedinOutreachService::SUPPORTED_ACTIONS as $action) {
+                $platformTelemetry[$platform]['remaining_today'][$action] += $campaignRemaining[$action];
+            }
+            $platformTelemetry[$platform]['limits']['daily_connect_limit'] += $campaignLimits['daily_connect_limit'];
+            $platformTelemetry[$platform]['limits']['weekly_connect_limit'] += $campaignLimits['weekly_connect_limit'];
+            $platformTelemetry[$platform]['limits']['daily_dm_limit'] += $campaignLimits['daily_dm_limit'];
+            if ($campaignLimits['weekly_dm_limit'] !== null) {
+                $platformTelemetry[$platform]['limits']['weekly_dm_limit'] = ($platformTelemetry[$platform]['limits']['weekly_dm_limit'] ?? 0) + $campaignLimits['weekly_dm_limit'];
+            }
+            $platformTelemetry[$platform]['limits']['daily_follow_limit'] += $campaignLimits['daily_follow_limit'];
+            $platformTelemetry[$platform]['limits']['daily_like_limit'] += $campaignLimits['daily_like_limit'];
+            $platformTelemetry[$platform]['limits']['daily_comment_limit'] += $campaignLimits['daily_comment_limit'];
+
+            if ($campaignAllowed) {
+                $platformTelemetry[$platform]['allowed'] = true;
+                $platformTelemetry[$platform]['blocked_reason'] = null;
+                $platformTelemetry[$platform]['next_eligible_at'] = null;
+            } elseif (! $platformTelemetry[$platform]['allowed']) {
+                if ($platformTelemetry[$platform]['blocked_reason'] === null && $campaignBlockedReason !== null) {
+                    $platformTelemetry[$platform]['blocked_reason'] = $campaignBlockedReason;
+                }
+                if ($campaignNextEligible instanceof Carbon) {
+                    $existingNext = $platformTelemetry[$platform]['next_eligible_at']
+                        ? Carbon::parse($platformTelemetry[$platform]['next_eligible_at'])
+                        : null;
+                    if ($existingNext === null || $campaignNextEligible->lt($existingNext)) {
+                        $platformTelemetry[$platform]['next_eligible_at'] = $campaignNextEligible->toIso8601String();
+                    }
+                }
+            }
+        }
+
+        // Populate true per-platform sent_today & sent_this_week across all campaigns (including paused ones)
+        // so swapping from LinkedIn (e.g. 50 sent today) to Facebook shows both platforms' real daily volume.
+        $defaultTz = (string) ($activeCampaigns->first()?->timezone ?: config('laravel-crm.timezone', 'Africa/Johannesburg'));
+        $startOfDayUtc = $now->copy()->setTimezone($defaultTz)->startOfDay()->utc();
+        $rollingWeekStartUtc = $now->copy()->utc()->subDays(7);
+        $nowUtc = $now->copy()->utc();
+        $expandedAccountKeys = LinkedinOutreachService::expandAccountKeyFilter($accountKey);
+
+        $outboundEventActions = [
+            LinkedinOutreachEvent::ACTION_CONNECT_SENT => 'connect',
+            LinkedinOutreachEvent::ACTION_DM_SENT => 'dm',
+            LinkedinOutreachEvent::ACTION_FOLLOW_SENT => 'follow',
+            LinkedinOutreachEvent::ACTION_LIKES_SENT => 'like_posts',
+            LinkedinOutreachEvent::ACTION_COMMENT_SENT => 'comment',
+        ];
+
+        $platformTodayRows = LinkedinOutreachEvent::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->when($teamId === null, fn (Builder $q) => $q->whereNull('team_id'), fn (Builder $q) => $q->where('team_id', $teamId))
+            ->when($expandedAccountKeys !== null, fn (Builder $q) => $q->whereIn('account_key', $expandedAccountKeys))
+            ->whereIn('action', array_keys($outboundEventActions))
+            ->where('occurred_at', '>=', $startOfDayUtc)
+            ->where('occurred_at', '<=', $nowUtc)
+            ->selectRaw('platform, action, COUNT(*) as aggregate_count')
+            ->groupBy('platform', 'action')
+            ->get();
+
+        foreach ($platformTodayRows as $row) {
+            $plat = strtolower(trim((string) ($row->platform ?: LinkedinCampaign::PLATFORM_LINKEDIN)));
+            $actionKey = $outboundEventActions[$row->action] ?? null;
+            if (! $actionKey) {
+                continue;
+            }
+            if (! isset($platformTelemetry[$plat])) {
+                $platformTelemetry[$plat] = $initPlatformBucket($plat);
+            }
+            $cnt = (int) $row->aggregate_count;
+            $platformTelemetry[$plat]['sent_today'][$actionKey] += $cnt;
+            $platformTelemetry[$plat]['sent_today']['total'] += $cnt;
+        }
+
+        $platformWeekRows = LinkedinOutreachEvent::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->when($teamId === null, fn (Builder $q) => $q->whereNull('team_id'), fn (Builder $q) => $q->where('team_id', $teamId))
+            ->when($expandedAccountKeys !== null, fn (Builder $q) => $q->whereIn('account_key', $expandedAccountKeys))
+            ->whereIn('action', [LinkedinOutreachEvent::ACTION_CONNECT_SENT, LinkedinOutreachEvent::ACTION_DM_SENT])
+            ->where('occurred_at', '>=', $rollingWeekStartUtc)
+            ->where('occurred_at', '<=', $nowUtc)
+            ->selectRaw('platform, action, COUNT(*) as aggregate_count')
+            ->groupBy('platform', 'action')
+            ->get();
+
+        foreach ($platformWeekRows as $row) {
+            $plat = strtolower(trim((string) ($row->platform ?: LinkedinCampaign::PLATFORM_LINKEDIN)));
+            $actionKey = $row->action === LinkedinOutreachEvent::ACTION_CONNECT_SENT ? 'connect' : 'dm';
+            if (! isset($platformTelemetry[$plat])) {
+                $platformTelemetry[$plat] = $initPlatformBucket($plat);
+            }
+            $platformTelemetry[$plat]['sent_this_week'][$actionKey] += (int) $row->aggregate_count;
+        }
+
+        foreach ($seenBrokenPlatforms as $brokenPlat => $_) {
+            if (! isset($platformTelemetry[$brokenPlat])) {
+                $platformTelemetry[$brokenPlat] = $initPlatformBucket($brokenPlat);
+            }
+            $platformTelemetry[$brokenPlat]['circuit_broken'] = true;
         }
 
         $responseRemainingToday = $this->isLegacyLinkedinRoute($request)
@@ -200,37 +416,50 @@ class LinkedinOutreachController extends ApiController
                 'active_campaigns_other_accounts_count' => $otherAccountsActiveCount,
                 'heartbeat_at' => $heartbeatAt?->toIso8601String(),
                 'active_campaigns_count' => $activeCampaigns->count(),
-                'active_campaigns' => $activeCampaigns->map(fn (LinkedinCampaign $campaign): array => [
-                    'id' => $campaign->external_id,
-                    'name' => $campaign->name,
-                    'platform' => $campaign->effectivePlatform(),
-                    'account_key' => $campaign->effectiveAccountKey(),
-                    'brand_persona' => $campaign->brand_persona,
-                    'community_url' => $campaign->community_url,
-                    'warmup_enabled' => (bool) $campaign->warmup_enabled,
-                    'warmup_cap_percent' => (int) $campaign->warmup_cap_percent,
-                    'status' => $campaign->status,
-                    'total_recipients' => (int) $campaign->total_recipients,
-                    'connects_sent_count' => (int) $campaign->connects_sent_count,
-                    'accepted_count' => (int) $campaign->accepted_count,
-                    'dms_sent_count' => (int) $campaign->dms_sent_count,
-                    'replied_count' => (int) $campaign->replied_count,
-                    'failed_count' => (int) $campaign->failed_count,
-                    'last_worker_heartbeat_at' => $campaign->last_worker_heartbeat_at?->toIso8601String(),
-                ])->values()->all(),
+                'active_campaigns' => $activeCampaigns->map(function (LinkedinCampaign $campaign) use ($campaignTelemetry): array {
+                    $t = $campaignTelemetry[$campaign->id] ?? null;
+
+                    return [
+                        'id' => $campaign->external_id,
+                        'name' => $campaign->name,
+                        'platform' => $campaign->effectivePlatform(),
+                        'account_key' => $campaign->effectiveAccountKey(),
+                        'brand_persona' => $campaign->brand_persona,
+                        'community_url' => $campaign->community_url,
+                        'warmup_enabled' => (bool) $campaign->warmup_enabled,
+                        'warmup_cap_percent' => (int) $campaign->warmup_cap_percent,
+                        'status' => $campaign->status,
+                        'total_recipients' => (int) $campaign->total_recipients,
+                        'connects_sent_count' => (int) $campaign->connects_sent_count,
+                        'accepted_count' => (int) $campaign->accepted_count,
+                        'dms_sent_count' => (int) $campaign->dms_sent_count,
+                        'replied_count' => (int) $campaign->replied_count,
+                        'failed_count' => (int) $campaign->failed_count,
+                        'due_tasks_count' => $t['due_tasks_count'] ?? 0,
+                        'sent_today' => $t['sent_today'] ?? null,
+                        'sent_this_week' => $t['sent_this_week'] ?? null,
+                        'remaining_today' => $t['remaining_today'] ?? null,
+                        'limits' => $t['limits'] ?? null,
+                        'allowed' => $t['allowed'] ?? false,
+                        'blocked_reason' => $t['blocked_reason'] ?? null,
+                        'next_eligible_at' => $t['next_eligible_at'] ?? null,
+                        'last_worker_heartbeat_at' => $campaign->last_worker_heartbeat_at?->toIso8601String(),
+                    ];
+                })->values()->all(),
                 'due_tasks_count' => $dueTasksCount,
                 'remaining_today' => $responseRemainingToday,
+                'platform_telemetry' => $platformTelemetry,
                 'limits' => $activeCampaigns->isEmpty() ? null : [
-                    'daily_connect_limit' => (int) $activeCampaigns->max('daily_connect_limit'),
-                    'weekly_connect_limit' => (int) $activeCampaigns->max('weekly_connect_limit'),
-                    'daily_dm_limit' => (int) $activeCampaigns->max('daily_dm_limit'),
+                    'daily_connect_limit' => (int) $activeCampaigns->sum(fn (LinkedinCampaign $c): int => $c->effectiveLimit((int) $c->daily_connect_limit)),
+                    'weekly_connect_limit' => (int) $activeCampaigns->sum(fn (LinkedinCampaign $c): int => $c->effectiveLimit((int) $c->weekly_connect_limit)),
+                    'daily_dm_limit' => (int) $activeCampaigns->sum(fn (LinkedinCampaign $c): int => $c->effectiveLimit((int) $c->daily_dm_limit)),
                     'weekly_dm_limit' => $activeCampaigns
                         ->map(fn (LinkedinCampaign $c): ?int => $c->effectiveWeeklyDmLimit())
                         ->filter(fn (?int $limit): bool => $limit !== null)
                         ->min(),
-                    'daily_follow_limit' => (int) $activeCampaigns->max('daily_follow_limit'),
-                    'daily_like_limit' => (int) $activeCampaigns->max('daily_like_limit'),
-                    'daily_comment_limit' => (int) $activeCampaigns->max('daily_comment_limit'),
+                    'daily_follow_limit' => (int) $activeCampaigns->sum(fn (LinkedinCampaign $c): int => $c->effectiveLimit((int) ($c->daily_follow_limit ?? 30))),
+                    'daily_like_limit' => (int) $activeCampaigns->sum(fn (LinkedinCampaign $c): int => $c->effectiveLimit((int) ($c->daily_like_limit ?? 60))),
+                    'daily_comment_limit' => (int) $activeCampaigns->sum(fn (LinkedinCampaign $c): int => $c->effectiveLimit((int) ($c->daily_comment_limit ?? 15))),
                     'min_delay_seconds' => (int) $activeCampaigns->min('min_delay_seconds'),
                 ],
                 'next_eligible_at' => $anyAllowed ? null : $earliestNextEligible?->toIso8601String(),
@@ -586,6 +815,8 @@ class LinkedinOutreachController extends ApiController
             'min_delay_seconds' => ['sometimes', 'integer', 'min:0', 'max:3600'],
             'campaign_id' => ['nullable', 'string'],
             'platform' => ['nullable', 'string', 'in:'.implode(',', LinkedinCampaign::PLATFORMS)],
+            'platforms' => ['nullable', 'array'],
+            'platforms.*' => ['string', 'in:'.implode(',', LinkedinCampaign::PLATFORMS)],
             'account_key' => ['nullable', 'string', 'max:64'],
         ]);
 
@@ -604,7 +835,9 @@ class LinkedinOutreachController extends ApiController
 
         $platform = $validated['platform'] ?? ($this->isLegacyLinkedinRoute($request) ? LinkedinCampaign::PLATFORM_LINKEDIN : null);
         $accountKey = $this->resolveAccountKeyFilter($request, $validated['account_key'] ?? null);
-        $platforms = $platform ? [strtolower($platform)] : null;
+        $platforms = ! empty($validated['platforms'])
+            ? array_values(array_unique(array_map('strtolower', $validated['platforms'])))
+            : ($platform ? [strtolower($platform)] : null);
 
         $query = $this->scopedCampaignsQuery($teamId, $accountKey, $platforms);
         if (! empty($validated['campaign_id'])) {
@@ -640,7 +873,7 @@ class LinkedinOutreachController extends ApiController
         foreach ($activeCampaigns as $campaign) {
             foreach (LinkedinOutreachService::SUPPORTED_ACTIONS as $action) {
                 $eval = $this->safetyGovernor->evaluate($campaign, $action, $now);
-                $remainingToday[$action] = max($remainingToday[$action], (int) ($eval['remaining_today'][$action] ?? 0));
+                $remainingToday[$action] += (int) ($eval['remaining_today'][$action] ?? 0);
             }
         }
 
