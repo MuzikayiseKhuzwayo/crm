@@ -3,8 +3,11 @@
 namespace VentureDrake\LaravelCrm\Livewire\LinkedinCampaigns;
 
 use Livewire\Component;
+use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
+use VentureDrake\LaravelCrm\Models\OutreachReplyDraft;
 use VentureDrake\LaravelCrm\Services\Ai\OutreachLlmClient;
 use VentureDrake\LaravelCrm\Services\OutreachAnalyticsService;
+use VentureDrake\LaravelCrm\Services\OutreachReplyTriageService;
 
 class OutreachAnalytics extends Component
 {
@@ -15,6 +18,11 @@ class OutreachAnalytics extends Component
     public string $platform = '';
 
     public string $campaignId = '';
+
+    public string $replyFilter = 'actionable';
+
+    /** @var array<int, string> */
+    public array $draftEdits = [];
 
     public function mount(bool $compact = false, ?string $platform = null, ?string $range = null): void
     {
@@ -79,6 +87,56 @@ class OutreachAnalytics extends Component
         }
     }
 
+    public function setReplyFilter(string $filter): void
+    {
+        if (in_array($filter, ['actionable', 'all'], true)) {
+            $this->replyFilter = $filter;
+        }
+    }
+
+    public function approveReplyDraft(int $draftId, OutreachReplyTriageService $triageService): void
+    {
+        $draft = OutreachReplyDraft::query()->with('campaign')->find($draftId);
+        if (! $draft) {
+            return;
+        }
+
+        $this->authorize('update', $draft->campaign ?? LinkedinCampaign::class);
+
+        $editedText = array_key_exists($draftId, $this->draftEdits)
+            ? $this->draftEdits[$draftId]
+            : null;
+
+        $triageService->approveDraft($draft, $editedText);
+        unset($this->draftEdits[$draftId]);
+    }
+
+    public function escalateReplyDraft(int $draftId, OutreachReplyTriageService $triageService): void
+    {
+        $draft = OutreachReplyDraft::query()->with('campaign')->find($draftId);
+        if (! $draft) {
+            return;
+        }
+
+        $this->authorize('update', $draft->campaign ?? LinkedinCampaign::class);
+
+        $triageService->escalateDraft($draft, 'crm_ui_escalated');
+        unset($this->draftEdits[$draftId]);
+    }
+
+    public function discardReplyDraft(int $draftId, OutreachReplyTriageService $triageService): void
+    {
+        $draft = OutreachReplyDraft::query()->with('campaign')->find($draftId);
+        if (! $draft) {
+            return;
+        }
+
+        $this->authorize('update', $draft->campaign ?? LinkedinCampaign::class);
+
+        $triageService->discardDraft($draft);
+        unset($this->draftEdits[$draftId]);
+    }
+
     /**
      * @return array<int, array{id: string, name: string}>
      */
@@ -120,6 +178,37 @@ class OutreachAnalytics extends Component
             ? []
             : $analyticsService->availableCampaigns($this->platform !== '' ? $this->platform : null);
 
+        $replyDrafts = collect();
+        if (! $this->compact) {
+            $draftQuery = OutreachReplyDraft::query()
+                ->with(['recipient.person', 'lead.person', 'campaign'])
+                ->orderByDesc('created_at')
+                ->orderByDesc('id');
+
+            if ($this->replyFilter === 'actionable') {
+                $draftQuery->whereIn('status', [
+                    OutreachReplyDraft::STATUS_PENDING_HITL,
+                    OutreachReplyDraft::STATUS_ESCALATED,
+                ]);
+            }
+
+            if ($this->platform !== '') {
+                $draftQuery->where('platform', $this->platform);
+            }
+
+            if ($this->campaignId !== '' && ctype_digit((string) $this->campaignId)) {
+                $draftQuery->where('campaign_id', (int) $this->campaignId);
+            }
+
+            $replyDrafts = $draftQuery->limit(20)->get();
+
+            foreach ($replyDrafts as $draft) {
+                if (! array_key_exists($draft->id, $this->draftEdits)) {
+                    $this->draftEdits[$draft->id] = (string) ($draft->draft_text ?? '');
+                }
+            }
+        }
+
         return view('laravel-crm::livewire.linkedin-campaigns.outreach-analytics', [
             'summary' => $summary,
             'funnel' => $summary['funnel'],
@@ -127,6 +216,8 @@ class OutreachAnalytics extends Component
             'byCampaign' => $summary['by_campaign'],
             'byPlatform' => $summary['by_platform'],
             'aiEngine' => $summary['ai_engine'],
+            'replyAutonomy' => $summary['reply_autonomy'] ?? [],
+            'replyDrafts' => $replyDrafts,
             'platformOptions' => $this->platformOptions(),
             'campaignOptions' => $campaignOptions,
             'rangeOptions' => $this->rangeOptions(),

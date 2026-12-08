@@ -473,6 +473,165 @@
                     </div>
                 @endif
             </div>
+
+            {{-- Graduated Autonomy & Inbound Reply Queue --}}
+            @php
+                $autonomyMode = strtoupper((string) ($replyAutonomy['autonomy_mode'] ?? 'hitl'));
+                $approvalRate = (float) ($replyAutonomy['unedited_approval_rate'] ?? 0);
+                $unlockTarget = (float) ($replyAutonomy['unlock_threshold_percent'] ?? 95.0);
+                $autonomyUnlocked = (bool) ($replyAutonomy['autonomy_unlocked'] ?? false);
+                $reviewedTotal = (int) ($replyAutonomy['reviewed_total'] ?? 0);
+                $progressPct = $unlockTarget > 0 ? min(100, (int) round(($approvalRate / $unlockTarget) * 100)) : 0;
+            @endphp
+            <div class="rounded-xl border border-base-300 bg-base-100 overflow-hidden" data-slot="reply-autonomy-panel">
+                <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-base-200">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <h3 class="text-sm font-semibold text-base-content">Graduated Autonomy &amp; Reply Queue</h3>
+                        <span class="badge badge-sm {{ $autonomyMode === 'AUTONOMOUS' ? 'badge-primary' : 'badge-neutral' }}">
+                            Mode: {{ $autonomyMode }}
+                        </span>
+                        @if($autonomyUnlocked)
+                            <span class="badge badge-sm badge-success">Autonomy Unlocked</span>
+                        @else
+                            <span class="badge badge-sm badge-outline">Locked · Target {{ number_format($unlockTarget, 1) }}%</span>
+                        @endif
+                    </div>
+
+                    <div role="group" aria-label="Reply draft filter" class="join">
+                        <button
+                            type="button"
+                            wire:click="setReplyFilter('actionable')"
+                            aria-pressed="{{ $replyFilter === 'actionable' ? 'true' : 'false' }}"
+                            class="btn btn-xs join-item {{ $replyFilter === 'actionable' ? 'bg-base-content text-base-100 border-base-content hover:bg-base-content/90' : 'btn-outline border-base-300' }}"
+                        >
+                            Needs Review
+                        </button>
+                        <button
+                            type="button"
+                            wire:click="setReplyFilter('all')"
+                            aria-pressed="{{ $replyFilter === 'all' ? 'true' : 'false' }}"
+                            class="btn btn-xs join-item {{ $replyFilter === 'all' ? 'bg-base-content text-base-100 border-base-content hover:bg-base-content/90' : 'btn-outline border-base-300' }}"
+                        >
+                            All Drafts
+                        </button>
+                    </div>
+                </div>
+
+                {{-- Autonomy Progress Bar & Counters --}}
+                <div class="px-4 py-3 border-b border-base-200 bg-base-200/30">
+                    <div class="flex flex-wrap items-baseline justify-between gap-2 mb-1.5">
+                        <span class="text-xs font-medium text-base-content/80">
+                            Unedited Approval Rate (toward {{ number_format($unlockTarget, 1) }}% unlock gate)
+                        </span>
+                        <span class="text-sm font-semibold tabular-nums text-base-content">
+                            {{ number_format($approvalRate, 1) }}%
+                            <span class="text-xs font-normal text-base-content/65">
+                                ({{ number_format((int) ($replyAutonomy['approved_count'] ?? 0)) }} / {{ number_format($reviewedTotal) }} reviewed)
+                            </span>
+                        </span>
+                    </div>
+                    <div class="w-full h-2 rounded-full bg-base-300 overflow-hidden" role="progressbar" aria-valuenow="{{ (int) round($approvalRate) }}" aria-valuemin="0" aria-valuemax="100" aria-label="Unedited approval rate progress">
+                        <div class="h-full rounded-full {{ $autonomyUnlocked ? 'bg-success' : 'bg-primary' }}" style="width: {{ $progressPct }}%"></div>
+                    </div>
+                    <div class="mt-2.5 flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums text-base-content/75">
+                        <span>Pending HITL: <strong class="text-base-content">{{ number_format((int) ($replyAutonomy['pending_hitl_count'] ?? 0)) }}</strong></span>
+                        <span>Approved: <strong class="text-base-content">{{ number_format((int) ($replyAutonomy['approved_count'] ?? 0)) }}</strong></span>
+                        <span>Edited: <strong class="text-base-content">{{ number_format((int) ($replyAutonomy['edited_approved_count'] ?? 0)) }}</strong></span>
+                        <span>Escalated: <strong class="text-base-content">{{ number_format((int) ($replyAutonomy['escalated_count'] ?? 0)) }}</strong></span>
+                        <span>Auto-Queued: <strong class="text-base-content">{{ number_format((int) ($replyAutonomy['auto_queued_count'] ?? 0)) }}</strong></span>
+                        <span>Sent: <strong class="text-base-content">{{ number_format((int) ($replyAutonomy['sent_count'] ?? 0)) }}</strong></span>
+                    </div>
+                </div>
+
+                {{-- Reply Draft Queue --}}
+                @if($replyDrafts->isEmpty())
+                    <div class="p-6 text-center text-sm text-base-content/70">
+                        {{ $replyFilter === 'actionable' ? 'No pending or escalated reply drafts awaiting review.' : 'No triaged reply drafts recorded yet.' }}
+                    </div>
+                @else
+                    <div class="divide-y divide-base-200">
+                        @foreach($replyDrafts as $draft)
+                            @php
+                                $prospectName = trim((string) ($draft->recipient?->person?->name ?? $draft->lead?->person?->name ?? $draft->recipient?->resolvedNormalizedHandle() ?? "Recipient #{$draft->recipient_id}"));
+                                $confidencePct = round(((float) $draft->confidence) * 100, 1);
+                                $isActionable = in_array($draft->status, [
+                                    \VentureDrake\LaravelCrm\Models\OutreachReplyDraft::STATUS_PENDING_HITL,
+                                    \VentureDrake\LaravelCrm\Models\OutreachReplyDraft::STATUS_ESCALATED,
+                                ], true);
+                                $intentBadge = match ($draft->intent) {
+                                    'INTERESTED' => 'badge-success',
+                                    'QUESTION', 'REFERRAL' => 'badge-info',
+                                    'OBJECTION' => 'badge-warning',
+                                    'UNSUBSCRIBE' => 'badge-error',
+                                    default => 'badge-ghost',
+                                };
+                            @endphp
+                            <div class="p-4 space-y-3" wire:key="reply-draft-{{ $draft->id }}">
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <div class="flex flex-wrap items-center gap-2">
+                                        <span class="font-medium text-sm text-base-content">{{ $prospectName }}</span>
+                                        <span class="badge badge-xs badge-outline">{{ strtoupper((string) $draft->platform) }}</span>
+                                        <span class="badge badge-xs {{ $intentBadge }}">{{ $draft->intent }}</span>
+                                        <span class="text-xs tabular-nums text-base-content/70">{{ number_format($confidencePct, 1) }}% conf</span>
+                                        @if($draft->escalation_reason)
+                                            <span class="badge badge-xs badge-error badge-outline">Escalation: {{ $draft->escalation_reason }}</span>
+                                        @endif
+                                    </div>
+                                    <span class="badge badge-xs badge-ghost uppercase">{{ str_replace('_', ' ', (string) $draft->status) }}</span>
+                                </div>
+
+                                <div class="rounded-lg border border-base-200 bg-base-200/40 px-3 py-2 text-xs text-base-content/85">
+                                    <span class="font-semibold text-base-content">Prospect:</span> {{ $draft->inbound_text }}
+                                </div>
+
+                                @if($isActionable)
+                                    <div class="space-y-2">
+                                        <label for="reply-draft-input-{{ $draft->id }}" class="block text-xs font-medium text-base-content/75">
+                                            Drafted reply (edit before approving if needed)
+                                        </label>
+                                        <textarea
+                                            id="reply-draft-input-{{ $draft->id }}"
+                                            wire:model.defer="draftEdits.{{ $draft->id }}"
+                                            rows="2"
+                                            class="textarea textarea-bordered textarea-sm w-full text-sm"
+                                        ></textarea>
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <button
+                                                type="button"
+                                                wire:click="approveReplyDraft({{ $draft->id }})"
+                                                aria-label="Approve and queue reply for {{ $prospectName }}"
+                                                class="btn btn-xs btn-primary"
+                                            >
+                                                Approve &amp; Queue
+                                            </button>
+                                            <button
+                                                type="button"
+                                                wire:click="escalateReplyDraft({{ $draft->id }})"
+                                                aria-label="Escalate reply for {{ $prospectName }}"
+                                                class="btn btn-xs btn-outline btn-warning"
+                                            >
+                                                Escalate
+                                            </button>
+                                            <button
+                                                type="button"
+                                                wire:click="discardReplyDraft({{ $draft->id }})"
+                                                aria-label="Discard reply for {{ $prospectName }}"
+                                                class="btn btn-xs btn-ghost"
+                                            >
+                                                Discard
+                                            </button>
+                                        </div>
+                                    </div>
+                                @elseif($draft->draft_text)
+                                    <div class="text-xs text-base-content/80">
+                                        <span class="font-semibold text-base-content">Reply:</span> {{ $draft->draft_text }}
+                                    </div>
+                                @endif
+                            </div>
+                        @endforeach
+                    </div>
+                @endif
+            </div>
         </div>
     @endif
 </div>
