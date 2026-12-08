@@ -1122,6 +1122,8 @@ class TestSchema
             $table->string('preview_text')->nullable();
             $table->longText('body')->nullable();
             $table->unsignedBigInteger('email_template_id')->nullable();
+            $table->unsignedBigInteger('email_account_id')->nullable();
+            $table->boolean('rotation_enabled')->default(false);
             $table->string('status')->default('draft');
             $table->timestamp('scheduled_at')->nullable();
             $table->string('timezone')->nullable();
@@ -1146,6 +1148,7 @@ class TestSchema
             $table->string('external_id')->nullable();
             $table->unsignedBigInteger('team_id')->nullable();
             $table->unsignedBigInteger('email_campaign_id');
+            $table->unsignedBigInteger('email_account_id')->nullable();
             $table->unsignedBigInteger('email_id')->nullable();
             $table->unsignedBigInteger('person_id')->nullable();
             $table->string('address')->nullable();
@@ -1161,6 +1164,31 @@ class TestSchema
             $table->timestamp('unsubscribed_at')->nullable();
             $table->text('error')->nullable();
             $table->timestamps();
+        });
+
+        Schema::create($prefix.'email_accounts', function (Blueprint $table) {
+            $table->bigIncrements('id');
+            $table->string('external_id')->index();
+            $table->unsignedBigInteger('team_id')->nullable()->index();
+            $table->unsignedBigInteger('user_owner_id')->nullable()->index();
+            $table->unsignedBigInteger('user_created_id')->nullable();
+            $table->unsignedBigInteger('user_updated_id')->nullable();
+            $table->unsignedBigInteger('user_deleted_id')->nullable();
+            $table->string('name');
+            $table->string('from_email');
+            $table->string('from_name')->nullable();
+            $table->string('reply_to')->nullable();
+            $table->string('driver', 32)->default('smtp')->index();
+            $table->text('credentials')->nullable();
+            $table->unsignedInteger('daily_limit')->default(50);
+            $table->unsignedInteger('sent_today')->default(0);
+            $table->date('sent_today_date')->nullable();
+            $table->boolean('is_active')->default(true)->index();
+            $table->boolean('is_default')->default(false)->index();
+            $table->timestamp('last_verified_at')->nullable();
+            $table->text('last_error')->nullable();
+            $table->timestamps();
+            $table->softDeletes();
         });
 
         Schema::create($prefix.'sms_templates', function (Blueprint $table) {

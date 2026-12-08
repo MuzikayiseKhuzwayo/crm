@@ -5,6 +5,9 @@
         </x-slot:middle>
         <x-slot:actions>
             <x-mary-select wire:model.live="status" :options="$statuses" placeholder="{{ ucfirst(__('laravel-crm::lang.status')) }}" placeholder-value="" />
+            @can('view crm email-campaigns')
+                <x-mary-button label="{{ ucfirst(__('laravel-crm::lang.email_accounts')) }}" link="{{ route('laravel-crm.email-accounts.index') }}" icon="o-server-stack" class="btn-outline" responsive />
+            @endcan
             @can('create crm email-campaigns')
                 <x-mary-button label="{{ ucfirst(__('laravel-crm::lang.create')) }}" link="{{ route('laravel-crm.email-campaigns.create') }}" icon="o-plus" class="btn-primary text-white" responsive />
             @endcan

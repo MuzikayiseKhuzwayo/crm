@@ -6,6 +6,7 @@ use Illuminate\Bus\Queueable;
 use Illuminate\Mail\Mailable;
 use Illuminate\Queue\SerializesModels;
 use VentureDrake\LaravelCrm\Models\AddressType;
+use VentureDrake\LaravelCrm\Models\EmailAccount;
 use VentureDrake\LaravelCrm\Models\EmailCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\Setting;
 
@@ -18,9 +19,12 @@ class EmailCampaignMessage extends Mailable
 
     public EmailCampaignRecipient $recipient;
 
-    public function __construct(EmailCampaignRecipient $recipient)
+    public ?EmailAccount $emailAccount = null;
+
+    public function __construct(EmailCampaignRecipient $recipient, ?EmailAccount $emailAccount = null)
     {
         $this->recipient = $recipient;
+        $this->emailAccount = $emailAccount;
     }
 
     public static function availablePlaceholders(): array
@@ -66,8 +70,8 @@ class EmailCampaignMessage extends Mailable
 
         $rendered = self::appendTrackingPixel($rendered, $trackingPixelUrl);
 
-        $from = config('mail.from.address');
-        $fromName = config('mail.from.name');
+        $from = $this->emailAccount?->from_email ?: config('mail.from.address');
+        $fromName = $this->emailAccount?->from_name ?: config('mail.from.name');
 
         $mailable = $this->subject($campaign->subject)
             ->to($this->recipient->address)
@@ -75,6 +79,10 @@ class EmailCampaignMessage extends Mailable
 
         if ($from) {
             $mailable->from($from, $fromName);
+        }
+
+        if ($this->emailAccount?->reply_to) {
+            $mailable->replyTo($this->emailAccount->reply_to);
         }
 
         return $mailable;

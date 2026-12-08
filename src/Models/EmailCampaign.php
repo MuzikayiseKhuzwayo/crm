@@ -18,6 +18,7 @@ class EmailCampaign extends Model
     protected $casts = [
         'scheduled_at' => 'datetime',
         'sent_at' => 'datetime',
+        'rotation_enabled' => 'boolean',
     ];
 
     protected $searchable = [
@@ -44,6 +45,11 @@ class EmailCampaign extends Model
     public function template()
     {
         return $this->belongsTo(EmailTemplate::class, 'email_template_id');
+    }
+
+    public function emailAccount()
+    {
+        return $this->belongsTo(EmailAccount::class, 'email_account_id');
     }
 
     public function recipients()

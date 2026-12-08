@@ -25,6 +25,11 @@ class EmailCampaignRecipient extends Model
         return $this->belongsTo(EmailCampaign::class, 'email_campaign_id');
     }
 
+    public function emailAccount()
+    {
+        return $this->belongsTo(EmailAccount::class, 'email_account_id');
+    }
+
     public function email()
     {
         return $this->belongsTo(Email::class, 'email_id');

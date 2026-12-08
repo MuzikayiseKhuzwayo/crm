@@ -25,6 +25,8 @@ class EmailCampaignService
             'preview_text' => $data['preview_text'] ?? null,
             'body' => $data['body'],
             'email_template_id' => $data['email_template_id'] ?? null,
+            'email_account_id' => ! empty($data['rotation_enabled']) ? null : ($data['email_account_id'] ?? null),
+            'rotation_enabled' => (bool) ($data['rotation_enabled'] ?? false),
             'status' => 'draft',
             'user_owner_id' => auth()->user()->id ?? null,
         ]);
@@ -42,6 +44,8 @@ class EmailCampaignService
             'preview_text' => $data['preview_text'] ?? null,
             'body' => $data['body'],
             'email_template_id' => $data['email_template_id'] ?? null,
+            'email_account_id' => ! empty($data['rotation_enabled']) ? null : ($data['email_account_id'] ?? null),
+            'rotation_enabled' => (bool) ($data['rotation_enabled'] ?? false),
         ]);
 
         return $campaign;

@@ -140,6 +140,7 @@ use VentureDrake\LaravelCrm\Livewire\Deliveries\DeliveryEdit;
 use VentureDrake\LaravelCrm\Livewire\Deliveries\DeliveryIndex;
 use VentureDrake\LaravelCrm\Livewire\Deliveries\DeliveryRelatedIndex;
 use VentureDrake\LaravelCrm\Livewire\Deliveries\DeliveryShow;
+use VentureDrake\LaravelCrm\Livewire\EmailAccounts\EmailAccountIndex;
 use VentureDrake\LaravelCrm\Livewire\EmailCampaigns\EmailCampaignCreate;
 use VentureDrake\LaravelCrm\Livewire\EmailCampaigns\EmailCampaignEdit;
 use VentureDrake\LaravelCrm\Livewire\EmailCampaigns\EmailCampaignIndex;
@@ -192,8 +193,6 @@ use VentureDrake\LaravelCrm\Livewire\Monitors\MonitorIndex;
 use VentureDrake\LaravelCrm\Livewire\Monitors\MonitorShow;
 use VentureDrake\LaravelCrm\Livewire\Notes\NoteItem;
 use VentureDrake\LaravelCrm\Livewire\Notes\NoteRelated;
-use VentureDrake\LaravelCrm\Livewire\OutreachActivities\OutreachActivityItem;
-use VentureDrake\LaravelCrm\Livewire\OutreachActivities\OutreachActivityRelated;
 use VentureDrake\LaravelCrm\Livewire\Orders\OrderCreate;
 use VentureDrake\LaravelCrm\Livewire\Orders\OrderEdit;
 use VentureDrake\LaravelCrm\Livewire\Orders\OrderIndex;
@@ -204,6 +203,8 @@ use VentureDrake\LaravelCrm\Livewire\Organizations\OrganizationEdit;
 use VentureDrake\LaravelCrm\Livewire\Organizations\OrganizationImport;
 use VentureDrake\LaravelCrm\Livewire\Organizations\OrganizationIndex;
 use VentureDrake\LaravelCrm\Livewire\Organizations\OrganizationShow;
+use VentureDrake\LaravelCrm\Livewire\OutreachActivities\OutreachActivityItem;
+use VentureDrake\LaravelCrm\Livewire\OutreachActivities\OutreachActivityRelated;
 use VentureDrake\LaravelCrm\Livewire\OutreachPosts\OutreachBrandVoiceManager;
 use VentureDrake\LaravelCrm\Livewire\OutreachPosts\OutreachPostBulkDraft;
 use VentureDrake\LaravelCrm\Livewire\OutreachPosts\OutreachPostCreate;
@@ -321,6 +322,7 @@ use VentureDrake\LaravelCrm\Models\Deal;
 use VentureDrake\LaravelCrm\Models\Delivery;
 use VentureDrake\LaravelCrm\Models\DeliveryProduct;
 use VentureDrake\LaravelCrm\Models\Email;
+use VentureDrake\LaravelCrm\Models\EmailAccount;
 use VentureDrake\LaravelCrm\Models\EmailCampaign;
 use VentureDrake\LaravelCrm\Models\EmailCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\EmailTemplate;
@@ -384,6 +386,7 @@ use VentureDrake\LaravelCrm\Observers\CustomerObserver;
 use VentureDrake\LaravelCrm\Observers\DealObserver;
 use VentureDrake\LaravelCrm\Observers\DeliveryObserver;
 use VentureDrake\LaravelCrm\Observers\DeliveryProductObserver;
+use VentureDrake\LaravelCrm\Observers\EmailAccountObserver;
 use VentureDrake\LaravelCrm\Observers\EmailCampaignObserver;
 use VentureDrake\LaravelCrm\Observers\EmailCampaignRecipientObserver;
 use VentureDrake\LaravelCrm\Observers\EmailObserver;
@@ -448,6 +451,7 @@ use VentureDrake\LaravelCrm\Policies\ContactPolicy;
 use VentureDrake\LaravelCrm\Policies\CustomerPolicy;
 use VentureDrake\LaravelCrm\Policies\DealPolicy;
 use VentureDrake\LaravelCrm\Policies\DeliveryPolicy;
+use VentureDrake\LaravelCrm\Policies\EmailAccountPolicy;
 use VentureDrake\LaravelCrm\Policies\EmailCampaignPolicy;
 use VentureDrake\LaravelCrm\Policies\EmailTemplatePolicy;
 use VentureDrake\LaravelCrm\Policies\FeaturePolicy;
@@ -555,13 +559,14 @@ class LaravelCrmServiceProvider extends ServiceProvider
         'VentureDrake\LaravelCrm\Models\PipelineStage' => PipelineStagePolicy::class,
         'VentureDrake\LaravelCrm\Models\ChatConversation' => ChatConversationPolicy::class,
         'VentureDrake\LaravelCrm\Models\ChatWidget' => ChatWidgetPolicy::class,
+        'VentureDrake\LaravelCrm\Models\EmailAccount' => EmailAccountPolicy::class,
         'VentureDrake\LaravelCrm\Models\EmailCampaign' => EmailCampaignPolicy::class,
         'VentureDrake\LaravelCrm\Models\EmailTemplate' => EmailTemplatePolicy::class,
         'VentureDrake\LaravelCrm\Models\SmsCampaign' => SmsCampaignPolicy::class,
         'VentureDrake\LaravelCrm\Models\SmsTemplate' => SmsTemplatePolicy::class,
         'VentureDrake\LaravelCrm\Models\LinkedinCampaign' => LinkedinCampaignPolicy::class,
         'VentureDrake\LaravelCrm\Models\LinkedinTemplate' => LinkedinTemplatePolicy::class,
-        'VentureDrake\LaravelCrm\Models\OutreachPost' => \VentureDrake\LaravelCrm\Policies\OutreachPostPolicy::class,
+        'VentureDrake\LaravelCrm\Models\OutreachPost' => OutreachPostPolicy::class,
         'VentureDrake\LaravelCrm\Models\OutreachPost' => OutreachPostPolicy::class,
         'VentureDrake\LaravelCrm\Models\Monitor' => MonitorPolicy::class,
         'VentureDrake\LaravelCrm\Models\MonitorCheck' => MonitorCheckPolicy::class,
@@ -716,6 +721,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
         ChatConversation::observe(ChatConversationObserver::class);
         ChatMessage::observe(ChatMessageObserver::class);
 
+        EmailAccount::observe(EmailAccountObserver::class);
         EmailCampaign::observe(EmailCampaignObserver::class);
         EmailTemplate::observe(EmailTemplateObserver::class);
         EmailCampaignRecipient::observe(EmailCampaignRecipientObserver::class);
@@ -725,7 +731,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
         LinkedinCampaign::observe(LinkedinCampaignObserver::class);
         LinkedinTemplate::observe(LinkedinTemplateObserver::class);
         LinkedinCampaignRecipient::observe(LinkedinCampaignRecipientObserver::class);
-        \VentureDrake\LaravelCrm\Models\OutreachPost::observe(\VentureDrake\LaravelCrm\Observers\OutreachPostObserver::class);
+        OutreachPost::observe(OutreachPostObserver::class);
         OutreachPost::observe(OutreachPostObserver::class);
         Feature::observe(FeatureObserver::class);
         FeatureStatus::observe(FeatureStatusObserver::class);
@@ -1092,6 +1098,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
         Livewire::component('crm-settings-chat-widget-show', ChatWidgetShow::class);
 
         // Email Marketing
+        Livewire::component('crm-email-account-index', EmailAccountIndex::class);
         Livewire::component('crm-email-campaign-index', EmailCampaignIndex::class);
         Livewire::component('crm-email-campaign-create', EmailCampaignCreate::class);
         Livewire::component('crm-email-campaign-edit', EmailCampaignEdit::class);

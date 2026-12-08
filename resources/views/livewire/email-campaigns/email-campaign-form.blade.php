@@ -10,6 +10,20 @@
                        label="{{ ucfirst(__('laravel-crm::lang.email_template')) }}"
                        placeholder="-" />
     </div>
+    <div>
+        <x-mary-select wire:model="email_account_id"
+                       :options="$emailAccounts ?? []"
+                       option-label="name"
+                       option-value="id"
+                       label="{{ ucfirst(__('laravel-crm::lang.sending_account')) }}"
+                       placeholder="{{ __('laravel-crm::lang.default_mail_account_placeholder') }}"
+                       :disabled="$rotation_enabled ?? false" />
+    </div>
+    <div class="flex items-end pb-2">
+        <x-mary-toggle wire:model.live="rotation_enabled"
+                       label="{{ ucfirst(__('laravel-crm::lang.enable_inbox_rotation')) }}"
+                       hint="{{ __('laravel-crm::lang.inbox_rotation_hint') }}" />
+    </div>
     <div class="lg:col-span-2">
         <x-mary-input wire:model="subject" label="{{ ucfirst(__('laravel-crm::lang.subject')) }}" />
     </div>

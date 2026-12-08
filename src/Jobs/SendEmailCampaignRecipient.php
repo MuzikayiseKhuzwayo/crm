@@ -11,6 +11,8 @@ use Illuminate\Support\Facades\Mail;
 use Throwable;
 use VentureDrake\LaravelCrm\Mail\EmailCampaignMessage;
 use VentureDrake\LaravelCrm\Models\EmailCampaignRecipient;
+use VentureDrake\LaravelCrm\Services\EmailAccountMailerService;
+use VentureDrake\LaravelCrm\Services\EmailAccountSelectorService;
 
 class SendEmailCampaignRecipient implements ShouldQueue
 {
@@ -29,8 +31,10 @@ class SendEmailCampaignRecipient implements ShouldQueue
         $this->onQueue('email');
     }
 
-    public function handle(): void
-    {
+    public function handle(
+        ?EmailAccountSelectorService $selector = null,
+        ?EmailAccountMailerService $mailerService = null
+    ): void {
         $recipient = $this->recipient->fresh();
 
         if (! $recipient || $recipient->status !== 'pending') {
@@ -42,6 +46,39 @@ class SendEmailCampaignRecipient implements ShouldQueue
                 'status' => 'skipped',
                 'error' => 'Recipient unsubscribed before send',
             ]);
+
+            return;
+        }
+
+        $selector ??= app(EmailAccountSelectorService::class);
+        $mailerService ??= app(EmailAccountMailerService::class);
+
+        $campaign = $recipient->campaign;
+        $account = $campaign ? $selector->selectForCampaign($campaign) : null;
+
+        if ($account) {
+            $mailable = new EmailCampaignMessage($recipient, $account);
+            $mailerService->sendMailable($account, $recipient->address, $mailable);
+            $account->recordSend();
+
+            $recipient->update([
+                'status' => 'sent',
+                'sent_at' => now(),
+                'email_account_id' => $account->id,
+                'error' => null,
+            ]);
+
+            return;
+        }
+
+        if ($campaign && $selector->hasExplicitAccountConfig($campaign)) {
+            $recipient->update([
+                'error' => 'Daily sending limit reached or no active email account available.',
+            ]);
+
+            if ($this->job) {
+                $this->release(3600);
+            }
 
             return;
         }

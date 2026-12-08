@@ -176,6 +176,11 @@ const SAFE_METHOD_DELEGATES = ['ProductCreate::createProduct'];
  * non-mutating method has to be pinned here rather than silently going uncovered.
  */
 const GUARDED_WITHOUT_PERSISTENCE_SIGNAL = [
+    'EmailAccountIndex::openCreateModal',
+    'EmailAccountIndex::openEditModal',
+    'EmailAccountIndex::openTestModal',
+    'EmailAccountIndex::sendTestEmail',
+    'EmailAccountIndex::verifyConnection',
     'OrganizationImport::startImport',
     'OutreachAnalytics::setAiProvider',
     'OutreachPostBulkDraft::saveSelected',

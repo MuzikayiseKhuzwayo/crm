@@ -57,6 +57,18 @@
                 <div class="text-xs text-base-content/60">{{ ucfirst(__('laravel-crm::lang.email_template')) }}</div>
                 <div>{{ $campaign->template?->name ?? '—' }}</div>
             </div>
+            <div>
+                <div class="text-xs text-base-content/60">{{ ucfirst(__('laravel-crm::lang.sending_account')) }}</div>
+                <div>
+                    @if($campaign->rotation_enabled)
+                        <x-mary-badge value="{{ ucfirst(__('laravel-crm::lang.inbox_rotation_active')) }}" class="badge-primary badge-sm text-white" />
+                    @elseif($campaign->emailAccount)
+                        {{ $campaign->emailAccount->name }} ({{ $campaign->emailAccount->from_email }})
+                    @else
+                        {{ __('laravel-crm::lang.default_mail_account_placeholder') }}
+                    @endif
+                </div>
+            </div>
         </div>
     </x-mary-card>
 

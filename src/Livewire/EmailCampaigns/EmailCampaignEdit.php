@@ -6,6 +6,7 @@ use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Livewire\Component;
 use Mary\Traits\Toast;
 use VentureDrake\LaravelCrm\Mail\EmailCampaignMessage;
+use VentureDrake\LaravelCrm\Models\EmailAccount;
 use VentureDrake\LaravelCrm\Models\EmailCampaign;
 use VentureDrake\LaravelCrm\Models\EmailTemplate;
 use VentureDrake\LaravelCrm\Services\EmailCampaignService;
@@ -19,6 +20,10 @@ class EmailCampaignEdit extends Component
     public ?string $name = null;
 
     public ?int $email_template_id = null;
+
+    public ?int $email_account_id = null;
+
+    public bool $rotation_enabled = false;
 
     public ?string $subject = null;
 
@@ -41,6 +46,8 @@ class EmailCampaignEdit extends Component
         $this->campaign = $campaign;
         $this->name = $campaign->name;
         $this->email_template_id = $campaign->email_template_id;
+        $this->email_account_id = $campaign->email_account_id;
+        $this->rotation_enabled = (bool) $campaign->rotation_enabled;
         $this->subject = $campaign->subject;
         $this->preview_text = $campaign->preview_text;
         $this->body = $campaign->body;
@@ -53,12 +60,28 @@ class EmailCampaignEdit extends Component
             'subject' => 'required|string|max:255',
             'preview_text' => 'nullable|string|max:255',
             'body' => 'required|string',
+            'email_account_id' => 'nullable|integer',
+            'rotation_enabled' => 'boolean',
         ];
     }
 
     public function templates()
     {
         return EmailTemplate::orderBy('is_system', 'desc')->orderBy('name')->get();
+    }
+
+    public function emailAccounts()
+    {
+        return EmailAccount::query()
+            ->where('is_active', true)
+            ->orderByDesc('is_default')
+            ->orderBy('name')
+            ->get()
+            ->map(fn (EmailAccount $account) => [
+                'id' => $account->id,
+                'name' => $account->name.' ('.$account->from_email.' · '.$account->driverLabel().')',
+            ])
+            ->all();
     }
 
     public function updatedEmailTemplateId($value): void
@@ -88,6 +111,8 @@ class EmailCampaignEdit extends Component
             'preview_text' => $this->preview_text,
             'body' => $this->body,
             'email_template_id' => $this->email_template_id,
+            'email_account_id' => $this->rotation_enabled ? null : $this->email_account_id,
+            'rotation_enabled' => $this->rotation_enabled,
         ], $this->campaign);
 
         $this->success(
@@ -110,6 +135,7 @@ class EmailCampaignEdit extends Component
     {
         return view('laravel-crm::livewire.email-campaigns.email-campaign-edit', [
             'templates' => $this->templates(),
+            'emailAccounts' => $this->emailAccounts(),
             'placeholders' => EmailCampaignMessage::availablePlaceholders(),
         ]);
     }

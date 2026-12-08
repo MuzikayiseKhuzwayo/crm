@@ -1,0 +1,187 @@
+<?php
+
+namespace VentureDrake\LaravelCrm\Models;
+
+use App\User;
+use Carbon\CarbonInterface;
+use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Facades\DB;
+use VentureDrake\LaravelCrm\Traits\BelongsToTeams;
+
+class EmailAccount extends Model
+{
+    use BelongsToTeams;
+    use SoftDeletes;
+
+    public const DRIVERS = [
+        'smtp',
+        'resend',
+        'postmark',
+        'mailgun',
+        'ses',
+        'brevo',
+    ];
+
+    public const SECRET_KEYS = [
+        'password',
+        'api_key',
+        'server_token',
+        'secret',
+        'secret_access_key',
+    ];
+
+    protected $guarded = ['id'];
+
+    protected $hidden = ['credentials'];
+
+    protected $casts = [
+        'credentials' => 'encrypted:array',
+        'daily_limit' => 'integer',
+        'sent_today' => 'integer',
+        'sent_today_date' => 'date',
+        'is_active' => 'boolean',
+        'is_default' => 'boolean',
+        'last_verified_at' => 'datetime',
+    ];
+
+    public function getTable()
+    {
+        return config('laravel-crm.db_table_prefix').'email_accounts';
+    }
+
+    public function ownerUser()
+    {
+        return $this->belongsTo(User::class, 'user_owner_id');
+    }
+
+    public function campaigns()
+    {
+        return $this->hasMany(EmailCampaign::class, 'email_account_id');
+    }
+
+    public function recipients()
+    {
+        return $this->hasMany(EmailCampaignRecipient::class, 'email_account_id');
+    }
+
+    public function effectiveSentToday(?CarbonInterface $now = null): int
+    {
+        $today = ($now ?? now())->toDateString();
+
+        if (! $this->sent_today_date || $this->sent_today_date->toDateString() !== $today) {
+            return 0;
+        }
+
+        return (int) $this->sent_today;
+    }
+
+    public function remainingToday(?CarbonInterface $now = null): int
+    {
+        return max(0, (int) $this->daily_limit - $this->effectiveSentToday($now));
+    }
+
+    public function hasDailyCapacity(?CarbonInterface $now = null): bool
+    {
+        if (! $this->is_active) {
+            return false;
+        }
+
+        return $this->effectiveSentToday($now) < (int) $this->daily_limit;
+    }
+
+    public function recordSend(?CarbonInterface $now = null): void
+    {
+        $timestamp = $now ?? now();
+        $todayStr = $timestamp->toDateString();
+
+        $updated = static::withoutGlobalScopes()
+            ->where('id', $this->id)
+            ->whereDate('sent_today_date', $todayStr)
+            ->update([
+                'sent_today' => DB::raw('sent_today + 1'),
+                'updated_at' => $timestamp,
+            ]);
+
+        if ($updated === 0) {
+            $reset = static::withoutGlobalScopes()
+                ->where('id', $this->id)
+                ->where(function ($q) use ($todayStr) {
+                    $q->whereNull('sent_today_date')
+                        ->orWhereDate('sent_today_date', '!=', $todayStr);
+                })
+                ->update([
+                    'sent_today' => 1,
+                    'sent_today_date' => $todayStr,
+                    'updated_at' => $timestamp,
+                ]);
+
+            if ($reset === 0) {
+                static::withoutGlobalScopes()
+                    ->where('id', $this->id)
+                    ->whereDate('sent_today_date', $todayStr)
+                    ->update([
+                        'sent_today' => DB::raw('sent_today + 1'),
+                        'updated_at' => $timestamp,
+                    ]);
+            }
+        }
+
+        $this->refresh();
+    }
+
+    public function maskedCredentials(): array
+    {
+        $creds = is_array($this->credentials) ? $this->credentials : [];
+        $masked = [];
+
+        foreach ($creds as $key => $value) {
+            if (in_array($key, self::SECRET_KEYS, true)) {
+                $masked[$key] = self::maskSecret(is_scalar($value) ? (string) $value : '');
+            } else {
+                $masked[$key] = $value;
+            }
+        }
+
+        return $masked;
+    }
+
+    public static function maskSecret(?string $value): string
+    {
+        $value = (string) ($value ?? '');
+
+        if ($value === '') {
+            return '';
+        }
+
+        $len = mb_strlen($value);
+
+        if ($len <= 4) {
+            return str_repeat('•', max(4, $len));
+        }
+
+        return '••••'.mb_substr($value, -4);
+    }
+
+    public static function driverOptions(): array
+    {
+        return [
+            ['id' => 'smtp', 'name' => 'SMTP'],
+            ['id' => 'resend', 'name' => 'Resend'],
+            ['id' => 'postmark', 'name' => 'Postmark'],
+            ['id' => 'mailgun', 'name' => 'Mailgun'],
+            ['id' => 'ses', 'name' => 'Amazon SES'],
+            ['id' => 'brevo', 'name' => 'Brevo'],
+        ];
+    }
+
+    public function driverLabel(): string
+    {
+        foreach (self::driverOptions() as $option) {
+            if ($option['id'] === $this->driver) {
+                return $option['name'];
+            }
+        }
+
+        return strtoupper((string) $this->driver);
+    }
+}
