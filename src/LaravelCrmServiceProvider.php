@@ -23,6 +23,7 @@ use Illuminate\Support\ServiceProvider;
 use Livewire\Livewire;
 use VentureDrake\LaravelCrm\Console\Commands\IssueApiToken;
 use VentureDrake\LaravelCrm\Console\EmailHealthCheck;
+use VentureDrake\LaravelCrm\Console\EmailWarmupTick;
 use VentureDrake\LaravelCrm\Console\LaravelCrmAddressTypes;
 use VentureDrake\LaravelCrm\Console\LaravelCrmAddUser;
 use VentureDrake\LaravelCrm\Console\LaravelCrmAgentHeartbeat;
@@ -990,6 +991,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
                 LaravelCrmSampleData::class,
                 LaravelCrmEmailCampaignsDispatch::class,
                 EmailHealthCheck::class,
+                EmailWarmupTick::class,
                 LaravelCrmSmsCampaignsDispatch::class,
                 LaravelCrmMonitorCheck::class,
                 LaravelCrmSeedLinkedinTasks::class,
@@ -1318,6 +1320,13 @@ class LaravelCrmServiceProvider extends ServiceProvider
                     ->name('laravelCrmEmailHealthCheck')
                     ->daily()
                     ->withoutOverlapping();
+
+                if (config('laravel-crm.email_peer_warmup_enabled', false)) {
+                    $schedule->command('laravelcrm:email-warmup-tick')
+                        ->name('laravelCrmEmailWarmupTick')
+                        ->hourly()
+                        ->withoutOverlapping();
+                }
 
                 if (! is_array(config('laravel-crm.modules')) || in_array('monitoring', config('laravel-crm.modules'))) {
                     $schedule->command('laravelcrm:monitor-check')

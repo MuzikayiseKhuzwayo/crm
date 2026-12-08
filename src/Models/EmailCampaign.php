@@ -19,6 +19,7 @@ class EmailCampaign extends Model
         'scheduled_at' => 'datetime',
         'sent_at' => 'datetime',
         'rotation_enabled' => 'boolean',
+        'audience_filters' => 'array',
     ];
 
     protected $searchable = [

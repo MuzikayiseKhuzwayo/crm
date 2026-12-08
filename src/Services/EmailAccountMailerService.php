@@ -88,12 +88,15 @@ class EmailAccountMailerService
         $this->sendViaHttpDriver($account, $to, $subject, $html);
     }
 
-    public function sendRaw(EmailAccount $account, string $to, string $subject, string $html, ?string $text = null): void
+    /**
+     * @param  array<string, string>  $headers
+     */
+    public function sendRaw(EmailAccount $account, string $to, string $subject, string $html, ?string $text = null, array $headers = []): void
     {
         if ($account->driver === 'smtp') {
             $mailer = $this->buildIsolatedMailer($account);
 
-            $mailer->html($html, function ($message) use ($account, $to, $subject) {
+            $mailer->html($html, function ($message) use ($account, $to, $subject, $headers) {
                 $message->to($to)
                     ->subject($subject)
                     ->from($account->from_email, $account->from_name ?: null);
@@ -101,12 +104,16 @@ class EmailAccountMailerService
                 if (! empty($account->reply_to)) {
                     $message->replyTo($account->reply_to);
                 }
+
+                foreach ($headers as $headerName => $headerValue) {
+                    $message->getHeaders()->addTextHeader((string) $headerName, (string) $headerValue);
+                }
             });
 
             return;
         }
 
-        $this->sendViaHttpDriver($account, $to, $subject, $html, $text);
+        $this->sendViaHttpDriver($account, $to, $subject, $html, $text, $headers);
     }
 
     public function verify(EmailAccount $account): array
@@ -179,16 +186,19 @@ class EmailAccountMailerService
         }
     }
 
-    protected function sendViaHttpDriver(EmailAccount $account, string $to, string $subject, string $html, ?string $text = null): void
+    /**
+     * @param  array<string, string>  $headers
+     */
+    protected function sendViaHttpDriver(EmailAccount $account, string $to, string $subject, string $html, ?string $text = null, array $headers = []): void
     {
         $creds = is_array($account->credentials) ? $account->credentials : [];
 
         match ($account->driver) {
-            'resend' => $this->sendViaResend($account, $creds, $to, $subject, $html, $text),
-            'postmark' => $this->sendViaPostmark($account, $creds, $to, $subject, $html, $text),
-            'mailgun' => $this->sendViaMailgun($account, $creds, $to, $subject, $html, $text),
-            'brevo' => $this->sendViaBrevo($account, $creds, $to, $subject, $html, $text),
-            'ses' => $this->sendViaSes($account, $creds, $to, $subject, $html, $text),
+            'resend' => $this->sendViaResend($account, $creds, $to, $subject, $html, $text, $headers),
+            'postmark' => $this->sendViaPostmark($account, $creds, $to, $subject, $html, $text, $headers),
+            'mailgun' => $this->sendViaMailgun($account, $creds, $to, $subject, $html, $text, $headers),
+            'brevo' => $this->sendViaBrevo($account, $creds, $to, $subject, $html, $text, $headers),
+            'ses' => $this->sendViaSes($account, $creds, $to, $subject, $html, $text, $headers),
             default => throw new RuntimeException("Unsupported email driver [{$account->driver}]."),
         };
     }
@@ -203,7 +213,7 @@ class EmailAccountMailerService
         }
     }
 
-    protected function sendViaResend(EmailAccount $account, array $creds, string $to, string $subject, string $html, ?string $text): void
+    protected function sendViaResend(EmailAccount $account, array $creds, string $to, string $subject, string $html, ?string $text, array $headers = []): void
     {
         $apiKey = trim((string) ($creds['api_key'] ?? ''));
 
@@ -224,6 +234,10 @@ class EmailAccountMailerService
 
         if (! empty($account->reply_to)) {
             $payload['reply_to'] = $account->reply_to;
+        }
+
+        if ($headers !== []) {
+            $payload['headers'] = $headers;
         }
 
         $response = Http::withToken($apiKey)
@@ -254,7 +268,7 @@ class EmailAccountMailerService
         }
     }
 
-    protected function sendViaPostmark(EmailAccount $account, array $creds, string $to, string $subject, string $html, ?string $text): void
+    protected function sendViaPostmark(EmailAccount $account, array $creds, string $to, string $subject, string $html, ?string $text, array $headers = []): void
     {
         $token = trim((string) ($creds['server_token'] ?? $creds['api_key'] ?? ''));
 
@@ -276,6 +290,14 @@ class EmailAccountMailerService
 
         if (! empty($account->reply_to)) {
             $payload['ReplyTo'] = $account->reply_to;
+        }
+
+        if ($headers !== []) {
+            $payload['Headers'] = array_values(array_map(
+                static fn ($k, $v) => ['Name' => (string) $k, 'Value' => (string) $v],
+                array_keys($headers),
+                array_values($headers)
+            ));
         }
 
         $response = Http::withHeaders(['X-Postmark-Server-Token' => $token])
@@ -306,7 +328,7 @@ class EmailAccountMailerService
         }
     }
 
-    protected function sendViaMailgun(EmailAccount $account, array $creds, string $to, string $subject, string $html, ?string $text): void
+    protected function sendViaMailgun(EmailAccount $account, array $creds, string $to, string $subject, string $html, ?string $text, array $headers = []): void
     {
         $apiKey = trim((string) ($creds['api_key'] ?? $creds['secret'] ?? ''));
         $domain = trim((string) ($creds['domain'] ?? ''));
@@ -330,6 +352,10 @@ class EmailAccountMailerService
 
         if (! empty($account->reply_to)) {
             $payload['h:Reply-To'] = $account->reply_to;
+        }
+
+        foreach ($headers as $headerName => $headerValue) {
+            $payload['h:'.$headerName] = (string) $headerValue;
         }
 
         $response = Http::withBasicAuth('api', $apiKey)
@@ -363,7 +389,7 @@ class EmailAccountMailerService
         }
     }
 
-    protected function sendViaBrevo(EmailAccount $account, array $creds, string $to, string $subject, string $html, ?string $text): void
+    protected function sendViaBrevo(EmailAccount $account, array $creds, string $to, string $subject, string $html, ?string $text, array $headers = []): void
     {
         $apiKey = trim((string) ($creds['api_key'] ?? ''));
 
@@ -389,6 +415,10 @@ class EmailAccountMailerService
 
         if (! empty($account->reply_to)) {
             $payload['replyTo'] = ['email' => $account->reply_to];
+        }
+
+        if ($headers !== []) {
+            $payload['headers'] = $headers;
         }
 
         $response = Http::withHeaders(['api-key' => $apiKey])
@@ -419,7 +449,7 @@ class EmailAccountMailerService
         }
     }
 
-    protected function sendViaSes(EmailAccount $account, array $creds, string $to, string $subject, string $html, ?string $text): void
+    protected function sendViaSes(EmailAccount $account, array $creds, string $to, string $subject, string $html, ?string $text, array $headers = []): void
     {
         $body = [
             'Html' => ['Data' => $html, 'Charset' => 'UTF-8'],
@@ -429,16 +459,26 @@ class EmailAccountMailerService
             $body['Text'] = ['Data' => $text, 'Charset' => 'UTF-8'];
         }
 
+        $simple = [
+            'Subject' => ['Data' => $subject, 'Charset' => 'UTF-8'],
+            'Body' => $body,
+        ];
+
+        if ($headers !== []) {
+            $simple['Headers'] = array_values(array_map(
+                static fn ($k, $v) => ['Name' => (string) $k, 'Value' => (string) $v],
+                array_keys($headers),
+                array_values($headers)
+            ));
+        }
+
         $payload = [
             'FromEmailAddress' => $this->formatFromHeader($account),
             'Destination' => [
                 'ToAddresses' => [$to],
             ],
             'Content' => [
-                'Simple' => [
-                    'Subject' => ['Data' => $subject, 'Charset' => 'UTF-8'],
-                    'Body' => $body,
-                ],
+                'Simple' => $simple,
             ],
         ];
 

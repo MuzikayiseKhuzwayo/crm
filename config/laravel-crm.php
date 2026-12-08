@@ -399,4 +399,17 @@ return [
         ],
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Optional Peer-to-Peer Email Warmup
+    |--------------------------------------------------------------------------
+    |
+    | When enabled, `laravelcrm:email-warmup-tick` pairs active warmup-enabled
+    | mailboxes and sends low-volume check-in emails tagged with
+    | `X-CRM-Warmup: 1`, strictly respecting each mailbox's warmup governor cap.
+    |
+    */
+
+    'email_peer_warmup_enabled' => env('LARAVEL_CRM_EMAIL_PEER_WARMUP_ENABLED', false),
+
 ];

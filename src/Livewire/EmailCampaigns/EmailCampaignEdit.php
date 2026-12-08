@@ -9,6 +9,10 @@ use VentureDrake\LaravelCrm\Mail\EmailCampaignMessage;
 use VentureDrake\LaravelCrm\Models\EmailAccount;
 use VentureDrake\LaravelCrm\Models\EmailCampaign;
 use VentureDrake\LaravelCrm\Models\EmailTemplate;
+use VentureDrake\LaravelCrm\Models\Label;
+use VentureDrake\LaravelCrm\Models\LeadSource;
+use VentureDrake\LaravelCrm\Models\Organization;
+use VentureDrake\LaravelCrm\Models\PipelineStage;
 use VentureDrake\LaravelCrm\Services\EmailCampaignService;
 
 class EmailCampaignEdit extends Component
@@ -31,6 +35,20 @@ class EmailCampaignEdit extends Component
 
     public ?string $body = null;
 
+    public string $audience_mode = 'all';
+
+    /** @var array<int, int|string> */
+    public array $label_ids = [];
+
+    /** @var array<int, int|string> */
+    public array $lead_source_ids = [];
+
+    /** @var array<int, int|string> */
+    public array $pipeline_stage_ids = [];
+
+    /** @var array<int, int|string> */
+    public array $organization_ids = [];
+
     public bool $showPreview = false;
 
     public string $previewHtml = '';
@@ -51,6 +69,20 @@ class EmailCampaignEdit extends Component
         $this->subject = $campaign->subject;
         $this->preview_text = $campaign->preview_text;
         $this->body = $campaign->body;
+
+        $filters = is_array($campaign->audience_filters) ? $campaign->audience_filters : null;
+        if ($filters !== null) {
+            $this->label_ids = array_values(array_map('intval', $filters['label_ids'] ?? []));
+            $this->lead_source_ids = array_values(array_map('intval', $filters['lead_source_ids'] ?? []));
+            $this->pipeline_stage_ids = array_values(array_map('intval', $filters['pipeline_stage_ids'] ?? []));
+            $this->organization_ids = array_values(array_map('intval', $filters['organization_ids'] ?? []));
+            $this->audience_mode = (
+                $this->label_ids !== []
+                || $this->lead_source_ids !== []
+                || $this->pipeline_stage_ids !== []
+                || $this->organization_ids !== []
+            ) ? 'filtered' : 'all';
+        }
     }
 
     protected function rules(): array
@@ -62,6 +94,11 @@ class EmailCampaignEdit extends Component
             'body' => 'required|string',
             'email_account_id' => 'nullable|integer',
             'rotation_enabled' => 'boolean',
+            'audience_mode' => 'required|in:all,filtered',
+            'label_ids' => 'array',
+            'lead_source_ids' => 'array',
+            'pipeline_stage_ids' => 'array',
+            'organization_ids' => 'array',
         ];
     }
 
@@ -113,6 +150,7 @@ class EmailCampaignEdit extends Component
             'email_template_id' => $this->email_template_id,
             'email_account_id' => $this->rotation_enabled ? null : $this->email_account_id,
             'rotation_enabled' => $this->rotation_enabled,
+            'audience_filters' => $this->buildAudienceFilters(),
         ], $this->campaign);
 
         $this->success(
@@ -131,12 +169,38 @@ class EmailCampaignEdit extends Component
         $this->showPreview = true;
     }
 
+    /**
+     * @return array<string, mixed>|null
+     */
+    protected function buildAudienceFilters(): ?array
+    {
+        if ($this->audience_mode !== 'filtered') {
+            return null;
+        }
+
+        return [
+            'mode' => 'filtered',
+            'label_ids' => $this->label_ids,
+            'lead_source_ids' => $this->lead_source_ids,
+            'pipeline_stage_ids' => $this->pipeline_stage_ids,
+            'organization_ids' => $this->organization_ids,
+        ];
+    }
+
     public function render()
     {
         return view('laravel-crm::livewire.email-campaigns.email-campaign-edit', [
             'templates' => $this->templates(),
             'emailAccounts' => $this->emailAccounts(),
             'placeholders' => EmailCampaignMessage::availablePlaceholders(),
+            'labels' => Label::orderBy('name')->get()->map(fn (Label $l) => ['id' => $l->id, 'name' => $l->name])->values()->all(),
+            'leadSources' => LeadSource::orderBy('name')->get()->map(fn (LeadSource $s) => ['id' => $s->id, 'name' => $s->name])->values()->all(),
+            'pipelineStages' => PipelineStage::with('pipeline')->orderBy('pipeline_id')->orderBy('order')->get()->map(fn (PipelineStage $ps) => [
+                'id' => $ps->id,
+                'name' => ($ps->pipeline ? $ps->pipeline->name.' · ' : '').$ps->name,
+            ])->values()->all(),
+            'organizations' => Organization::all()->map(fn (Organization $o) => ['id' => $o->id, 'name' => $o->name])->sortBy('name')->values()->all(),
+            'matchedRecipientsCount' => app(EmailCampaignService::class)->countMatchingRecipients($this->buildAudienceFilters()),
         ]);
     }
 }

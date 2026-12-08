@@ -9,6 +9,10 @@ use VentureDrake\LaravelCrm\Mail\EmailCampaignMessage;
 use VentureDrake\LaravelCrm\Models\EmailAccount;
 use VentureDrake\LaravelCrm\Models\EmailCampaign;
 use VentureDrake\LaravelCrm\Models\EmailTemplate;
+use VentureDrake\LaravelCrm\Models\Label;
+use VentureDrake\LaravelCrm\Models\LeadSource;
+use VentureDrake\LaravelCrm\Models\Organization;
+use VentureDrake\LaravelCrm\Models\PipelineStage;
 use VentureDrake\LaravelCrm\Services\EmailCampaignService;
 
 class EmailCampaignCreate extends Component
@@ -33,6 +37,20 @@ class EmailCampaignCreate extends Component
 
     public ?string $scheduled_at = null;
 
+    public string $audience_mode = 'all';
+
+    /** @var array<int, int|string> */
+    public array $label_ids = [];
+
+    /** @var array<int, int|string> */
+    public array $lead_source_ids = [];
+
+    /** @var array<int, int|string> */
+    public array $pipeline_stage_ids = [];
+
+    /** @var array<int, int|string> */
+    public array $organization_ids = [];
+
     public bool $showPreview = false;
 
     public string $previewHtml = '';
@@ -48,6 +66,11 @@ class EmailCampaignCreate extends Component
             'rotation_enabled' => 'boolean',
             'send_mode' => 'required|in:now,schedule',
             'scheduled_at' => 'required_if:send_mode,schedule|nullable|date|after:now',
+            'audience_mode' => 'required|in:all,filtered',
+            'label_ids' => 'array',
+            'lead_source_ids' => 'array',
+            'pipeline_stage_ids' => 'array',
+            'organization_ids' => 'array',
         ];
     }
 
@@ -99,6 +122,7 @@ class EmailCampaignCreate extends Component
             'email_template_id' => $this->email_template_id,
             'email_account_id' => $this->rotation_enabled ? null : $this->email_account_id,
             'rotation_enabled' => $this->rotation_enabled,
+            'audience_filters' => $this->buildAudienceFilters(),
         ]);
 
         $service->schedule($campaign, $this->send_mode === 'schedule' ? $this->scheduled_at : null);
@@ -118,12 +142,38 @@ class EmailCampaignCreate extends Component
         $this->showPreview = true;
     }
 
+    /**
+     * @return array<string, mixed>|null
+     */
+    protected function buildAudienceFilters(): ?array
+    {
+        if ($this->audience_mode !== 'filtered') {
+            return null;
+        }
+
+        return [
+            'mode' => 'filtered',
+            'label_ids' => $this->label_ids,
+            'lead_source_ids' => $this->lead_source_ids,
+            'pipeline_stage_ids' => $this->pipeline_stage_ids,
+            'organization_ids' => $this->organization_ids,
+        ];
+    }
+
     public function render()
     {
         return view('laravel-crm::livewire.email-campaigns.email-campaign-create', [
             'templates' => $this->templates(),
             'emailAccounts' => $this->emailAccounts(),
             'placeholders' => EmailCampaignMessage::availablePlaceholders(),
+            'labels' => Label::orderBy('name')->get()->map(fn (Label $l) => ['id' => $l->id, 'name' => $l->name])->values()->all(),
+            'leadSources' => LeadSource::orderBy('name')->get()->map(fn (LeadSource $s) => ['id' => $s->id, 'name' => $s->name])->values()->all(),
+            'pipelineStages' => PipelineStage::with('pipeline')->orderBy('pipeline_id')->orderBy('order')->get()->map(fn (PipelineStage $ps) => [
+                'id' => $ps->id,
+                'name' => ($ps->pipeline ? $ps->pipeline->name.' · ' : '').$ps->name,
+            ])->values()->all(),
+            'organizations' => Organization::all()->map(fn (Organization $o) => ['id' => $o->id, 'name' => $o->name])->sortBy('name')->values()->all(),
+            'matchedRecipientsCount' => app(EmailCampaignService::class)->countMatchingRecipients($this->buildAudienceFilters()),
         ]);
     }
 }
