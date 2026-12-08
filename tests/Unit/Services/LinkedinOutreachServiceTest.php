@@ -294,6 +294,37 @@ test('failTask handles already_connected fast-forward, pending_invite, skip code
             ->and($rSkip->fresh()->last_error_code)->toBe($code);
     }
 
+    // 3b. LinkedIn post-accept cannot_message retries with backoff before marking skipped
+    $rPostAccept = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/post-accept-lag',
+        'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+        'current_step' => 1,
+        'connect_sent_at' => $now->copy()->subHour(),
+        'connected_at' => $now->copy()->subMinute(),
+        'lease_token' => 'tok-lag-1',
+        'lease_expires_at' => $now->copy()->addMinutes(5),
+    ]);
+
+    $service->failTask($rPostAccept, 'tok-lag-1', 'cannot_message', 'Not a 1st-degree connection yet.');
+    $rPostAccept->refresh();
+    expect($rPostAccept->status)->toBe(LinkedinCampaignRecipient::STATUS_CONNECTED)
+        ->and($rPostAccept->attempt_count)->toBe(1)
+        ->and($rPostAccept->next_action_at->isAfter($now))->toBeTrue();
+
+    $rPostAccept->update(['status' => LinkedinCampaignRecipient::STATUS_LEASED, 'lease_token' => 'tok-lag-2']);
+    $service->failTask($rPostAccept, 'tok-lag-2', 'cannot_message', 'Not a 1st-degree connection yet.');
+    $rPostAccept->refresh();
+    expect($rPostAccept->status)->toBe(LinkedinCampaignRecipient::STATUS_CONNECTED)
+        ->and($rPostAccept->attempt_count)->toBe(2);
+
+    $rPostAccept->update(['status' => LinkedinCampaignRecipient::STATUS_LEASED, 'lease_token' => 'tok-lag-3']);
+    $service->failTask($rPostAccept, 'tok-lag-3', 'cannot_message', 'Not a 1st-degree connection yet.');
+    $rPostAccept->refresh();
+    expect($rPostAccept->status)->toBe(LinkedinCampaignRecipient::STATUS_SKIPPED)
+        ->and($rPostAccept->last_error_code)->toBe('cannot_message');
+
     // 4. transient_dom_error retries twice with backoff, then marks failed on 3rd attempt
     $rTransient = LinkedinCampaignRecipient::create([
         'team_id' => 1,

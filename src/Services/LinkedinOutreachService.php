@@ -1182,6 +1182,29 @@ class LinkedinOutreachService
                 return;
             }
 
+            $isPostAcceptLinkedinCannotMessage = $code === 'cannot_message'
+                && $campaign->effectivePlatform() === LinkedinCampaign::PLATFORM_LINKEDIN
+                && $recipient->connected_at !== null
+                && (int) $recipient->current_step >= 1;
+
+            if ($isPostAcceptLinkedinCannotMessage) {
+                $attempts = (int) $recipient->attempt_count + 1;
+
+                if ($attempts < self::MAX_TRANSIENT_ATTEMPTS) {
+                    $backoffMinutes = 5 * (2 ** ($attempts - 1));
+
+                    $recipient->update(array_merge($clearLease, [
+                        'status' => $this->resolveReclaimStatus($recipient),
+                        'attempt_count' => $attempts,
+                        'next_action_at' => $now->copy()->addMinutes($backoffMinutes),
+                        'last_error_code' => $code,
+                        'last_error_message' => $errorMessage,
+                    ]));
+
+                    return;
+                }
+            }
+
             if (in_array($code, self::SKIP_ERROR_CODES, true)) {
                 $recipient->update(array_merge($clearLease, [
                     'status' => LinkedinCampaignRecipient::STATUS_SKIPPED,
