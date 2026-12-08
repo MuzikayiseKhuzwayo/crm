@@ -728,6 +728,16 @@
                                             >
                                                 Discard
                                             </button>
+                                            @if($draft->lead_id)
+                                                <button
+                                                    type="button"
+                                                    wire:click="$dispatch('open-pre-call-booking-modal', { leadId: {{ (int) $draft->lead_id }}, prefillContext: @js($draft->inbound_text) })"
+                                                    aria-label="Book Call and Arm Pre-Call Comms for {{ $prospectName }}"
+                                                    class="btn btn-xs btn-outline border-sky-700 text-sky-800 hover:bg-sky-700 hover:text-white [[data-theme=dark]_&]:border-sky-400 [[data-theme=dark]_&]:text-sky-300"
+                                                >
+                                                    Book Call &amp; Arm Comms
+                                                </button>
+                                            @endif
                                         </div>
                                     </div>
                                 @elseif($draft->draft_text)
@@ -849,4 +859,6 @@
             @endif
         </div>
     @endif
+
+    <livewire:crm-pre-call-booking-modal :show-bookings-panel="false" />
 </div>

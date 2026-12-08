@@ -17,6 +17,7 @@ use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachAssetController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachIngestController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachPostController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachReplyDraftController;
+use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\PreCallBookingController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\PersonController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\ProductController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\PurchaseOrderController;
@@ -172,6 +173,16 @@ Route::middleware(['auth:sanctum', 'crm-api', 'laravel-crm.api.team'])->group(fu
         ->name('laravel-crm.api.v2.outreach.reply_drafts.escalate');
     Route::post('outreach/reply-drafts/{draft}/discard', [OutreachReplyDraftController::class, 'discard'])
         ->name('laravel-crm.api.v2.outreach.reply_drafts.discard');
+
+    // Pre-Call Show-Up & Indoctrination Sequence APIs
+    Route::get('outreach/precall-bookings', [PreCallBookingController::class, 'index'])
+        ->name('laravel-crm.api.v2.outreach.precall_bookings.index');
+    Route::post('outreach/precall-bookings', [PreCallBookingController::class, 'store'])
+        ->name('laravel-crm.api.v2.outreach.precall_bookings.store');
+    Route::patch('outreach/precall-bookings/{booking}/reschedule', [PreCallBookingController::class, 'reschedule'])
+        ->name('laravel-crm.api.v2.outreach.precall_bookings.reschedule');
+    Route::post('outreach/precall-bookings/{booking}/cancel', [PreCallBookingController::class, 'cancel'])
+        ->name('laravel-crm.api.v2.outreach.precall_bookings.cancel');
 
     // Multi-Platform Lead Ingest & Campaign Provisioning APIs
     Route::get('outreach/metadata', [OutreachIngestController::class, 'metadata'])

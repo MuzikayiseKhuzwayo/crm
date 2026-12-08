@@ -412,4 +412,33 @@ return [
 
     'email_peer_warmup_enabled' => env('LARAVEL_CRM_EMAIL_PEER_WARMUP_ENABLED', false),
 
+    /*
+    |--------------------------------------------------------------------------
+    | Pre-Call Show-Up & Indoctrination Sequence Engine
+    |--------------------------------------------------------------------------
+    |
+    | Defaults for CRM-native 4-touchpoint pre-call comms (T-7d, T-24h,
+    | Day-Of Morning, T-15m), optional PDF collateral attachment, sender
+    | identity, and optional IMAP Sent folder archiving.
+    |
+    */
+
+    'pre_call' => [
+        'default_briefing_url' => env('LARAVEL_CRM_PRE_CALL_BRIEFING_URL', 'https://techfusion-ventures.xyz/briefing'),
+        'default_pdf_path' => env('LARAVEL_CRM_PRE_CALL_PDF_PATH', ''),
+        'default_timezone' => env('LARAVEL_CRM_PRE_CALL_TIMEZONE', 'Africa/Johannesburg'),
+        'sender_name' => env('LARAVEL_CRM_PRE_CALL_SENDER_NAME', 'Muzikayise Khuzwayo'),
+        'sender_short_name' => env('LARAVEL_CRM_PRE_CALL_SENDER_SHORT_NAME', 'Muzi'),
+        'sender_title' => env('LARAVEL_CRM_PRE_CALL_SENDER_TITLE', 'Founder, Techfusion Automata'),
+        'sender_email' => env('LARAVEL_CRM_PRE_CALL_SENDER_EMAIL', env('MAIL_FROM_ADDRESS', '')),
+        'mailer' => env('LARAVEL_CRM_PRE_CALL_MAILER', null),
+        'use_llm_context_polish' => (bool) env('LARAVEL_CRM_PRE_CALL_USE_LLM', false),
+        'imap_archive_enabled' => (bool) env('LARAVEL_CRM_PRE_CALL_IMAP_ARCHIVE', false),
+        'imap_host' => env('LARAVEL_CRM_PRE_CALL_IMAP_HOST', 'mail.privateemail.com'),
+        'imap_port' => (int) env('LARAVEL_CRM_PRE_CALL_IMAP_PORT', 993),
+        'imap_mailbox' => env('LARAVEL_CRM_PRE_CALL_IMAP_MAILBOX', 'Sent'),
+        'imap_username' => env('LARAVEL_CRM_PRE_CALL_IMAP_USERNAME', env('MAIL_USERNAME', '')),
+        'imap_password' => env('LARAVEL_CRM_PRE_CALL_IMAP_PASSWORD', env('MAIL_PASSWORD', '')),
+    ],
+
 ];

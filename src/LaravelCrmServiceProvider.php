@@ -22,6 +22,7 @@ use Illuminate\Support\Facades\View;
 use Illuminate\Support\ServiceProvider;
 use Livewire\Livewire;
 use VentureDrake\LaravelCrm\Console\Commands\IssueApiToken;
+use VentureDrake\LaravelCrm\Console\DispatchPreCallTouchpoints;
 use VentureDrake\LaravelCrm\Console\EmailHealthCheck;
 use VentureDrake\LaravelCrm\Console\EmailWarmupTick;
 use VentureDrake\LaravelCrm\Console\LaravelCrmAddressTypes;
@@ -221,6 +222,7 @@ use VentureDrake\LaravelCrm\Livewire\People\PersonShow;
 use VentureDrake\LaravelCrm\Livewire\Portal\Features\PublicFeatureBoard;
 use VentureDrake\LaravelCrm\Livewire\Portal\Features\PublicFeatureShow;
 use VentureDrake\LaravelCrm\Livewire\Portal\Features\PublicFeatureSubmit;
+use VentureDrake\LaravelCrm\Livewire\PreCall\PreCallBookingModal;
 use VentureDrake\LaravelCrm\Livewire\Products\ProductCreate;
 use VentureDrake\LaravelCrm\Livewire\Products\ProductEdit;
 use VentureDrake\LaravelCrm\Livewire\Products\ProductIndex;
@@ -990,6 +992,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
                 LaravelCrmV2::class,
                 LaravelCrmSampleData::class,
                 LaravelCrmEmailCampaignsDispatch::class,
+                DispatchPreCallTouchpoints::class,
                 EmailHealthCheck::class,
                 EmailWarmupTick::class,
                 LaravelCrmSmsCampaignsDispatch::class,
@@ -1140,6 +1143,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
         Livewire::component('crm-linkedin-campaign-edit', LinkedinCampaignEdit::class);
         Livewire::component('crm-linkedin-campaign-show', LinkedinCampaignShow::class);
         Livewire::component('crm-outreach-analytics', OutreachAnalytics::class);
+        Livewire::component('crm-pre-call-booking-modal', PreCallBookingModal::class);
         Livewire::component('crm-linkedin-template-index', LinkedinTemplateIndex::class);
         Livewire::component('crm-linkedin-template-create', LinkedinTemplateCreate::class);
         Livewire::component('crm-linkedin-template-edit', LinkedinTemplateEdit::class);
@@ -1304,6 +1308,11 @@ class LaravelCrmServiceProvider extends ServiceProvider
                 $schedule->command('laravelcrm:email-campaigns-dispatch')
                     ->name('laravelCrmEmailCampaignsDispatch')
                     ->everyMinute()
+                    ->withoutOverlapping();
+
+                $schedule->command('crm:dispatch-precall-touchpoints')
+                    ->name('laravelCrmDispatchPreCallTouchpoints')
+                    ->everyFiveMinutes()
                     ->withoutOverlapping();
 
                 $schedule->command('laravelcrm:sms-campaigns-dispatch')

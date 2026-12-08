@@ -208,6 +208,11 @@ class Lead extends Model
         return $this->belongsTo(PipelineStage::class);
     }
 
+    public function preCallBookings()
+    {
+        return $this->hasMany(PreCallBooking::class, 'lead_id')->orderByDesc('meeting_at');
+    }
+
     /**
      * Get the company-level outreach intelligence summary for this lead.
      */

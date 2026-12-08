@@ -11,6 +11,17 @@
         {{-- ACTIONS --}}
         <x-slot:actions>
             <x-mary-button label="{{ ucfirst(__('laravel-crm::lang.back_to_leads')) }}" link="{{ url(route('laravel-crm.leads.index')) }}" icon="fas.angle-double-left" class="btn-sm btn-outline" responsive />
+            @can('edit crm leads')
+                <button
+                    type="button"
+                    wire:click="$dispatch('open-pre-call-booking-modal', { leadId: {{ $lead->id }} })"
+                    aria-label="Book Call and Arm Pre-Call Comms for {{ $lead->title }}"
+                    class="btn btn-sm bg-emerald-700 text-white border-emerald-700 hover:bg-emerald-800"
+                >
+                    <x-mary-icon name="o-calendar-days" class="w-4 h-4 shrink-0" />
+                    <span>Book Call &amp; Arm Comms</span>
+                </button>
+            @endcan
             @hasdealsenabled
             @can('edit crm leads')
                 | <x-mary-button label="{{ ucfirst(__('laravel-crm::lang.convert')) }}" link="{{ route('laravel-crm.deals.create', ['model' => 'lead', 'id' => $lead->id]) }}" class="btn-sm btn-success text-white" responsive  />
@@ -26,6 +37,9 @@
             @endcan
         </x-slot:actions>
     </x-crm-header>
+
+    {{-- PRE-CALL SHOW-UP & INDOCTRINATION SEQUENCE PANEL + MODAL --}}
+    <livewire:crm-pre-call-booking-modal :lead="$lead" />
 
     {{-- ACCOUNT OUTREACH INTELLIGENCE & COLLISION BANNER --}}
     @php

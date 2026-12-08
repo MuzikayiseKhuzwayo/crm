@@ -38,6 +38,7 @@ class LeadShow extends Component
     #[On('task-completed')]
     #[On('task-updated')]
     #[On('lead-relay-updated')]
+    #[On('pre-call-booking-armed')]
     public function onTaskCompleted(): void
     {
         $this->lead->refresh();
