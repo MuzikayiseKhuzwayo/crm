@@ -5,9 +5,12 @@ namespace VentureDrake\LaravelCrm\Livewire\SmsCampaigns;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Livewire\Component;
 use Mary\Traits\Toast;
+use VentureDrake\LaravelCrm\Models\Label;
+use VentureDrake\LaravelCrm\Models\LeadSource;
+use VentureDrake\LaravelCrm\Models\Organization;
 use VentureDrake\LaravelCrm\Models\SmsCampaign;
 use VentureDrake\LaravelCrm\Models\SmsTemplate;
-use VentureDrake\LaravelCrm\Services\ClickSendService;
+use VentureDrake\LaravelCrm\Services\Sms\SmsManager;
 use VentureDrake\LaravelCrm\Services\SmsCampaignService;
 use VentureDrake\LaravelCrm\Sms\SmsCampaignMessage;
 
@@ -28,13 +31,24 @@ class SmsCampaignCreate extends Component
 
     public ?string $scheduled_at = null;
 
+    public string $audience_mode = 'all';
+
+    /** @var array<int, int|string> */
+    public array $label_ids = [];
+
+    /** @var array<int, int|string> */
+    public array $lead_source_ids = [];
+
+    /** @var array<int, int|string> */
+    public array $organization_ids = [];
+
     public bool $showPreview = false;
 
     public string $previewText = '';
 
-    public function mount(ClickSendService $clickSend): void
+    public function mount(SmsManager $smsManager): void
     {
-        $this->from = $clickSend->defaultFrom();
+        $this->from = $smsManager->defaultFrom();
     }
 
     protected function rules(): array
@@ -45,6 +59,10 @@ class SmsCampaignCreate extends Component
             'body' => 'required|string|max:1530',
             'send_mode' => 'required|in:now,schedule',
             'scheduled_at' => 'required_if:send_mode,schedule|nullable|date|after:now',
+            'audience_mode' => 'required|in:all,filtered',
+            'label_ids' => 'array',
+            'lead_source_ids' => 'array',
+            'organization_ids' => 'array',
         ];
     }
 
@@ -77,6 +95,7 @@ class SmsCampaignCreate extends Component
             'from' => $this->from,
             'body' => $this->body,
             'sms_template_id' => $this->sms_template_id,
+            'audience_filters' => $this->buildAudienceFilters(),
         ]);
 
         $service->schedule($campaign, $this->send_mode === 'schedule' ? $this->scheduled_at : null);
@@ -98,11 +117,32 @@ class SmsCampaignCreate extends Component
         return SmsCampaignMessage::segmentCount($this->body ?? '');
     }
 
-    public function render()
+    /**
+     * @return array<string, mixed>|null
+     */
+    protected function buildAudienceFilters(): ?array
+    {
+        if ($this->audience_mode !== 'filtered') {
+            return null;
+        }
+
+        return [
+            'mode' => 'filtered',
+            'label_ids' => $this->label_ids,
+            'lead_source_ids' => $this->lead_source_ids,
+            'organization_ids' => $this->organization_ids,
+        ];
+    }
+
+    public function render(SmsCampaignService $service)
     {
         return view('laravel-crm::livewire.sms-campaigns.sms-campaign-create', [
             'templates' => $this->templates(),
             'placeholders' => SmsCampaignMessage::availablePlaceholders(),
+            'labels' => Label::orderBy('name')->get()->map(fn (Label $l) => ['id' => $l->id, 'name' => $l->name])->values()->all(),
+            'leadSources' => LeadSource::orderBy('name')->get()->map(fn (LeadSource $s) => ['id' => $s->id, 'name' => $s->name])->values()->all(),
+            'organizations' => Organization::all()->map(fn (Organization $o) => ['id' => $o->id, 'name' => $o->name])->sortBy('name')->values()->all(),
+            'matchedRecipientsCount' => $service->countMatchingRecipients($this->buildAudienceFilters()),
         ]);
     }
 }

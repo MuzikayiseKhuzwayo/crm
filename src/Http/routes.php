@@ -4,7 +4,7 @@ use Dcblogdev\Xero\Facades\Xero;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\View;
 use VentureDrake\LaravelCrm\Http\Middleware\HasCrmAccess;
-use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\ClickSend\ClickSendConnect;
+use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\Sms\SmsProviderConnect;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\Xero\XeroConnect;
 use VentureDrake\LaravelCrm\Support\XeroIntegration;
 
@@ -1667,8 +1667,14 @@ Route::group(['prefix' => 'integrations', 'middleware' => 'auth.laravel-crm'], f
         })->name('laravel-crm.integrations.xero.disconnect');
     });
 
+    Route::group(['prefix' => 'sms'], function () {
+        Route::get('', SmsProviderConnect::class)->name('laravel-crm.integrations.sms');
+    });
+
     Route::group(['prefix' => 'clicksend'], function () {
-        Route::get('', ClickSendConnect::class)->name('laravel-crm.integrations.clicksend');
+        Route::get('', function () {
+            return redirect(route('laravel-crm.integrations.sms'));
+        })->name('laravel-crm.integrations.clicksend');
     });
 });
 

@@ -3,9 +3,11 @@
 namespace VentureDrake\LaravelCrm\Services;
 
 use Carbon\Carbon;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Str;
 use Ramsey\Uuid\Uuid;
 use VentureDrake\LaravelCrm\Jobs\MaterialiseSmsCampaignRecipients;
+use VentureDrake\LaravelCrm\Models\Label;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\Phone;
 use VentureDrake\LaravelCrm\Models\SmsCampaign;
@@ -27,6 +29,7 @@ class SmsCampaignService
             'body' => $data['body'],
             'from' => $data['from'] ?? null,
             'sms_template_id' => $data['sms_template_id'] ?? null,
+            'audience_filters' => $this->normalizeAudienceFilters($data['audience_filters'] ?? null),
             'status' => 'draft',
             'user_owner_id' => auth()->user()->id ?? null,
         ]);
@@ -43,6 +46,7 @@ class SmsCampaignService
             'body' => $data['body'],
             'from' => $data['from'] ?? null,
             'sms_template_id' => $data['sms_template_id'] ?? null,
+            'audience_filters' => $this->normalizeAudienceFilters($data['audience_filters'] ?? null),
         ]);
 
         return $campaign;
@@ -87,6 +91,106 @@ class SmsCampaignService
         return $campaign;
     }
 
+    /**
+     * Normalize audience filter payload. Returns null when targeting all subscribed contacts.
+     *
+     * @param  array<string, mixed>|null  $filters
+     * @return array{label_ids: array<int, int>, lead_source_ids: array<int, int>, organization_ids: array<int, int>}|null
+     */
+    public function normalizeAudienceFilters(?array $filters): ?array
+    {
+        if (! is_array($filters) || ($filters['mode'] ?? null) === 'all') {
+            return null;
+        }
+
+        $normalizeIds = static fn ($ids): array => array_values(array_unique(array_filter(
+            array_map('intval', is_array($ids) ? $ids : []),
+            static fn (int $id): bool => $id > 0
+        )));
+
+        $labelIds = $normalizeIds($filters['label_ids'] ?? []);
+        $leadSourceIds = $normalizeIds($filters['lead_source_ids'] ?? []);
+        $organizationIds = $normalizeIds($filters['organization_ids'] ?? []);
+
+        if ($labelIds === [] && $leadSourceIds === [] && $organizationIds === []) {
+            return null;
+        }
+
+        return [
+            'label_ids' => $labelIds,
+            'lead_source_ids' => $leadSourceIds,
+            'organization_ids' => $organizationIds,
+        ];
+    }
+
+    /**
+     * Build the base query for subscribed person phones matching optional audience filters.
+     *
+     * @param  array<string, mixed>|null  $filters
+     */
+    public function eligiblePhonesQuery(?array $filters = null): Builder
+    {
+        $query = Phone::query()
+            ->where('subscribed', true)
+            ->where('phoneable_type', Person::class)
+            ->whereNotNull('number');
+
+        $normalized = $this->normalizeAudienceFilters($filters);
+
+        if ($normalized === null) {
+            return $query;
+        }
+
+        $labelTable = (new Label)->getTable();
+        $personQuery = Person::query()->select('id');
+
+        if ($normalized['label_ids'] !== []) {
+            $labelIds = $normalized['label_ids'];
+            $personQuery->where(function (Builder $q) use ($labelIds, $labelTable) {
+                $q->whereHas('labels', fn (Builder $lq) => $lq->whereIn($labelTable.'.id', $labelIds))
+                    ->orWhereHas('leads.labels', fn (Builder $lq) => $lq->whereIn($labelTable.'.id', $labelIds));
+            });
+        }
+
+        if ($normalized['lead_source_ids'] !== []) {
+            $leadSourceIds = $normalized['lead_source_ids'];
+            $personQuery->whereHas('leads', fn (Builder $lq) => $lq->whereIn('lead_source_id', $leadSourceIds));
+        }
+
+        if ($normalized['organization_ids'] !== []) {
+            $organizationIds = $normalized['organization_ids'];
+            $personQuery->where(function (Builder $q) use ($organizationIds) {
+                $q->whereIn('organization_id', $organizationIds)
+                    ->orWhereHas('leads', fn (Builder $lq) => $lq->whereIn('organization_id', $organizationIds));
+            });
+        }
+
+        return $query->whereIn('phoneable_id', $personQuery);
+    }
+
+    /**
+     * Count unique normalized subscribed phone numbers matching the given audience filters.
+     *
+     * @param  array<string, mixed>|null  $filters
+     */
+    public function countMatchingRecipients(?array $filters = null): int
+    {
+        $seen = [];
+
+        $this->eligiblePhonesQuery($filters)
+            ->chunkById(500, function ($phones) use (&$seen) {
+                foreach ($phones as $phone) {
+                    $number = $this->normalize((string) $phone->number);
+
+                    if ($number !== '') {
+                        $seen[$number] = true;
+                    }
+                }
+            });
+
+        return count($seen);
+    }
+
     public function materialiseRecipients(SmsCampaign $campaign): int
     {
         $seen = [];
@@ -106,10 +210,7 @@ class SmsCampaignService
             $rows = [];
         };
 
-        Phone::query()
-            ->where('subscribed', true)
-            ->where('phoneable_type', Person::class)
-            ->whereNotNull('number')
+        $this->eligiblePhonesQuery($campaign->audience_filters)
             ->chunkById(500, function ($phones) use ($campaign, &$seen, &$rows, $flush, $now) {
                 foreach ($phones as $phone) {
                     $number = $this->normalize((string) $phone->number);

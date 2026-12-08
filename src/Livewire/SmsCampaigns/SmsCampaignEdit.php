@@ -5,6 +5,9 @@ namespace VentureDrake\LaravelCrm\Livewire\SmsCampaigns;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Livewire\Component;
 use Mary\Traits\Toast;
+use VentureDrake\LaravelCrm\Models\Label;
+use VentureDrake\LaravelCrm\Models\LeadSource;
+use VentureDrake\LaravelCrm\Models\Organization;
 use VentureDrake\LaravelCrm\Models\SmsCampaign;
 use VentureDrake\LaravelCrm\Models\SmsTemplate;
 use VentureDrake\LaravelCrm\Services\SmsCampaignService;
@@ -25,6 +28,17 @@ class SmsCampaignEdit extends Component
 
     public ?string $body = null;
 
+    public string $audience_mode = 'all';
+
+    /** @var array<int, int|string> */
+    public array $label_ids = [];
+
+    /** @var array<int, int|string> */
+    public array $lead_source_ids = [];
+
+    /** @var array<int, int|string> */
+    public array $organization_ids = [];
+
     public bool $showPreview = false;
 
     public string $previewText = '';
@@ -42,6 +56,16 @@ class SmsCampaignEdit extends Component
         $this->sms_template_id = $campaign->sms_template_id;
         $this->from = $campaign->from;
         $this->body = $campaign->body;
+
+        $filters = is_array($campaign->audience_filters) ? $campaign->audience_filters : null;
+        if ($filters !== null) {
+            $this->label_ids = array_values(array_map('intval', $filters['label_ids'] ?? []));
+            $this->lead_source_ids = array_values(array_map('intval', $filters['lead_source_ids'] ?? []));
+            $this->organization_ids = array_values(array_map('intval', $filters['organization_ids'] ?? []));
+            $this->audience_mode = ($this->label_ids !== [] || $this->lead_source_ids !== [] || $this->organization_ids !== [])
+                ? 'filtered'
+                : 'all';
+        }
     }
 
     protected function rules(): array
@@ -50,6 +74,10 @@ class SmsCampaignEdit extends Component
             'name' => 'required|string|max:255',
             'from' => 'nullable|string|max:32',
             'body' => 'required|string|max:1530',
+            'audience_mode' => 'required|in:all,filtered',
+            'label_ids' => 'array',
+            'lead_source_ids' => 'array',
+            'organization_ids' => 'array',
         ];
     }
 
@@ -82,6 +110,7 @@ class SmsCampaignEdit extends Component
             'from' => $this->from,
             'body' => $this->body,
             'sms_template_id' => $this->sms_template_id,
+            'audience_filters' => $this->buildAudienceFilters(),
         ], $this->campaign);
 
         $this->success(
@@ -101,11 +130,32 @@ class SmsCampaignEdit extends Component
         return SmsCampaignMessage::segmentCount($this->body ?? '');
     }
 
-    public function render()
+    /**
+     * @return array<string, mixed>|null
+     */
+    protected function buildAudienceFilters(): ?array
+    {
+        if ($this->audience_mode !== 'filtered') {
+            return null;
+        }
+
+        return [
+            'mode' => 'filtered',
+            'label_ids' => $this->label_ids,
+            'lead_source_ids' => $this->lead_source_ids,
+            'organization_ids' => $this->organization_ids,
+        ];
+    }
+
+    public function render(SmsCampaignService $service)
     {
         return view('laravel-crm::livewire.sms-campaigns.sms-campaign-edit', [
             'templates' => $this->templates(),
             'placeholders' => SmsCampaignMessage::availablePlaceholders(),
+            'labels' => Label::orderBy('name')->get()->map(fn (Label $l) => ['id' => $l->id, 'name' => $l->name])->values()->all(),
+            'leadSources' => LeadSource::orderBy('name')->get()->map(fn (LeadSource $s) => ['id' => $s->id, 'name' => $s->name])->values()->all(),
+            'organizations' => Organization::all()->map(fn (Organization $o) => ['id' => $o->id, 'name' => $o->name])->sortBy('name')->values()->all(),
+            'matchedRecipientsCount' => $service->countMatchingRecipients($this->buildAudienceFilters()),
         ]);
     }
 }

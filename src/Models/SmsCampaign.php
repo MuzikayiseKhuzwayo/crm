@@ -18,6 +18,7 @@ class SmsCampaign extends Model
     protected $casts = [
         'scheduled_at' => 'datetime',
         'sent_at' => 'datetime',
+        'audience_filters' => 'array',
     ];
 
     protected $searchable = [

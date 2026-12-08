@@ -318,6 +318,9 @@
                         @endcan
                         @can('view crm integrations')
                             <x-mary-menu-item link="{{ url(route('laravel-crm.integrations.xero')) }}" title="{{ ucwords(__('laravel-crm::lang.integrations')) }}" />
+                            @hassmsmarketingenabled
+                                <x-mary-menu-item link="{{ url(route('laravel-crm.integrations.sms')) }}" title="{{ ucwords(__('laravel-crm::lang.sms_provider')) }}" />
+                            @endhassmsmarketingenabled
                         @endcan
                         @haschatenabled
                             @can('manage crm chat widgets')

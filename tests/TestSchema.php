@@ -1216,6 +1216,7 @@ class TestSchema
             $table->text('body')->nullable();
             $table->string('from')->nullable();
             $table->unsignedBigInteger('sms_template_id')->nullable();
+            $table->json('audience_filters')->nullable();
             $table->string('status')->default('draft');
             $table->timestamp('scheduled_at')->nullable();
             $table->string('timezone')->nullable();

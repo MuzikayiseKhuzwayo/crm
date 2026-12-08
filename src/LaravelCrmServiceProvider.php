@@ -257,6 +257,7 @@ use VentureDrake\LaravelCrm\Livewire\Settings\Features\FeatureStatusCreate;
 use VentureDrake\LaravelCrm\Livewire\Settings\Features\FeatureStatusEdit;
 use VentureDrake\LaravelCrm\Livewire\Settings\Features\FeatureStatusIndex;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\ClickSend\ClickSendConnect;
+use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\Sms\SmsProviderConnect;
 use VentureDrake\LaravelCrm\Livewire\Settings\Labels\LabelCreate;
 use VentureDrake\LaravelCrm\Livewire\Settings\Labels\LabelEdit;
 use VentureDrake\LaravelCrm\Livewire\Settings\Labels\LabelIndex;
@@ -1134,6 +1135,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
         Livewire::component('crm-outreach-post-bulk-draft', OutreachPostBulkDraft::class);
         Livewire::component('crm-outreach-brand-voice-manager', OutreachBrandVoiceManager::class);
         Livewire::component('crm-clicksend-connect', ClickSendConnect::class);
+        Livewire::component('crm-sms-provider-connect', SmsProviderConnect::class);
         Livewire::component('crm-deal-index', DealIndex::class);
         Livewire::component('crm-deal-board', DealBoard::class);
         Livewire::component('crm-deal-show', DealShow::class);

@@ -2,6 +2,7 @@
 
 namespace VentureDrake\LaravelCrm\Livewire\SmsCampaigns;
 
+use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -10,7 +11,8 @@ use Livewire\Component;
 use Livewire\WithPagination;
 use Mary\Traits\Toast;
 use VentureDrake\LaravelCrm\Models\SmsCampaign;
-use VentureDrake\LaravelCrm\Services\ClickSendService;
+use VentureDrake\LaravelCrm\Models\SmsCampaignRecipient;
+use VentureDrake\LaravelCrm\Services\Sms\SmsManager;
 
 class SmsCampaignIndex extends Component
 {
@@ -77,13 +79,61 @@ class SmsCampaignIndex extends Component
         }
     }
 
-    public function render(ClickSendService $clickSend)
+    /**
+     * @return array{active_driver: ?string, active_provider_label: string, sms_configured: bool, sent_today: int, delivery_rate: float, opt_outs: int}
+     */
+    public function telemetry(SmsManager $smsManager): array
     {
+        $activeDriver = $smsManager->activeDriverKey();
+        $smsConfigured = $smsManager->isConfigured();
+        $drivers = $smsManager->availableDrivers();
+        $activeProviderLabel = $activeDriver
+            ? ($drivers[$activeDriver] ?? ucfirst($activeDriver))
+            : ucfirst(__('laravel-crm::lang.not_configured'));
+
+        $sentToday = SmsCampaignRecipient::query()
+            ->whereHas('campaign')
+            ->whereIn('status', ['sent', 'delivered'])
+            ->whereDate('sent_at', Carbon::today())
+            ->count();
+
+        $totals = SmsCampaign::query()
+            ->selectRaw('COALESCE(SUM(sent_count), 0) as sent, COALESCE(SUM(delivered_count), 0) as delivered, COALESCE(SUM(failed_count), 0) as failed, COALESCE(SUM(unsubscribes_count), 0) as unsubscribes')
+            ->first();
+
+        $totalSent = (int) ($totals->sent ?? 0);
+        $totalDelivered = (int) ($totals->delivered ?? 0);
+        $totalFailed = (int) ($totals->failed ?? 0);
+        $optOuts = (int) ($totals->unsubscribes ?? 0);
+
+        if ($totalDelivered > 0) {
+            $deliveryRate = round(($totalDelivered / max($totalSent, $totalDelivered)) * 100, 1);
+        } elseif (($totalSent + $totalFailed) > 0) {
+            $deliveryRate = round(($totalSent / ($totalSent + $totalFailed)) * 100, 1);
+        } else {
+            $deliveryRate = 0.0;
+        }
+
+        return [
+            'active_driver' => $activeDriver,
+            'active_provider_label' => $activeProviderLabel,
+            'sms_configured' => $smsConfigured,
+            'sent_today' => $sentToday,
+            'delivery_rate' => $deliveryRate,
+            'opt_outs' => $optOuts,
+        ];
+    }
+
+    public function render(SmsManager $smsManager)
+    {
+        $telemetry = $this->telemetry($smsManager);
+
         return view('laravel-crm::livewire.sms-campaigns.sms-campaign-index', [
             'headers' => $this->headers(),
             'campaigns' => $this->campaigns(),
             'statuses' => $this->statuses(),
-            'clickSendConfigured' => $clickSend->isConfigured(),
+            'smsConfigured' => $telemetry['sms_configured'],
+            'telemetry' => $telemetry,
         ]);
     }
 }

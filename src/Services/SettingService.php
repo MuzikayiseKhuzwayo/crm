@@ -2,14 +2,18 @@
 
 namespace VentureDrake\LaravelCrm\Services;
 
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Schema;
 use VentureDrake\LaravelCrm\Models\Setting;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 
 class SettingService
 {
+    public const ENCRYPTED_PREFIX = 'enc::';
+
     /**
      * Counter appended to every cache key. Bumping it orphans every team's
      * entry at once, which is how forgetCache() invalidates the whole map
@@ -172,7 +176,22 @@ class SettingService
 
     public function get(string $name, $default = null)
     {
-        return Arr::get($this->all(), $name, $default);
+        $value = Arr::get($this->all(), $name, $default);
+
+        if (is_string($value) && str_starts_with($value, self::ENCRYPTED_PREFIX)) {
+            try {
+                return Crypt::decryptString(substr($value, strlen(self::ENCRYPTED_PREFIX)));
+            } catch (DecryptException) {
+                return $default;
+            }
+        }
+
+        return $value;
+    }
+
+    public function setEncrypted(string $name, string $value, $label = null)
+    {
+        return $this->set($name, self::ENCRYPTED_PREFIX.Crypt::encryptString($value), $label);
     }
 
     public function first(string $name)

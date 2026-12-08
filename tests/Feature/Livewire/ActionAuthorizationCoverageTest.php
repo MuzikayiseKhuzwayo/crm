@@ -185,6 +185,8 @@ const GUARDED_WITHOUT_PERSISTENCE_SIGNAL = [
     'OutreachAnalytics::setAiProvider',
     'OutreachPostBulkDraft::saveSelected',
     'PersonImport::startImport',
+    'SmsProviderConnect::sendTestSms',
+    'SmsProviderConnect::verifyConnection',
     'TemplateSettings::save',
     'UserImport::startImport',
 ];
