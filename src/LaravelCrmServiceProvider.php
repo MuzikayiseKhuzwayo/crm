@@ -57,6 +57,7 @@ use VentureDrake\LaravelCrm\Console\LaravelCrmUpgrade;
 use VentureDrake\LaravelCrm\Console\LaravelCrmV2;
 use VentureDrake\LaravelCrm\Console\LaravelCrmXero;
 use VentureDrake\LaravelCrm\Contracts\OutreachCommentDrafterInterface;
+use VentureDrake\LaravelCrm\Contracts\SmsGatewayInterface;
 use VentureDrake\LaravelCrm\Http\Controllers\AgentTelegramWebhookController;
 use VentureDrake\LaravelCrm\Http\Livewire\Components\LiveCall;
 use VentureDrake\LaravelCrm\Http\Livewire\Components\LiveFile;
@@ -486,8 +487,10 @@ use VentureDrake\LaravelCrm\Policies\TaxRatePolicy;
 use VentureDrake\LaravelCrm\Policies\TeamPolicy;
 use VentureDrake\LaravelCrm\Policies\UserPolicy;
 use VentureDrake\LaravelCrm\Services\AccountRelayService;
+use VentureDrake\LaravelCrm\Services\ClickSendService;
 use VentureDrake\LaravelCrm\Services\OutreachCommentDrafter;
 use VentureDrake\LaravelCrm\Services\SettingService;
+use VentureDrake\LaravelCrm\Services\Sms\SmsManager;
 use VentureDrake\LaravelCrm\Services\SystemCheckService;
 use VentureDrake\LaravelCrm\Support\Modules;
 use VentureDrake\LaravelCrm\Support\XeroIntegration;
@@ -1417,6 +1420,19 @@ class LaravelCrmServiceProvider extends ServiceProvider
         });
 
         $this->app->alias('laravel-crm.system-check', SystemCheckService::class);
+
+        $this->app->scoped('laravel-crm.sms', function ($app) {
+            return new SmsManager(
+                $app->make(SettingService::class),
+                $app->make(ClickSendService::class),
+            );
+        });
+
+        $this->app->alias('laravel-crm.sms', SmsManager::class);
+
+        $this->app->bind(SmsGatewayInterface::class, function ($app) {
+            return $app->make(SmsManager::class)->driver();
+        });
 
         $this->app->singleton(AccountRelayService::class, function () {
             return new AccountRelayService;

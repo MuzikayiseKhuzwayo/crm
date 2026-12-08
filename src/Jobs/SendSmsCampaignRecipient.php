@@ -10,7 +10,7 @@ use Illuminate\Queue\SerializesModels;
 use Throwable;
 use VentureDrake\LaravelCrm\Models\SmsCampaign;
 use VentureDrake\LaravelCrm\Models\SmsCampaignRecipient;
-use VentureDrake\LaravelCrm\Services\ClickSendService;
+use VentureDrake\LaravelCrm\Services\Sms\SmsManager;
 use VentureDrake\LaravelCrm\Sms\SmsCampaignMessage;
 
 class SendSmsCampaignRecipient implements ShouldQueue
@@ -30,7 +30,7 @@ class SendSmsCampaignRecipient implements ShouldQueue
         $this->onQueue('sms');
     }
 
-    public function handle(ClickSendService $clickSend): void
+    public function handle(SmsManager $smsManager): void
     {
         $recipient = $this->recipient->fresh();
 
@@ -59,31 +59,38 @@ class SendSmsCampaignRecipient implements ShouldQueue
         $campaign = $recipient->campaign;
 
         $from = $campaign->from
-            ?: $clickSend->defaultFrom();
+            ?: $smsManager->defaultFrom();
 
         $body = SmsCampaignMessage::renderBody($recipient);
 
-        $result = $clickSend->sendSms(
+        $result = $smsManager->send(
             (string) $recipient->phone->number,
             $body,
             $from,
-            $recipient->tracking_token,
+            ['custom_string' => $recipient->tracking_token],
         );
 
-        if ($result['ok']) {
-            $recipient->update([
+        $providerAttributes = [
+            'provider' => $result->provider,
+            'provider_message_id' => $result->messageId,
+        ];
+
+        if ($result->provider === SmsManager::DRIVER_CLICKSEND) {
+            $providerAttributes['clicksend_message_id'] = $result->messageId;
+        }
+
+        if ($result->ok) {
+            $recipient->update(array_merge($providerAttributes, [
                 'status' => 'sent',
                 'sent_at' => now(),
-                'clicksend_message_id' => $result['message_id'],
-            ]);
+            ]));
 
             $this->bumpCampaignCounter($campaign->id, 'sent_count');
         } else {
-            $recipient->update([
+            $recipient->update(array_merge($providerAttributes, [
                 'status' => 'failed',
-                'error' => mb_substr((string) ($result['error'] ?? 'Unknown error'), 0, 1000),
-                'clicksend_message_id' => $result['message_id'] ?? null,
-            ]);
+                'error' => mb_substr((string) ($result->error ?? 'Unknown error'), 0, 1000),
+            ]));
 
             $this->bumpCampaignCounter($campaign->id, 'failed_count');
         }

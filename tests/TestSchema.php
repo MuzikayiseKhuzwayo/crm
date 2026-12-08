@@ -155,6 +155,8 @@ class TestSchema
             $table->string('external_id')->nullable();
             $table->string('number');
             $table->boolean('primary')->default(false);
+            $table->boolean('subscribed')->default(false);
+            $table->timestamp('unsubscribed_at')->nullable();
             $table->string('type')->default('work')->nullable();
             $table->morphs('phoneable');
             $table->unsignedBigInteger('user_created_id')->nullable();
@@ -1222,6 +1224,8 @@ class TestSchema
             $table->unsignedInteger('clicks_count')->default(0);
             $table->timestamp('unsubscribed_at')->nullable();
             $table->string('clicksend_message_id')->nullable();
+            $table->string('provider', 64)->nullable();
+            $table->string('provider_message_id', 255)->nullable();
             $table->text('error')->nullable();
             $table->timestamps();
         });
