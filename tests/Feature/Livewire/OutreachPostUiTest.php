@@ -118,3 +118,40 @@ it('renders outreach posts index and create routes with the CRM layout and a sin
         ->assertOk()
         ->assertSee('Schedule Native Post');
 });
+
+it('opens full post details and thread items in OutreachPostIndex modal and saves edits', function () {
+    $post = OutreachPost::create([
+        'platform' => LinkedinCampaign::PLATFORM_X,
+        'account_key' => 'default',
+        'brand_persona' => LinkedinCampaign::PERSONA_DUBSTRATA,
+        'body' => 'Exchange orderbooks are anonymous. Benchmarking binary strikes against Deribit DVOL isolates real dislocations.',
+        'thread_items' => [
+            'Tweet 2 with verifiable Polygon audit data.',
+            'Full note at https://dubstrata.com',
+        ],
+        'status' => OutreachPost::STATUS_DRAFT,
+    ]);
+
+    Livewire::test(OutreachPostIndex::class)
+        ->call('openPost', $post->external_id)
+        ->assertSet('showPostModal', true)
+        ->assertSet('editBody', $post->body)
+        ->assertSet('editThreadItems', [
+            'Tweet 2 with verifiable Polygon audit data.',
+            'Full note at https://dubstrata.com',
+        ])
+        ->set('editBody', 'Updated root tweet without hype or exclamation marks.')
+        ->set('editThreadItems.0', 'Updated second tweet in the thread.')
+        ->set('editStatus', OutreachPost::STATUS_SCHEDULED)
+        ->call('saveEditedPost')
+        ->assertHasNoErrors()
+        ->assertSet('showPostModal', false);
+
+    $fresh = $post->fresh();
+    expect($fresh->body)->toBe('Updated root tweet without hype or exclamation marks.')
+        ->and($fresh->thread_items)->toBe([
+            'Updated second tweet in the thread.',
+            'Full note at https://dubstrata.com',
+        ])
+        ->and($fresh->status)->toBe(OutreachPost::STATUS_SCHEDULED);
+});

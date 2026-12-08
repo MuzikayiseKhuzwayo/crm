@@ -27,10 +27,16 @@
         <x-mary-table :headers="$headers" :rows="$posts" with-pagination :sort-by="$sortBy">
             @scope('cell_body', $post)
                 <div class="max-w-md">
-                    @if($post->title)
-                        <div class="font-semibold text-sm truncate">{{ $post->title }}</div>
-                    @endif
-                    <div class="text-sm text-base-content/80 line-clamp-2">{{ \Illuminate\Support\Str::limit($post->body, 140) }}</div>
+                    <button
+                        type="button"
+                        wire:click="openPost('{{ $post->external_id }}')"
+                        class="text-left w-full group focus-visible:outline-2 focus-visible:outline-primary rounded"
+                    >
+                        @if($post->title)
+                            <div class="font-semibold text-sm truncate group-hover:text-primary">{{ $post->title }}</div>
+                        @endif
+                        <div class="text-sm text-base-content/80 line-clamp-2 group-hover:text-base-content">{{ \Illuminate\Support\Str::limit($post->body, 140) }}</div>
+                    </button>
                     <div class="flex flex-wrap gap-2 mt-1 text-xs text-base-content/50">
                         @if(is_array($post->thread_items) && count($post->thread_items) > 0)
                             <span class="badge badge-ghost badge-xs">Thread ({{ count($post->thread_items) + 1 }} tweets)</span>
@@ -88,15 +94,19 @@
 
             @scope('cell_published_url', $post)
                 <div class="flex items-center gap-2">
+                    <x-mary-button
+                        label="View / Edit"
+                        aria-label="View and edit post {{ $post->external_id }}"
+                        wire:click="openPost('{{ $post->external_id }}')"
+                        class="btn-xs btn-outline"
+                    />
                     @if($post->published_url)
                         <a href="{{ $post->published_url }}" target="_blank" rel="noopener noreferrer" class="link link-primary text-xs font-medium">
                             View Live Post
                         </a>
-                    @else
-                        <span class="text-xs text-base-content/40">—</span>
                     @endif
                     @if(in_array($post->status, ['failed', 'draft'], true))
-                        <x-mary-button label="Queue" wire:click="retry('{{ $post->external_id }}')" class="btn-xs btn-outline" />
+                        <x-mary-button label="Queue" aria-label="Queue post {{ $post->external_id }}" wire:click="retry('{{ $post->external_id }}')" class="btn-xs btn-outline" />
                     @endif
                     <x-mary-button icon="o-trash" aria-label="Delete post {{ $post->external_id }}" wire:click="delete('{{ $post->external_id }}')" wire:confirm="Delete this scheduled post?" class="btn-xs btn-ghost text-error" />
                 </div>
@@ -117,4 +127,117 @@
             </div>
         @endif
     </x-mary-card>
+
+    <x-mary-modal wire:model="showPostModal" title="Post Details & Editor" subtitle="Inspect full copy, thread replies, and brand-voice status" box-class="max-w-3xl">
+        <div class="space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="badge badge-sm badge-primary text-white uppercase">{{ $editPlatform }}</span>
+                    <span class="badge badge-sm badge-ghost">{{ ucfirst($editStatus) }}</span>
+                    @if($editLint['passed'])
+                        <span class="badge badge-sm badge-success text-white">Voice &amp; IP Clean</span>
+                    @else
+                        <span class="badge badge-sm badge-error text-white">Lint Violation ({{ count($editLint['violations']) }})</span>
+                    @endif
+                </div>
+                @if($editPublishedUrl)
+                    <a href="{{ $editPublishedUrl }}" target="_blank" rel="noopener noreferrer" class="link link-primary font-medium">
+                        View Live Post @if($editPublishedAt) ({{ $editPublishedAt }}) @endif
+                    </a>
+                @endif
+            </div>
+
+            @if($editLastErrorCode || $editLastErrorMessage)
+                <div class="rounded-lg border border-error/40 bg-error/10 p-3 text-xs space-y-1">
+                    <div class="font-semibold text-error">Last Worker Error: {{ $editLastErrorCode }}</div>
+                    @if($editLastErrorMessage)
+                        <div class="text-base-content/80">{{ $editLastErrorMessage }}</div>
+                    @endif
+                </div>
+            @endif
+
+            @if(count($editLint['violations']) > 0 || count($editLint['warnings']) > 0)
+                <div class="rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs space-y-1">
+                    @foreach($editLint['violations'] as $violation)
+                        <div class="text-error font-medium">Blocked: {{ $violation }}</div>
+                    @endforeach
+                    @foreach($editLint['warnings'] as $warning)
+                        <div class="text-warning-content">Note: {{ $warning }}</div>
+                    @endforeach
+                </div>
+            @endif
+
+            @if($editPlatform === 'skool')
+                <x-mary-input label="Post Title (Skool)" wire:model="editTitle" />
+            @endif
+
+            <x-mary-textarea
+                label="{{ $editPlatform === 'x' ? 'Root Tweet Copy' : 'Full Post Copy' }}"
+                wire:model="editBody"
+                rows="8"
+            />
+
+            @if($editPlatform === 'x')
+                <div class="rounded-lg border border-base-300 p-3 space-y-3">
+                    <div class="flex items-center justify-between">
+                        <span class="text-xs font-semibold">X Thread Replies ({{ count($editThreadItems) }})</span>
+                        <x-mary-button label="Add Tweet" icon="o-plus" wire:click="addEditThreadItem" type="button" class="btn-xs btn-outline" />
+                    </div>
+                    @foreach($editThreadItems as $tIndex => $replyText)
+                        <div class="flex gap-2 items-start" wire:key="edit-thread-{{ $tIndex }}">
+                            <div class="flex-1">
+                                <x-mary-textarea
+                                    label="Tweet #{{ $tIndex + 2 }}"
+                                    wire:model="editThreadItems.{{ $tIndex }}"
+                                    rows="3"
+                                />
+                            </div>
+                            <x-mary-button
+                                icon="o-x-mark"
+                                aria-label="Remove reply tweet {{ $tIndex + 2 }}"
+                                wire:click="removeEditThreadItem({{ $tIndex }})"
+                                type="button"
+                                class="btn-xs btn-ghost text-error mt-7"
+                            />
+                        </div>
+                    @endforeach
+                </div>
+            @endif
+
+            @if(count($editMediaUrls) > 0)
+                <div class="rounded-lg border border-base-300 p-3 text-xs space-y-1">
+                    <div class="font-semibold">Attached Media ({{ count($editMediaUrls) }})</div>
+                    @foreach($editMediaUrls as $mUrl)
+                        <div class="truncate">
+                            <a href="{{ $mUrl }}" target="_blank" rel="noopener noreferrer" class="link link-primary">{{ $mUrl }}</a>
+                        </div>
+                    @endforeach
+                </div>
+            @endif
+
+            <div class="grid sm:grid-cols-2 gap-3">
+                <x-mary-select label="Brand Persona" wire:model="editBrandPersona" :options="$brands" />
+                <x-mary-input label="Account Key" wire:model="editAccountKey" />
+                <x-mary-select
+                    label="Status"
+                    wire:model="editStatus"
+                    :options="[
+                        ['id' => 'draft', 'name' => 'Draft (Hold)'],
+                        ['id' => 'scheduled', 'name' => 'Scheduled (Ready for Worker)'],
+                    ]"
+                />
+                <x-mary-input label="Scheduled At" type="datetime-local" wire:model="editScheduledAt" />
+            </div>
+
+            @if(in_array($editPlatform, ['skool', 'facebook'], true))
+                <x-mary-input label="Target URL" wire:model="editTargetUrl" />
+            @endif
+        </div>
+
+        <x-slot:actions>
+            <x-mary-button label="Save as Gold Example" wire:click="saveEditingAsGoldExample" class="btn-outline btn-sm" />
+            <x-mary-button label="Close" @click="$wire.showPostModal = false" class="btn-ghost btn-sm" />
+            <x-mary-button label="Save Changes" wire:click="saveEditedPost" class="btn-primary text-white btn-sm" spinner="saveEditedPost" />
+        </x-slot:actions>
+    </x-mary-modal>
 </div>
