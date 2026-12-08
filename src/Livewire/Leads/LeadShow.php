@@ -13,6 +13,7 @@ use VentureDrake\LaravelCrm\Models\Pipeline;
 use VentureDrake\LaravelCrm\Models\PipelineStage;
 use VentureDrake\LaravelCrm\Models\Task;
 use VentureDrake\LaravelCrm\Services\AccountRelayService;
+use VentureDrake\LaravelCrm\Services\OutreachBackfillService;
 use VentureDrake\LaravelCrm\Services\SalesPlaybookService;
 
 class LeadShow extends Component
@@ -323,6 +324,21 @@ class LeadShow extends Component
             Log::error('activateAllCompanyStandby failed: '.$e->getMessage());
             $this->error('Could not activate company standby leads: '.$e->getMessage());
         }
+    }
+
+    public function requestDeepSync(): void
+    {
+        $this->authorize('update', $this->lead);
+
+        $cursor = app(OutreachBackfillService::class)->requestManualDeepSync($this->lead);
+
+        if (! $cursor) {
+            $this->warning('No social profile handle found on this lead to deep sync.');
+
+            return;
+        }
+
+        $this->success("Deep thread sync queued at highest priority for @{$cursor->normalized_handle}.");
     }
 
     public function render()

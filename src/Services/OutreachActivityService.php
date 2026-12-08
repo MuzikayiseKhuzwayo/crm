@@ -5,6 +5,7 @@ namespace VentureDrake\LaravelCrm\Services;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Ramsey\Uuid\Uuid;
+use VentureDrake\LaravelCrm\Jobs\ProcessInboundOutreachReplyJob;
 use VentureDrake\LaravelCrm\Models\Activity;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
@@ -221,6 +222,17 @@ class OutreachActivityService
 
         $threadUrl = isset($context['thread_url']) ? trim((string) $context['thread_url']) : null;
         $source = (string) ($context['source'] ?? OutreachActivity::SOURCE_THREAD_SCRAPE);
+        $mode = strtolower(trim((string) ($context['mode'] ?? 'live'))) === 'backfill' ? 'backfill' : 'live';
+        $isBackfill = $mode === 'backfill';
+        $backfillCursorId = isset($context['backfill_cursor_id']) && is_numeric($context['backfill_cursor_id'])
+            ? (int) $context['backfill_cursor_id']
+            : null;
+        $reachedThreadStart = (bool) ($context['reached_thread_start'] ?? false);
+
+        $prevMinuteKey = null;
+        $earliestOccurredAt = null;
+        $latestOccurredAt = null;
+        $effectiveTeamId = $teamId ?? $recipient?->team_id ?? $campaign?->team_id ?? $lead?->team_id ?? $person?->team_id;
 
         foreach ($messages as $idx => $msg) {
             if (! is_array($msg)) {
@@ -240,10 +252,24 @@ class OutreachActivityService
             $actor = $isInbound ? OutreachActivity::ACTOR_LEAD : OutreachActivity::ACTOR_USER;
 
             $occurredAt = $this->parseTimestamp($msg['occurred_at'] ?? null) ?? now();
+            $currentMinuteKey = $occurredAt->format('Y-m-d H:i');
+            if ($isBackfill && $prevMinuteKey !== null && $currentMinuteKey === $prevMinuteKey && $occurredAt->second === 0) {
+                $occurredAt = $occurredAt->copy()->addSeconds($idx % 60);
+            }
+            $prevMinuteKey = $currentMinuteKey;
+
+            if ($earliestOccurredAt === null || $occurredAt->lt($earliestOccurredAt)) {
+                $earliestOccurredAt = $occurredAt->copy();
+            }
+            if ($latestOccurredAt === null || $occurredAt->gt($latestOccurredAt)) {
+                $latestOccurredAt = $occurredAt->copy();
+            }
+
             $metadata = array_filter([
                 'raw_timestamp' => $msg['raw_timestamp'] ?? null,
                 'timestamp_precision' => $msg['timestamp_precision'] ?? null,
                 'message_index' => isset($msg['message_index']) ? (int) $msg['message_index'] : $idx,
+                'sync_mode' => $isBackfill ? 'backfill' : null,
             ], static fn ($v) => $v !== null && $v !== '');
 
             $msgStep = isset($msg['step']) && is_numeric($msg['step'])
@@ -263,7 +289,7 @@ class OutreachActivityService
             }
 
             $res = $this->record([
-                'team_id' => $teamId ?? $recipient?->team_id ?? $campaign?->team_id ?? $lead?->team_id ?? $person?->team_id,
+                'team_id' => $effectiveTeamId,
                 'lead' => $lead,
                 'person' => $person,
                 'campaign' => $campaign,
@@ -284,6 +310,34 @@ class OutreachActivityService
             ]);
 
             $counts[$res['status']]++;
+
+            if (! $isBackfill && $isInbound && $recipient && $res['status'] === 'created') {
+                ProcessInboundOutreachReplyJob::dispatch(
+                    $recipient->id,
+                    $body,
+                    LinkedinOutreachMessage::computeContentHash($body)
+                )->afterCommit();
+            }
+        }
+
+        if ($isBackfill || $backfillCursorId !== null) {
+            app(OutreachBackfillService::class)->markSynced(
+                $effectiveTeamId,
+                $platform,
+                $accountKey,
+                $normalizedHandle,
+                $backfillCursorId,
+                $earliestOccurredAt,
+                $latestOccurredAt,
+                $counts['created'],
+                $reachedThreadStart,
+                [
+                    'lead_id' => $lead?->id,
+                    'person_id' => $person?->id,
+                    'recipient_id' => $recipient?->id,
+                    'thread_url' => $threadUrl,
+                ]
+            );
         }
 
         return $counts;

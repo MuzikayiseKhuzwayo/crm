@@ -1,0 +1,629 @@
+<?php
+
+use Carbon\Carbon;
+use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Gate;
+use Livewire\Livewire;
+use VentureDrake\LaravelCrm\Jobs\ProcessInboundOutreachReplyJob;
+use VentureDrake\LaravelCrm\Livewire\Leads\LeadShow;
+use VentureDrake\LaravelCrm\Models\Activity;
+use VentureDrake\LaravelCrm\Models\Deal;
+use VentureDrake\LaravelCrm\Models\Lead;
+use VentureDrake\LaravelCrm\Models\LeadStatus;
+use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
+use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
+use VentureDrake\LaravelCrm\Models\OutreachActivity;
+use VentureDrake\LaravelCrm\Models\OutreachBackfillCursor;
+use VentureDrake\LaravelCrm\Models\Person;
+use VentureDrake\LaravelCrm\Models\Pipeline;
+use VentureDrake\LaravelCrm\Models\PipelineStage;
+use VentureDrake\LaravelCrm\Tests\Stubs\User;
+
+function bfApiUser(array $attributes = []): User
+{
+    return User::create(array_merge([
+        'name' => 'Backfill Rep',
+        'email' => 'bf-api-'.uniqid().'@example.com',
+        'password' => bcrypt('secret-password'),
+        'crm_access' => true,
+    ], $attributes));
+}
+
+function bfApiHeaders(User $user): array
+{
+    $token = $user->createToken('outreach-worker')->plainTextToken;
+
+    return [
+        'Authorization' => 'Bearer '.$token,
+        'Accept' => 'application/json',
+    ];
+}
+
+beforeEach(function () {
+    Carbon::setTestNow(Carbon::parse('2026-12-08 12:00:00', 'UTC'));
+    config()->set('laravel-crm.teams', true);
+
+    if (! LeadStatus::query()->where('id', 1)->exists()) {
+        LeadStatus::query()->insert([
+            'id' => 1,
+            'name' => 'New',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+    }
+});
+
+afterEach(function () {
+    Carbon::setTestNow();
+});
+
+test('POST outreach/backfill/seed scores priorities by stage, deal, and replied status and GET backfill/next claims highest priority first', function () {
+    $user = bfApiUser(['current_team_id' => 11]);
+    $headers = bfApiHeaders($user);
+
+    $pipeline = Pipeline::create([
+        'team_id' => 11,
+        'name' => 'Outbound',
+        'model' => Lead::class,
+    ]);
+    $callStage = PipelineStage::create([
+        'team_id' => 11,
+        'pipeline_id' => $pipeline->id,
+        'name' => 'Call Scheduled',
+        'order' => 4,
+    ]);
+    $newStage = PipelineStage::create([
+        'team_id' => 11,
+        'pipeline_id' => $pipeline->id,
+        'name' => 'New Prospect',
+        'order' => 1,
+    ]);
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 11,
+        'name' => 'Q4 Outreach',
+        'platform' => 'linkedin',
+        'account_key' => 'default',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'message_template' => 'Hi'],
+        ],
+    ]);
+
+    // 1. Call Scheduled lead (priority 80)
+    $callPerson = Person::create(['team_id' => 11, 'first_name' => 'Alice', 'last_name' => 'Call']);
+    $callLead = Lead::create([
+        'team_id' => 11,
+        'person_id' => $callPerson->id,
+        'lead_status_id' => 1,
+        'pipeline_id' => $pipeline->id,
+        'pipeline_stage_id' => $callStage->id,
+        'title' => 'Alice Call',
+        'linkedin' => 'https://www.linkedin.com/in/alice-call',
+    ]);
+
+    // 2. Replied campaign recipient (priority 60)
+    $repliedPerson = Person::create(['team_id' => 11, 'first_name' => 'Bob', 'last_name' => 'Replied']);
+    $repliedLead = Lead::create([
+        'team_id' => 11,
+        'person_id' => $repliedPerson->id,
+        'lead_status_id' => 1,
+        'pipeline_id' => $pipeline->id,
+        'pipeline_stage_id' => $newStage->id,
+        'title' => 'Bob Replied',
+        'linkedin' => 'https://www.linkedin.com/in/bob-replied',
+    ]);
+    LinkedinCampaignRecipient::create([
+        'team_id' => 11,
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $repliedLead->id,
+        'person_id' => $repliedPerson->id,
+        'platform' => 'linkedin',
+        'profile_url' => 'https://www.linkedin.com/in/bob-replied',
+        'normalized_handle' => 'bob-replied',
+        'linkedin_url' => 'https://www.linkedin.com/in/bob-replied',
+        'normalized_linkedin_slug' => 'bob-replied',
+        'status' => LinkedinCampaignRecipient::STATUS_REPLIED,
+        'current_step' => 1,
+    ]);
+
+    // 3. Contacted campaign recipient (priority 40)
+    $contactedPerson = Person::create(['team_id' => 11, 'first_name' => 'Cara', 'last_name' => 'Contacted']);
+    $contactedLead = Lead::create([
+        'team_id' => 11,
+        'person_id' => $contactedPerson->id,
+        'lead_status_id' => 1,
+        'pipeline_id' => $pipeline->id,
+        'pipeline_stage_id' => $newStage->id,
+        'title' => 'Cara Contacted',
+        'linkedin' => 'https://www.linkedin.com/in/cara-contacted',
+    ]);
+    LinkedinCampaignRecipient::create([
+        'team_id' => 11,
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $contactedLead->id,
+        'person_id' => $contactedPerson->id,
+        'platform' => 'linkedin',
+        'profile_url' => 'https://www.linkedin.com/in/cara-contacted',
+        'normalized_handle' => 'cara-contacted',
+        'linkedin_url' => 'https://www.linkedin.com/in/cara-contacted',
+        'normalized_linkedin_slug' => 'cara-contacted',
+        'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+        'last_dm_sent_at' => now()->subDay(),
+        'current_step' => 1,
+    ]);
+
+    // 4. Plain uncontacted lead (priority 20)
+    $plainLead = Lead::create([
+        'team_id' => 11,
+        'lead_status_id' => 1,
+        'pipeline_id' => $pipeline->id,
+        'pipeline_stage_id' => $newStage->id,
+        'title' => 'Dave Plain',
+        'linkedin' => 'https://www.linkedin.com/in/dave-plain',
+    ]);
+
+    // 5. Lead with active Deal (priority 80)
+    $dealPerson = Person::create(['team_id' => 11, 'first_name' => 'Eve', 'last_name' => 'Deal']);
+    $dealLead = Lead::create([
+        'team_id' => 11,
+        'person_id' => $dealPerson->id,
+        'lead_status_id' => 1,
+        'pipeline_id' => $pipeline->id,
+        'pipeline_stage_id' => $newStage->id,
+        'title' => 'Eve Deal',
+        'linkedin' => 'https://www.linkedin.com/in/eve-deal',
+    ]);
+    Deal::create([
+        'team_id' => 11,
+        'lead_id' => $dealLead->id,
+        'person_id' => $dealPerson->id,
+        'title' => 'Eve Enterprise Deal',
+    ]);
+
+    $seedRes = $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/outreach/backfill/seed', [
+            'platform' => 'linkedin',
+            'account_key' => 'default',
+        ])
+        ->assertOk();
+
+    expect($seedRes->json('data.seeded'))->toBe(5);
+
+    $nextRes = $this->withHeaders($headers)
+        ->getJson('/crm/api/v2/outreach/backfill/next?platform=linkedin&account_key=default&limit=5')
+        ->assertOk();
+
+    $items = $nextRes->json('data');
+    expect($items)->toHaveCount(5);
+
+    // Priorities must be strictly descending: 80, 80, 60, 40, 20
+    $priorities = array_column($items, 'priority');
+    expect($priorities)->toBe([80, 80, 60, 40, 20]);
+
+    $handles = array_column($items, 'handle');
+    expect(array_slice($handles, 0, 2))->toEqualCanonicalizing(['alice-call', 'eve-deal']);
+    expect($handles[2])->toBe('bob-replied');
+    expect($handles[3])->toBe('cara-contacted');
+    expect($handles[4])->toBe('dave-plain');
+
+    // Verify required response keys on claimed item
+    expect($items[0])->toHaveKeys([
+        'cursor_id',
+        'lead_id',
+        'handle',
+        'profile_url',
+        'thread_url',
+        'oldest_synced_at',
+        'newest_synced_at',
+    ]);
+
+    // All 5 should now be in_progress and not re-claimed immediately
+    expect(OutreachBackfillCursor::withoutGlobalScopes()->where('status', OutreachBackfillCursor::STATUS_IN_PROGRESS)->count())->toBe(5);
+
+    $secondClaim = $this->withHeaders($headers)
+        ->getJson('/crm/api/v2/outreach/backfill/next?platform=linkedin&account_key=default&limit=5')
+        ->assertOk();
+    expect($secondClaim->json('data'))->toBe([]);
+});
+
+test('GET outreach/backfill/next reclaims stale in_progress leases older than 15 minutes and POST fail records error with backoff', function () {
+    $user = bfApiUser(['current_team_id' => 12]);
+    $headers = bfApiHeaders($user);
+
+    $expired = OutreachBackfillCursor::create([
+        'team_id' => 12,
+        'platform' => 'linkedin',
+        'account_key' => 'default',
+        'normalized_handle' => 'expired-lease',
+        'priority' => OutreachBackfillCursor::PRIORITY_REPLIED,
+        'status' => OutreachBackfillCursor::STATUS_IN_PROGRESS,
+        'claimed_at' => now()->subMinutes(16),
+    ]);
+
+    $fresh = OutreachBackfillCursor::create([
+        'team_id' => 12,
+        'platform' => 'linkedin',
+        'account_key' => 'default',
+        'normalized_handle' => 'fresh-lease',
+        'priority' => OutreachBackfillCursor::PRIORITY_MANUAL_REQUEST,
+        'status' => OutreachBackfillCursor::STATUS_IN_PROGRESS,
+        'claimed_at' => now()->subMinutes(5),
+    ]);
+
+    // Only the expired lease should be reclaimed and returned
+    $res = $this->withHeaders($headers)
+        ->getJson('/crm/api/v2/outreach/backfill/next?platform=linkedin&account_key=default&limit=5')
+        ->assertOk();
+
+    expect($res->json('data'))->toHaveCount(1)
+        ->and($res->json('data.0.cursor_id'))->toBe($expired->id)
+        ->and($res->json('data.0.handle'))->toBe('expired-lease');
+
+    // Fresh lease must remain untouched
+    expect($fresh->fresh()->status)->toBe(OutreachBackfillCursor::STATUS_IN_PROGRESS);
+
+    // Record failure with backoff
+    $failRes = $this->withHeaders($headers)
+        ->postJson("/crm/api/v2/outreach/backfill/{$expired->id}/fail", [
+            'error' => 'Rate limited by LinkedIn',
+        ])
+        ->assertOk();
+
+    expect($failRes->json('data.attempts'))->toBe(1)
+        ->and($failRes->json('data.last_error'))->toBe('Rate limited by LinkedIn')
+        ->and($failRes->json('data.status'))->toBe(OutreachBackfillCursor::STATUS_PENDING)
+        ->and($failRes->json('data.next_retry_at'))->not->toBeNull();
+
+    // Immediately claiming again must NOT return the backed-off cursor
+    $blockedClaim = $this->withHeaders($headers)
+        ->getJson('/crm/api/v2/outreach/backfill/next?platform=linkedin&account_key=default&limit=5')
+        ->assertOk();
+    expect($blockedClaim->json('data'))->toBe([]);
+
+    // After backoff elapses (5 minutes for attempt 1), cursor becomes claimable again
+    Carbon::setTestNow(now()->addMinutes(6));
+    $reclaimed = $this->withHeaders($headers)
+        ->getJson('/crm/api/v2/outreach/backfill/next?platform=linkedin&account_key=default&limit=5')
+        ->assertOk();
+    expect($reclaimed->json('data'))->toHaveCount(1)
+        ->and($reclaimed->json('data.0.cursor_id'))->toBe($expired->id);
+});
+
+test('POST outreach/activities/sync with mode=backfill suppresses reply-triage jobs, applies sub-minute ordering, backdates Activity.created_at, and updates cursor', function () {
+    Bus::fake([ProcessInboundOutreachReplyJob::class]);
+
+    $user = bfApiUser(['current_team_id' => 13]);
+    $headers = bfApiHeaders($user);
+
+    $person = Person::create([
+        'team_id' => 13,
+        'first_name' => 'Numida',
+        'last_name' => 'CTO',
+        'linkedin' => 'https://www.linkedin.com/in/numida-cto',
+    ]);
+    $lead = Lead::create([
+        'team_id' => 13,
+        'person_id' => $person->id,
+        'lead_status_id' => 1,
+        'title' => 'Numida CTO',
+        'linkedin' => 'https://www.linkedin.com/in/numida-cto',
+    ]);
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 13,
+        'name' => 'Enterprise AI',
+        'platform' => 'linkedin',
+        'account_key' => 'default',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'message_template' => 'Hi'],
+        ],
+    ]);
+    $recipient = LinkedinCampaignRecipient::create([
+        'team_id' => 13,
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $lead->id,
+        'person_id' => $person->id,
+        'platform' => 'linkedin',
+        'profile_url' => 'https://www.linkedin.com/in/numida-cto',
+        'normalized_handle' => 'numida-cto',
+        'linkedin_url' => 'https://www.linkedin.com/in/numida-cto',
+        'normalized_linkedin_slug' => 'numida-cto',
+        'status' => LinkedinCampaignRecipient::STATUS_REPLIED,
+        'current_step' => 1,
+    ]);
+
+    $cursor = OutreachBackfillCursor::create([
+        'team_id' => 13,
+        'lead_id' => $lead->id,
+        'person_id' => $person->id,
+        'linkedin_campaign_recipient_id' => $recipient->id,
+        'platform' => 'linkedin',
+        'account_key' => 'default',
+        'normalized_handle' => 'numida-cto',
+        'priority' => OutreachBackfillCursor::PRIORITY_REPLIED,
+        'status' => OutreachBackfillCursor::STATUS_IN_PROGRESS,
+        'claimed_at' => now()->subMinute(),
+    ]);
+
+    // Backfill pass 1 (reached_thread_start = false -> status returns to pending)
+    $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/outreach/activities/sync', [
+            'platform' => 'linkedin',
+            'account_key' => 'default',
+            'mode' => 'backfill',
+            'backfill_cursor_id' => $cursor->id,
+            'reached_thread_start' => false,
+            'conversations' => [
+                [
+                    'recipient_external_id' => $recipient->external_id,
+                    'handle' => 'numida-cto',
+                    'thread_url' => 'https://www.linkedin.com/messaging/thread/2-numida/',
+                    'messages' => [
+                        [
+                            'direction' => 'outbound',
+                            'body' => 'Hey, noticed Numida scaling credit ops across East Africa.',
+                            'occurred_at' => '2026-11-20T14:15:00Z',
+                            'timestamp_precision' => 'parsed',
+                            'message_index' => 0,
+                        ],
+                        [
+                            'direction' => 'inbound',
+                            'body' => 'Yes! We are looking closely at automating underwriting.',
+                            'occurred_at' => '2026-11-20T14:15:00Z',
+                            'timestamp_precision' => 'parsed',
+                            'sender_name' => 'Numida CTO',
+                            'message_index' => 1,
+                        ],
+                        [
+                            'direction' => 'inbound',
+                            'body' => 'Looping in Chris and Brian on our engineering side.',
+                            'occurred_at' => '2026-11-20T14:15:00Z',
+                            'timestamp_precision' => 'parsed',
+                            'sender_name' => 'Numida CTO',
+                            'message_index' => 2,
+                        ],
+                    ],
+                ],
+            ],
+        ])
+        ->assertOk();
+
+    // mode=backfill MUST NOT dispatch reply triage jobs
+    Bus::assertNotDispatched(ProcessInboundOutreachReplyJob::class);
+
+    $activities = OutreachActivity::withoutGlobalScopes()
+        ->where('lead_id', $lead->id)
+        ->orderBy('occurred_at')
+        ->orderBy('id')
+        ->get();
+
+    expect($activities)->toHaveCount(3);
+
+    // Consecutive identical-minute messages get deterministic sub-minute ordering (+idx seconds)
+    expect($activities[0]->occurred_at->toIso8601String())->toBe('2026-11-20T14:15:00+00:00')
+        ->and($activities[1]->occurred_at->toIso8601String())->toBe('2026-11-20T14:15:01+00:00')
+        ->and($activities[2]->occurred_at->toIso8601String())->toBe('2026-11-20T14:15:02+00:00');
+
+    // Polymorphic Activity.created_at matches exact chronological occurred_at
+    $timelineActivities = Activity::withoutGlobalScopes()
+        ->where('timelineable_type', $lead->getMorphClass())
+        ->where('timelineable_id', $lead->id)
+        ->where('recordable_type', (new OutreachActivity)->getMorphClass())
+        ->orderBy('created_at')
+        ->get();
+
+    expect($timelineActivities)->toHaveCount(3)
+        ->and($timelineActivities[0]->created_at->toIso8601String())->toBe('2026-11-20T14:15:00+00:00')
+        ->and($timelineActivities[1]->created_at->toIso8601String())->toBe('2026-11-20T14:15:01+00:00')
+        ->and($timelineActivities[2]->created_at->toIso8601String())->toBe('2026-11-20T14:15:02+00:00');
+
+    $cursor->refresh();
+    expect($cursor->status)->toBe(OutreachBackfillCursor::STATUS_PENDING)
+        ->and($cursor->claimed_at)->toBeNull()
+        ->and($cursor->messages_synced_count)->toBe(3)
+        ->and($cursor->oldest_synced_at->toIso8601String())->toBe('2026-11-20T14:15:00+00:00')
+        ->and($cursor->newest_synced_at->toIso8601String())->toBe('2026-11-20T14:15:02+00:00')
+        ->and($cursor->thread_url)->toBe('https://www.linkedin.com/messaging/thread/2-numida/')
+        ->and($cursor->last_backfilled_at)->not->toBeNull();
+
+    // Backfill pass 2 (reached_thread_start = true -> marks cursor complete)
+    $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/outreach/activities/sync', [
+            'platform' => 'linkedin',
+            'account_key' => 'default',
+            'mode' => 'backfill',
+            'backfill_cursor_id' => $cursor->id,
+            'reached_thread_start' => true,
+            'conversations' => [
+                [
+                    'recipient_external_id' => $recipient->external_id,
+                    'handle' => 'numida-cto',
+                    'messages' => [
+                        [
+                            'direction' => 'outbound',
+                            'body' => 'Thanks for connecting!',
+                            'occurred_at' => '2026-11-18T09:00:00Z',
+                            'timestamp_precision' => 'exact',
+                            'message_index' => 0,
+                        ],
+                    ],
+                ],
+            ],
+        ])
+        ->assertOk();
+
+    $cursor->refresh();
+    expect($cursor->status)->toBe(OutreachBackfillCursor::STATUS_COMPLETE)
+        ->and($cursor->messages_synced_count)->toBe(4)
+        ->and($cursor->oldest_synced_at->toIso8601String())->toBe('2026-11-18T09:00:00+00:00')
+        ->and($cursor->newest_synced_at->toIso8601String())->toBe('2026-11-20T14:15:02+00:00');
+
+    // Live mode (default) on a brand-new inbound message DOES dispatch reply triage
+    $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/outreach/activities/sync', [
+            'platform' => 'linkedin',
+            'account_key' => 'default',
+            'mode' => 'live',
+            'conversations' => [
+                [
+                    'recipient_external_id' => $recipient->external_id,
+                    'handle' => 'numida-cto',
+                    'messages' => [
+                        [
+                            'direction' => 'inbound',
+                            'body' => 'Can we jump on a call tomorrow at 3pm EAT?',
+                            'occurred_at' => '2026-12-08T11:30:00Z',
+                            'timestamp_precision' => 'exact',
+                            'message_index' => 0,
+                        ],
+                    ],
+                ],
+            ],
+        ])
+        ->assertOk();
+
+    Bus::assertDispatched(ProcessInboundOutreachReplyJob::class, function (ProcessInboundOutreachReplyJob $job) use ($recipient): bool {
+        return $job->recipientId === $recipient->id
+            && str_contains($job->inboundText, 'jump on a call tomorrow');
+    });
+});
+
+test('POST outreach/inbox/sync flips a complete backfill cursor to stale (priority 70) when newer activity arrives', function () {
+    Bus::fake([ProcessInboundOutreachReplyJob::class]);
+
+    $user = bfApiUser(['current_team_id' => 14]);
+    $headers = bfApiHeaders($user);
+
+    $person = Person::create([
+        'team_id' => 14,
+        'first_name' => 'Sam',
+        'last_name' => 'Stale',
+        'linkedin' => 'https://www.linkedin.com/in/sam-stale',
+    ]);
+    $lead = Lead::create([
+        'team_id' => 14,
+        'person_id' => $person->id,
+        'lead_status_id' => 1,
+        'title' => 'Sam Stale',
+        'linkedin' => 'https://www.linkedin.com/in/sam-stale',
+    ]);
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 14,
+        'name' => 'Stale Test',
+        'platform' => 'linkedin',
+        'account_key' => 'default',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'message_template' => 'Hi'],
+        ],
+    ]);
+    $recipient = LinkedinCampaignRecipient::create([
+        'team_id' => 14,
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $lead->id,
+        'person_id' => $person->id,
+        'platform' => 'linkedin',
+        'profile_url' => 'https://www.linkedin.com/in/sam-stale',
+        'normalized_handle' => 'sam-stale',
+        'linkedin_url' => 'https://www.linkedin.com/in/sam-stale',
+        'normalized_linkedin_slug' => 'sam-stale',
+        'status' => LinkedinCampaignRecipient::STATUS_REPLIED,
+        'current_step' => 1,
+    ]);
+
+    $cursor = OutreachBackfillCursor::create([
+        'team_id' => 14,
+        'lead_id' => $lead->id,
+        'person_id' => $person->id,
+        'linkedin_campaign_recipient_id' => $recipient->id,
+        'platform' => 'linkedin',
+        'account_key' => 'default',
+        'normalized_handle' => 'sam-stale',
+        'priority' => OutreachBackfillCursor::PRIORITY_REPLIED,
+        'status' => OutreachBackfillCursor::STATUS_COMPLETE,
+        'oldest_synced_at' => Carbon::parse('2026-12-01T10:00:00Z'),
+        'newest_synced_at' => Carbon::parse('2026-12-05T10:00:00Z'),
+    ]);
+
+    // Older message should NOT flip cursor to stale
+    $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/outreach/inbox/sync', [
+            'platform' => 'linkedin',
+            'account_key' => 'default',
+            'replies' => [
+                [
+                    'slug' => 'sam-stale',
+                    'snippet' => 'Earlier message before newest_synced_at',
+                    'replied_at' => '2026-12-04T09:00:00Z',
+                    'timestamp_precision' => 'parsed',
+                ],
+            ],
+        ])
+        ->assertOk();
+
+    expect($cursor->fresh()->status)->toBe(OutreachBackfillCursor::STATUS_COMPLETE)
+        ->and($cursor->fresh()->priority)->toBe(OutreachBackfillCursor::PRIORITY_REPLIED);
+
+    // Newer manual message MUST flip cursor to stale with priority 70
+    $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/outreach/inbox/sync', [
+            'platform' => 'linkedin',
+            'account_key' => 'default',
+            'replies' => [
+                [
+                    'slug' => 'sam-stale',
+                    'snippet' => 'Here is my teammate email: chris@numidatech.com',
+                    'replied_at' => '2026-12-08T11:00:00Z',
+                    'timestamp_precision' => 'parsed',
+                ],
+            ],
+        ])
+        ->assertOk();
+
+    $cursor->refresh();
+    expect($cursor->status)->toBe(OutreachBackfillCursor::STATUS_STALE)
+        ->and($cursor->priority)->toBe(OutreachBackfillCursor::PRIORITY_STALE_INBOX);
+
+    // Stale cursor is now immediately claimable via GET backfill/next
+    $claimed = $this->withHeaders($headers)
+        ->getJson('/crm/api/v2/outreach/backfill/next?platform=linkedin&account_key=default&limit=5')
+        ->assertOk();
+    expect($claimed->json('data'))->toHaveCount(1)
+        ->and($claimed->json('data.0.cursor_id'))->toBe($cursor->id);
+});
+
+test('LeadShow Deep Sync Thread button creates or bumps cursor to priority 100 pending', function () {
+    config()->set('laravel-crm.teams', false);
+
+    $user = bfApiUser();
+    $this->actingAs($user);
+
+    Gate::before(fn () => true);
+
+    $lead = Lead::create([
+        'lead_status_id' => 1,
+        'title' => 'Deep Sync Lead',
+        'linkedin' => 'https://www.linkedin.com/in/deep-sync-lead',
+    ]);
+
+    // Existing complete cursor at priority 40
+    $existing = OutreachBackfillCursor::create([
+        'team_id' => null,
+        'lead_id' => $lead->id,
+        'platform' => 'linkedin',
+        'account_key' => 'default',
+        'normalized_handle' => 'deep-sync-lead',
+        'priority' => OutreachBackfillCursor::PRIORITY_CONTACTED,
+        'status' => OutreachBackfillCursor::STATUS_COMPLETE,
+    ]);
+
+    Livewire::test(LeadShow::class, ['lead' => $lead])
+        ->assertSee('Deep Sync Thread')
+        ->call('requestDeepSync')
+        ->assertHasNoErrors();
+
+    $existing->refresh();
+    expect($existing->priority)->toBe(OutreachBackfillCursor::PRIORITY_MANUAL_REQUEST)
+        ->and($existing->status)->toBe(OutreachBackfillCursor::STATUS_PENDING);
+});

@@ -14,11 +14,12 @@ use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OrderController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OrganizationController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachAnalyticsController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachAssetController;
+use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachBackfillController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachIngestController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachPostController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachReplyDraftController;
-use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\PreCallBookingController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\PersonController;
+use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\PreCallBookingController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\ProductController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\PurchaseOrderController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\QuoteController;
@@ -155,6 +156,14 @@ Route::middleware(['auth:sanctum', 'crm-api', 'laravel-crm.api.team'])->group(fu
         ->name('laravel-crm.api.v2.outreach.activities.sync');
     Route::get('outreach/activities', [LinkedinOutreachController::class, 'activities'])
         ->name('laravel-crm.api.v2.outreach.activities.index');
+
+    // Recursive Historical Activity Backfill Queue APIs
+    Route::get('outreach/backfill/next', [OutreachBackfillController::class, 'next'])
+        ->name('laravel-crm.api.v2.outreach.backfill.next');
+    Route::post('outreach/backfill/seed', [OutreachBackfillController::class, 'seed'])
+        ->name('laravel-crm.api.v2.outreach.backfill.seed');
+    Route::post('outreach/backfill/{cursor}/fail', [OutreachBackfillController::class, 'fail'])
+        ->name('laravel-crm.api.v2.outreach.backfill.fail');
     Route::post('outreach/circuit-breaker/reset', [LinkedinOutreachController::class, 'resetCircuitBreaker'])
         ->name('laravel-crm.api.v2.outreach.circuit_breaker.reset');
     Route::post('outreach/limits', [LinkedinOutreachController::class, 'updateLimits'])

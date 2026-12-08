@@ -14,6 +14,16 @@
             @can('edit crm leads')
                 <button
                     type="button"
+                    wire:click="requestDeepSync"
+                    wire:loading.attr="disabled"
+                    aria-label="Deep Sync Thread for {{ $lead->title }}"
+                    class="btn btn-sm btn-outline"
+                >
+                    <x-mary-icon name="o-arrow-path" class="w-4 h-4 shrink-0" />
+                    <span>Deep Sync Thread</span>
+                </button>
+                <button
+                    type="button"
                     wire:click="$dispatch('open-pre-call-booking-modal', { leadId: {{ $lead->id }} })"
                     aria-label="Book Call and Arm Pre-Call Comms for {{ $lead->title }}"
                     class="btn btn-sm bg-emerald-700 text-white border-emerald-700 hover:bg-emerald-800"

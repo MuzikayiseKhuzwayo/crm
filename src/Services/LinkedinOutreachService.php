@@ -1665,6 +1665,13 @@ class LinkedinOutreachService
                                 $activitiesLoggedCount++;
                                 $fallbackMatchedCount++;
                             }
+                            app(OutreachBackfillService::class)->markStaleIfNewer(
+                                $teamId,
+                                $targetPlatform,
+                                $fallbackAccountKey,
+                                $slug,
+                                $repliedAt
+                            );
                         }
                     }
 
@@ -1726,6 +1733,14 @@ class LinkedinOutreachService
                     if ($activityRes['status'] === 'created') {
                         $activitiesLoggedCount++;
                     }
+
+                    app(OutreachBackfillService::class)->markStaleIfNewer(
+                        $recipient->team_id ?? $campaign->team_id,
+                        $campaign->effectivePlatform(),
+                        $campaign->effectiveAccountKey(),
+                        $resolvedSlug,
+                        $repliedAt
+                    );
 
                     if ($alreadyReplied) {
                         if ($recordedMessage || $activityRes['status'] === 'created') {
@@ -1879,6 +1894,13 @@ class LinkedinOutreachService
                                 $activitiesLoggedCount++;
                                 $fallbackMatchedCount++;
                             }
+                            app(OutreachBackfillService::class)->markStaleIfNewer(
+                                $teamId,
+                                $targetPlatform,
+                                $fallbackAccountKey,
+                                $slug,
+                                $sentAt
+                            );
                         }
                     }
 
@@ -1945,6 +1967,14 @@ class LinkedinOutreachService
                     if ($outActivityRes['status'] === 'created') {
                         $activitiesLoggedCount++;
                     }
+
+                    app(OutreachBackfillService::class)->markStaleIfNewer(
+                        $recipient->team_id ?? $campaign->team_id,
+                        $campaign->effectivePlatform(),
+                        $campaign->effectiveAccountKey(),
+                        $resolvedSlug,
+                        $sentAt
+                    );
 
                     if ($isPostSequence || $isHistoricalPreLastDm) {
                         if ($isPostSequence) {

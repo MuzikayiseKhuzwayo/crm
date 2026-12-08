@@ -612,6 +612,9 @@ class LinkedinOutreachController extends ApiController
 
         $defaultPlatform = strtolower((string) ($validated['platform'] ?? LinkedinCampaign::PLATFORM_LINKEDIN));
         $defaultAccountKey = $this->resolveAccountKeyFilter($request, $validated['account_key'] ?? null) ?? 'default';
+        $mode = strtolower((string) ($validated['mode'] ?? 'live'));
+        $defaultCursorId = isset($validated['backfill_cursor_id']) ? (int) $validated['backfill_cursor_id'] : null;
+        $defaultReachedStart = (bool) ($validated['reached_thread_start'] ?? false);
 
         $created = 0;
         $upgraded = 0;
@@ -633,6 +636,11 @@ class LinkedinOutreachController extends ApiController
                     'handle' => $conv['handle'] ?? null,
                     'thread_url' => $conv['thread_url'] ?? null,
                     'source' => OutreachActivity::SOURCE_THREAD_SCRAPE,
+                    'mode' => $mode,
+                    'backfill_cursor_id' => $conv['backfill_cursor_id'] ?? $defaultCursorId,
+                    'reached_thread_start' => array_key_exists('reached_thread_start', $conv)
+                        ? (bool) $conv['reached_thread_start']
+                        : $defaultReachedStart,
                 ]
             );
 
