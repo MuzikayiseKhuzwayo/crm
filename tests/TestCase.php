@@ -6,6 +6,7 @@ use BladeUI\Heroicons\BladeHeroiconsServiceProvider;
 use BladeUI\Icons\BladeIconsServiceProvider;
 use Codeat3\BladeForkAwesome\BladeForkAwesomeServiceProvider;
 use Flasher\Laravel\FlasherServiceProvider;
+use Flasher\Prime\Asset\AssetManager;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Schema;
@@ -33,6 +34,24 @@ abstract class TestCase extends OrchestraTestCase
         }
 
         Cache::flush();
+
+        // Scope php-flasher's manifest path per ParaTest worker so parallel processes
+        // never race reading/writing the shared testbench public/vendor/flasher/manifest.json.
+        $testToken = getenv('TEST_TOKEN');
+        $workerSuffix = ($testToken !== false && $testToken !== '') ? '_'.$testToken : '';
+        $flasherDir = sys_get_temp_dir().'/testbench_flasher'.$workerSuffix;
+        if (! is_dir($flasherDir)) {
+            @mkdir($flasherDir, 0777, true);
+        }
+        $flasherPublicPath = $this->app['config']->get('flasher.public_path', '');
+        $this->app->instance(
+            'flasher.asset_manager',
+            new AssetManager(
+                public_path('/'),
+                $flasherDir.\DIRECTORY_SEPARATOR.'manifest.json',
+                is_string($flasherPublicPath) ? $flasherPublicPath : '',
+            )
+        );
 
         // Stub the Xero facade accessor so services that call Xero::isConnected()
         // (Product/Quote/Invoice/Order services) don't blow up in tests.
