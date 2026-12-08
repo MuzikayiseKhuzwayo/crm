@@ -1,6 +1,9 @@
 <?php
 
 use Illuminate\Support\Facades\Http;
+use Livewire\Livewire;
+use VentureDrake\LaravelCrm\Livewire\LinkedinCampaigns\LinkedinCampaignCreate;
+use VentureDrake\LaravelCrm\Livewire\LinkedinCampaigns\LinkedinCampaignEdit;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\LeadStatus;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
@@ -9,6 +12,7 @@ use VentureDrake\LaravelCrm\Models\LinkedinOutreachEvent;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachMessage;
 use VentureDrake\LaravelCrm\Models\OutreachReplyDraft;
 use VentureDrake\LaravelCrm\Models\Person;
+use VentureDrake\LaravelCrm\Models\Setting;
 use VentureDrake\LaravelCrm\Services\OutreachReplyTriageService;
 
 beforeEach(function () {
@@ -406,4 +410,105 @@ test('autonomous mode auto-queues safe high-confidence intents once unlocked and
     expect($objectionDraft->intent)->toBe(OutreachReplyDraft::INTENT_OBJECTION)
         ->and($objectionDraft->status)->toBe(OutreachReplyDraft::STATUS_PENDING_HITL)
         ->and($objectionDraft->isQueuedForSend())->toBeFalse();
+});
+
+test('resolves reply booking URL and knowledge snippet from campaign first, then CRM Setting, then config fallback', function () {
+    $capturedPrompts = [];
+
+    Http::fake([
+        'http://127.0.0.1:8080/v1/chat/completions' => function ($request) use (&$capturedPrompts) {
+            $messages = $request->data()['messages'] ?? [];
+            $capturedPrompts[] = (string) ($messages[1]['content'] ?? '');
+
+            return Http::response([
+                'choices' => [[
+                    'message' => [
+                        'content' => json_encode([
+                            'intent' => 'INTERESTED',
+                            'confidence' => 0.94,
+                            'requires_escalation' => false,
+                            'draft_text' => 'Happy to chat!',
+                        ]),
+                    ],
+                ]],
+            ], 200);
+        },
+        'https://api.telegram.org/*' => Http::response(['ok' => true], 200),
+    ]);
+
+    // 1. Campaign-level values override CRM Setting and config/.env
+    Setting::create([
+        'name' => 'outreach_reply_booking_url',
+        'value' => 'https://cal.com/team-default/30min',
+    ]);
+    Setting::create([
+        'name' => 'outreach_reply_knowledge_snippet',
+        'value' => 'Team-level default offer snippet.',
+    ]);
+
+    $campaignFixture = createTriageFixture([
+        'reply_booking_url' => 'https://cal.com/dubstrata-desk/15min',
+        'reply_knowledge_snippet' => 'Dubstrata Desk institutional macro alpha research.',
+    ], [
+        'linkedin_url' => 'https://www.linkedin.com/in/campaign-override/',
+        'profile_url' => 'https://www.linkedin.com/in/campaign-override/',
+        'normalized_handle' => 'campaign-override',
+        'normalized_linkedin_slug' => 'campaign-override',
+    ]);
+
+    app(OutreachReplyTriageService::class)->triageInboundReply($campaignFixture['recipient'], 'Tell me more!');
+
+    expect($capturedPrompts[0])->toContain('https://cal.com/dubstrata-desk/15min')
+        ->and($capturedPrompts[0])->toContain('Dubstrata Desk institutional macro alpha research.')
+        ->and($capturedPrompts[0])->not->toContain('https://cal.com/team-default/30min');
+
+    // 2. Blank campaign values fall back to CRM Setting (overriding config/.env)
+    $settingFixture = createTriageFixture([
+        'reply_booking_url' => null,
+        'reply_knowledge_snippet' => null,
+    ], [
+        'linkedin_url' => 'https://www.linkedin.com/in/setting-fallback/',
+        'profile_url' => 'https://www.linkedin.com/in/setting-fallback/',
+        'normalized_handle' => 'setting-fallback',
+        'normalized_linkedin_slug' => 'setting-fallback',
+    ]);
+
+    app(OutreachReplyTriageService::class)->triageInboundReply($settingFixture['recipient'], 'Interested!');
+
+    expect($capturedPrompts[1])->toContain('https://cal.com/team-default/30min')
+        ->and($capturedPrompts[1])->toContain('Team-level default offer snippet.')
+        ->and($capturedPrompts[1])->not->toContain('https://cal.com/techfusion/15min');
+});
+
+test('LinkedinCampaignCreate and LinkedinCampaignEdit persist and update owner-specific reply grounding fields', function () {
+    $this->actingAsUserWithPermissions([
+        'view crm linkedin-campaigns',
+        'create crm linkedin-campaigns',
+        'edit crm linkedin-campaigns',
+    ]);
+
+    Livewire::test(LinkedinCampaignCreate::class)
+        ->set('name', 'Techfusion Sovereign GTM')
+        ->set('account_key', 'techfusion_automata')
+        ->set('reply_booking_url', 'https://cal.com/muzi/15min')
+        ->set('reply_knowledge_snippet', 'Fixed-fee 14-day autonomous B2B GTM sprint on your own VPS.')
+        ->call('save')
+        ->assertHasNoErrors();
+
+    $campaign = LinkedinCampaign::where('name', 'Techfusion Sovereign GTM')->firstOrFail();
+
+    expect($campaign->reply_booking_url)->toBe('https://cal.com/muzi/15min')
+        ->and($campaign->reply_knowledge_snippet)->toBe('Fixed-fee 14-day autonomous B2B GTM sprint on your own VPS.');
+
+    Livewire::test(LinkedinCampaignEdit::class, ['campaign' => $campaign])
+        ->assertSet('reply_booking_url', 'https://cal.com/muzi/15min')
+        ->set('reply_booking_url', 'https://cal.com/muzi/30min-demo')
+        ->set('reply_knowledge_snippet', 'Updated sovereign AI offer with live Numida case study.')
+        ->call('save')
+        ->assertHasNoErrors();
+
+    $campaign->refresh();
+
+    expect($campaign->reply_booking_url)->toBe('https://cal.com/muzi/30min-demo')
+        ->and($campaign->reply_knowledge_snippet)->toBe('Updated sovereign AI offer with live Numida case study.');
 });

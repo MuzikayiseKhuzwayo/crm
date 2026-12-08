@@ -8,6 +8,7 @@ use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachEvent;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachMessage;
 use VentureDrake\LaravelCrm\Models\OutreachReplyDraft;
+use VentureDrake\LaravelCrm\Models\Setting;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 use VentureDrake\LaravelCrm\Services\Agent\TelegramBotService;
 use VentureDrake\LaravelCrm\Services\Ai\OutreachLlmClient;
@@ -404,8 +405,10 @@ class OutreachReplyTriageService
             })
             ->implode("\n");
 
-        $knowledgeSnippet = trim((string) config('laravel-crm.outreach_ai.reply_knowledge_snippet', ''));
-        $bookingUrl = trim((string) config('laravel-crm.outreach_ai.reply_booking_url', ''));
+        [$bookingUrl, $knowledgeSnippet] = $this->resolveReplyGrounding(
+            $campaign,
+            $recipient->team_id ?? $campaign?->team_id
+        );
 
         $system = <<<'PROMPT'
 You are a B2B outbound sales reply triage & drafting assistant.
@@ -442,6 +445,47 @@ PROMPT;
             'temperature' => 0.2,
             'max_tokens' => 400,
         ]);
+    }
+
+    /**
+     * Resolve owner/campaign-dependent booking URL and offer/FAQ knowledge snippet:
+     * 1) Campaign fields, 2) Team-scoped CRM Setting, 3) config/env fallback.
+     *
+     * @return array{0: string, 1: string}
+     */
+    protected function resolveReplyGrounding(?LinkedinCampaign $campaign, ?int $teamId): array
+    {
+        $bookingUrl = trim((string) ($campaign?->reply_booking_url ?? ''));
+        $knowledgeSnippet = trim((string) ($campaign?->reply_knowledge_snippet ?? ''));
+
+        if ($bookingUrl === '' || $knowledgeSnippet === '') {
+            $settingQuery = Setting::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->whereIn('name', ['outreach_reply_booking_url', 'outreach_reply_knowledge_snippet']);
+
+            if ($teamId !== null) {
+                $settingQuery->where(function ($q) use ($teamId): void {
+                    $q->where('team_id', $teamId)->orWhereNull('team_id');
+                })->orderByRaw('CASE WHEN team_id IS NULL THEN 1 ELSE 0 END');
+            }
+
+            $settings = $settingQuery->get();
+
+            if ($bookingUrl === '') {
+                $bookingUrl = trim((string) ($settings->firstWhere('name', 'outreach_reply_booking_url')?->value ?? ''));
+            }
+            if ($knowledgeSnippet === '') {
+                $knowledgeSnippet = trim((string) ($settings->firstWhere('name', 'outreach_reply_knowledge_snippet')?->value ?? ''));
+            }
+        }
+
+        if ($bookingUrl === '') {
+            $bookingUrl = trim((string) config('laravel-crm.outreach_ai.reply_booking_url', ''));
+        }
+        if ($knowledgeSnippet === '') {
+            $knowledgeSnippet = trim((string) config('laravel-crm.outreach_ai.reply_knowledge_snippet', ''));
+        }
+
+        return [$bookingUrl, $knowledgeSnippet];
     }
 
     protected function normalizeIntent(string $raw): string

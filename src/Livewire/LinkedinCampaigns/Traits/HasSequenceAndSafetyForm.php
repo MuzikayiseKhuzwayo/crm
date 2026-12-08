@@ -18,6 +18,10 @@ trait HasSequenceAndSafetyForm
 
     public string $community_url = '';
 
+    public string $reply_booking_url = '';
+
+    public string $reply_knowledge_snippet = '';
+
     public bool $warmup_enabled = false;
 
     public int $warmup_cap_percent = 40;
@@ -88,6 +92,8 @@ trait HasSequenceAndSafetyForm
         $this->account_key = $campaign->effectiveAccountKey();
         $this->brand_persona = (string) ($campaign->brand_persona ?? '');
         $this->community_url = (string) ($campaign->community_url ?? '');
+        $this->reply_booking_url = (string) ($campaign->reply_booking_url ?? '');
+        $this->reply_knowledge_snippet = (string) ($campaign->reply_knowledge_snippet ?? '');
         $this->warmup_enabled = (bool) $campaign->warmup_enabled;
         $this->warmup_cap_percent = (int) ($campaign->warmup_cap_percent ?: 40);
         $this->status = (string) $campaign->status;
@@ -274,6 +280,8 @@ trait HasSequenceAndSafetyForm
             'account_key' => 'required|string|max:64',
             'brand_persona' => 'nullable|string|max:64',
             'community_url' => 'nullable|string|max:255',
+            'reply_booking_url' => 'nullable|url|max:500',
+            'reply_knowledge_snippet' => 'nullable|string|max:4000',
             'warmup_enabled' => 'boolean',
             'warmup_cap_percent' => 'required|integer|min:1|max:100',
             'daily_connect_limit' => 'required|integer|min:1|max:100',

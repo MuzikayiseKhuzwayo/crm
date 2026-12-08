@@ -42,6 +42,8 @@ class LinkedinCampaignEdit extends Component
             'account_key' => trim($this->account_key) ?: 'default',
             'brand_persona' => trim($this->brand_persona) !== '' ? trim($this->brand_persona) : null,
             'community_url' => trim($this->community_url) !== '' ? trim($this->community_url) : null,
+            'reply_booking_url' => trim($this->reply_booking_url) !== '' ? trim($this->reply_booking_url) : null,
+            'reply_knowledge_snippet' => trim($this->reply_knowledge_snippet) !== '' ? trim($this->reply_knowledge_snippet) : null,
             'warmup_enabled' => $this->warmup_enabled,
             'warmup_cap_percent' => $this->warmup_cap_percent,
             'sequence_steps' => $this->normalizedSequenceSteps(),

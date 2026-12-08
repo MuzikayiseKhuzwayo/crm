@@ -1597,6 +1597,8 @@ class TestSchema
                 $table->string('account_key', 64)->default('default')->index();
                 $table->string('brand_persona', 64)->nullable();
                 $table->string('community_url')->nullable();
+                $table->string('reply_booking_url', 500)->nullable();
+                $table->text('reply_knowledge_snippet')->nullable();
                 $table->boolean('warmup_enabled')->default(false);
                 $table->unsignedTinyInteger('warmup_cap_percent')->default(40);
                 $table->string('name');

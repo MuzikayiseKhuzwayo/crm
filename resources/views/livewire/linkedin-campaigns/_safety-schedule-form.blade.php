@@ -45,6 +45,27 @@
         />
     </div>
 
+    <div class="grid gap-4 rounded-xl border border-base-300 bg-base-200/30 p-4">
+        <div>
+            <h4 class="text-sm font-semibold text-base-content">AI Reply Grounding (Owner / Campaign Specific)</h4>
+            <p class="text-xs text-base-content/70">Injected into self-hosted Qwen3-4B when drafting replies to prospects in this campaign. Leave blank to inherit team defaults.</p>
+        </div>
+        <x-mary-input
+            wire:model="reply_booking_url"
+            type="url"
+            label="Booking / Calendar Link"
+            placeholder="https://cal.com/your-handle/15min"
+            hint="Shared automatically when a prospect replies with interest"
+        />
+        <x-mary-textarea
+            wire:model="reply_knowledge_snippet"
+            label="Approved Offer &amp; FAQ Knowledge Snippet"
+            rows="3"
+            placeholder="Brief positioning, deployment model, pricing guardrails, and FAQs the AI is allowed to reference..."
+            hint="Keeps drafted replies grounded strictly in this account's approved offer"
+        />
+    </div>
+
     <div class="grid md:grid-cols-3 gap-4">
         <x-mary-input
             wire:model="daily_connect_limit"
