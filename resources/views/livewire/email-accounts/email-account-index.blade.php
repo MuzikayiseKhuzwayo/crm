@@ -12,6 +12,41 @@
         </x-slot:actions>
     </x-mary-header>
 
+    {{-- Circuit Breaker Alert Banner --}}
+    @if($circuitBrokenAccounts->isNotEmpty())
+        @php
+            $latestTripped = $circuitBrokenAccounts->first();
+            $trippedCount = $circuitBrokenAccounts->count();
+        @endphp
+        <div role="alert" class="alert alert-error mb-5 shadow">
+            <x-mary-icon name="o-shield-exclamation" class="w-6 h-6 shrink-0" />
+            <div class="flex-1">
+                <h3 class="font-bold">
+                    Circuit Breaker Tripped ({{ $trippedCount }} {{ \Illuminate\Support\Str::plural('mailbox', $trippedCount) }})
+                </h3>
+                <div class="text-xs">
+                    <span class="font-semibold">{{ $circuitBrokenAccounts->pluck('name')->join(', ') }}</span>
+                    · Reason: <span class="font-mono font-semibold">{{ $latestTripped->circuit_broken_reason ?? 'consecutive delivery failures' }}</span>
+                    @if($latestTripped->circuit_broken_at)
+                        · Tripped {{ $latestTripped->circuit_broken_at->diffForHumans() }}
+                    @endif
+                    — Outbound sending has been paused on tripped mailboxes to protect sender reputation.
+                </div>
+            </div>
+            @can('edit crm email-campaigns')
+                <div class="flex flex-wrap gap-2">
+                    <x-mary-button
+                        label="Reset Circuit Breaker"
+                        wire:click="resetCircuitBreaker"
+                        icon="o-arrow-path"
+                        class="btn-sm btn-neutral text-white"
+                        spinner="resetCircuitBreaker"
+                    />
+                </div>
+            @endcan
+        </div>
+    @endif
+
     <x-mary-card shadow>
         <x-mary-table :headers="$headers" :rows="$accounts" with-pagination class="whitespace-nowrap">
             @scope('cell_name', $account)
@@ -34,17 +69,28 @@
 
             @scope('cell_daily_usage', $account)
                 @php
+                    $warmupGovernor = app(\VentureDrake\LaravelCrm\Services\EmailWarmupGovernor::class);
                     $sent = $account->effectiveSentToday();
-                    $limit = max(1, (int) $account->daily_limit);
+                    $limit = max(1, $warmupGovernor->effectiveDailyLimit($account));
                     $atCap = $sent >= $limit;
+                    $warmupDay = $warmupGovernor->warmupDayNumber($account);
                 @endphp
-                <div class="tabular-nums text-sm {{ $atCap ? 'text-warning font-semibold' : '' }}">
-                    {{ $sent }} / {{ $limit }}
+                <div class="flex flex-col">
+                    <div class="tabular-nums text-sm {{ $atCap ? 'text-warning font-semibold' : '' }}">
+                        {{ $sent }} / {{ $limit }}
+                    </div>
+                    @if($account->warmup_enabled)
+                        <div class="text-xs text-info tabular-nums">
+                            Day {{ $warmupDay }} · {{ $sent }}/{{ $limit }} cap
+                        </div>
+                    @endif
                 </div>
             @endscope
 
             @scope('cell_status', $account)
-                @if($account->is_active)
+                @if($account->circuit_broken)
+                    <x-mary-badge value="Circuit Broken" class="badge-error badge-sm text-white" />
+                @elseif($account->is_active)
                     <x-mary-badge value="{{ ucfirst(__('laravel-crm::lang.active')) }}" class="badge-success badge-sm text-white" />
                 @else
                     <x-mary-badge value="{{ ucfirst(__('laravel-crm::lang.paused')) }}" class="badge-ghost badge-sm" />
@@ -68,6 +114,16 @@
             @scope('actions', $account)
                 <div class="flex gap-1 justify-end">
                     @can('edit crm email-campaigns')
+                        @if($account->circuit_broken)
+                            <x-mary-button
+                                icon="o-arrow-path"
+                                wire:click="resetCircuitBreaker({{ $account->id }})"
+                                spinner="resetCircuitBreaker({{ $account->id }})"
+                                tooltip="Reset Circuit Breaker"
+                                aria-label="Reset circuit breaker for {{ $account->name }}"
+                                class="btn-sm btn-square btn-warning text-white"
+                            />
+                        @endif
                         <x-mary-button
                             icon="o-shield-check"
                             wire:click="verifyConnection({{ $account->id }})"
@@ -201,6 +257,26 @@
                         <x-mary-input wire:model="region" label="AWS Region" placeholder="us-east-1" />
                     </div>
                 @endif
+            </div>
+
+            <div class="border-t border-base-300 pt-4 mt-2">
+                <div class="flex items-center justify-between mb-3">
+                    <div class="text-sm font-semibold">Warmup &amp; Throttling</div>
+                    <x-mary-toggle wire:model.live="warmup_enabled" label="Enable progressive warmup" />
+                </div>
+
+                @if($warmup_enabled)
+                    <div class="grid md:grid-cols-3 gap-4 mb-3">
+                        <x-mary-input wire:model="warmup_start_limit" type="number" min="1" max="10000" label="Start Limit (Day 1)" />
+                        <x-mary-input wire:model="warmup_daily_increment" type="number" min="0" max="10000" label="Daily Increment" />
+                        <x-mary-input wire:model="warmup_max_limit" type="number" min="1" max="100000" label="Warmup Max Cap" />
+                    </div>
+                @endif
+
+                <div class="grid md:grid-cols-2 gap-4">
+                    <x-mary-input wire:model="min_delay_seconds" type="number" min="0" max="3600" label="Min Delay Between Sends (sec)" />
+                    <x-mary-input wire:model="max_delay_seconds" type="number" min="0" max="3600" label="Max Delay Between Sends (sec)" />
+                </div>
             </div>
 
             <div class="flex flex-wrap gap-6 pt-3">

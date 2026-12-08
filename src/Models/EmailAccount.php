@@ -6,6 +6,7 @@ use App\User;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Facades\DB;
+use VentureDrake\LaravelCrm\Services\EmailWarmupGovernor;
 use VentureDrake\LaravelCrm\Traits\BelongsToTeams;
 
 class EmailAccount extends Model
@@ -34,11 +35,36 @@ class EmailAccount extends Model
 
     protected $hidden = ['credentials'];
 
+    protected $attributes = [
+        'daily_limit' => 50,
+        'sent_today' => 0,
+        'warmup_enabled' => false,
+        'warmup_start_limit' => 5,
+        'warmup_daily_increment' => 5,
+        'warmup_max_limit' => 50,
+        'min_delay_seconds' => 30,
+        'max_delay_seconds' => 120,
+        'consecutive_failures' => 0,
+        'circuit_broken' => false,
+        'is_active' => true,
+        'is_default' => false,
+    ];
+
     protected $casts = [
         'credentials' => 'encrypted:array',
         'daily_limit' => 'integer',
         'sent_today' => 'integer',
         'sent_today_date' => 'date',
+        'warmup_enabled' => 'boolean',
+        'warmup_started_at' => 'datetime',
+        'warmup_start_limit' => 'integer',
+        'warmup_daily_increment' => 'integer',
+        'warmup_max_limit' => 'integer',
+        'min_delay_seconds' => 'integer',
+        'max_delay_seconds' => 'integer',
+        'consecutive_failures' => 'integer',
+        'circuit_broken' => 'boolean',
+        'circuit_broken_at' => 'datetime',
         'is_active' => 'boolean',
         'is_default' => 'boolean',
         'last_verified_at' => 'datetime',
@@ -77,16 +103,12 @@ class EmailAccount extends Model
 
     public function remainingToday(?CarbonInterface $now = null): int
     {
-        return max(0, (int) $this->daily_limit - $this->effectiveSentToday($now));
+        return app(EmailWarmupGovernor::class)->remainingCapacity($this, $now);
     }
 
     public function hasDailyCapacity(?CarbonInterface $now = null): bool
     {
-        if (! $this->is_active) {
-            return false;
-        }
-
-        return $this->effectiveSentToday($now) < (int) $this->daily_limit;
+        return app(EmailWarmupGovernor::class)->canSend($this, $now);
     }
 
     public function recordSend(?CarbonInterface $now = null): void

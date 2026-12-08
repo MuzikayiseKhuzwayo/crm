@@ -1183,6 +1183,17 @@ class TestSchema
             $table->unsignedInteger('daily_limit')->default(50);
             $table->unsignedInteger('sent_today')->default(0);
             $table->date('sent_today_date')->nullable();
+            $table->boolean('warmup_enabled')->default(false);
+            $table->timestamp('warmup_started_at')->nullable();
+            $table->unsignedInteger('warmup_start_limit')->default(5);
+            $table->unsignedInteger('warmup_daily_increment')->default(5);
+            $table->unsignedInteger('warmup_max_limit')->default(50);
+            $table->unsignedInteger('min_delay_seconds')->default(30);
+            $table->unsignedInteger('max_delay_seconds')->default(120);
+            $table->unsignedInteger('consecutive_failures')->default(0);
+            $table->boolean('circuit_broken')->default(false)->index('crm_ea_circuit_broken_idx');
+            $table->text('circuit_broken_reason')->nullable();
+            $table->timestamp('circuit_broken_at')->nullable();
             $table->boolean('is_active')->default(true)->index();
             $table->boolean('is_default')->default(false)->index();
             $table->timestamp('last_verified_at')->nullable();

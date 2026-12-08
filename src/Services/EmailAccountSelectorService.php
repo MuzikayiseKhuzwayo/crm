@@ -3,6 +3,7 @@
 namespace VentureDrake\LaravelCrm\Services;
 
 use Carbon\CarbonInterface;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use VentureDrake\LaravelCrm\Models\EmailAccount;
 use VentureDrake\LaravelCrm\Models\EmailCampaign;
@@ -10,6 +11,13 @@ use VentureDrake\LaravelCrm\Models\EmailCampaignRecipient;
 
 class EmailAccountSelectorService
 {
+    protected EmailWarmupGovernor $governor;
+
+    public function __construct(?EmailWarmupGovernor $governor = null)
+    {
+        $this->governor = $governor ?? app(EmailWarmupGovernor::class);
+    }
+
     public function hasExplicitAccountConfig(EmailCampaign $campaign): bool
     {
         return (bool) ($campaign->rotation_enabled || $campaign->email_account_id);
@@ -26,7 +34,7 @@ class EmailAccountSelectorService
         if ($campaign->email_account_id) {
             $pinned = EmailAccount::withoutGlobalScopes()->find($campaign->email_account_id);
 
-            if ($pinned && $pinned->hasDailyCapacity($timestamp)) {
+            if ($pinned && $this->governor->canSend($pinned, $timestamp)) {
                 return $pinned;
             }
 
@@ -38,11 +46,46 @@ class EmailAccountSelectorService
             ->orderBy('id')
             ->first();
 
-        if ($default && $default->hasDailyCapacity($timestamp)) {
+        if ($default && $this->governor->canSend($default, $timestamp)) {
             return $default;
         }
 
         return null;
+    }
+
+    /**
+     * Return all accounts currently eligible to send for this campaign.
+     *
+     * @return Collection<int, EmailAccount>
+     */
+    public function eligibleAccountsForCampaign(EmailCampaign $campaign, ?CarbonInterface $now = null): Collection
+    {
+        $timestamp = $now ?? now();
+
+        if ($campaign->rotation_enabled) {
+            return $this->scopedActiveQuery($campaign)
+                ->orderBy('id')
+                ->get()
+                ->filter(fn (EmailAccount $account) => $this->governor->canSend($account, $timestamp))
+                ->values();
+        }
+
+        if ($campaign->email_account_id) {
+            $pinned = EmailAccount::withoutGlobalScopes()->find($campaign->email_account_id);
+
+            return ($pinned && $this->governor->canSend($pinned, $timestamp))
+                ? collect([$pinned])
+                : collect();
+        }
+
+        $default = $this->scopedActiveQuery($campaign)
+            ->where('is_default', true)
+            ->orderBy('id')
+            ->first();
+
+        return ($default && $this->governor->canSend($default, $timestamp))
+            ? collect([$default])
+            : collect();
     }
 
     protected function selectRotatedAccount(EmailCampaign $campaign, CarbonInterface $now): ?EmailAccount
@@ -50,7 +93,7 @@ class EmailAccountSelectorService
         $eligible = $this->scopedActiveQuery($campaign)
             ->orderBy('id')
             ->get()
-            ->filter(fn (EmailAccount $account) => $account->hasDailyCapacity($now))
+            ->filter(fn (EmailAccount $account) => $this->governor->canSend($account, $now))
             ->values();
 
         if ($eligible->isEmpty()) {
@@ -81,6 +124,7 @@ class EmailAccountSelectorService
     {
         return EmailAccount::withoutGlobalScopes()
             ->where('is_active', true)
+            ->where('circuit_broken', false)
             ->when(
                 $campaign->team_id !== null,
                 fn ($q) => $q->where('team_id', $campaign->team_id)

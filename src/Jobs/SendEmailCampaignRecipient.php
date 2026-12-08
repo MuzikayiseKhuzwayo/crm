@@ -13,6 +13,7 @@ use VentureDrake\LaravelCrm\Mail\EmailCampaignMessage;
 use VentureDrake\LaravelCrm\Models\EmailCampaignRecipient;
 use VentureDrake\LaravelCrm\Services\EmailAccountMailerService;
 use VentureDrake\LaravelCrm\Services\EmailAccountSelectorService;
+use VentureDrake\LaravelCrm\Services\EmailWarmupGovernor;
 
 class SendEmailCampaignRecipient implements ShouldQueue
 {
@@ -33,7 +34,8 @@ class SendEmailCampaignRecipient implements ShouldQueue
 
     public function handle(
         ?EmailAccountSelectorService $selector = null,
-        ?EmailAccountMailerService $mailerService = null
+        ?EmailAccountMailerService $mailerService = null,
+        ?EmailWarmupGovernor $governor = null
     ): void {
         $recipient = $this->recipient->fresh();
 
@@ -50,6 +52,7 @@ class SendEmailCampaignRecipient implements ShouldQueue
             return;
         }
 
+        $governor ??= app(EmailWarmupGovernor::class);
         $selector ??= app(EmailAccountSelectorService::class);
         $mailerService ??= app(EmailAccountMailerService::class);
 
@@ -58,8 +61,15 @@ class SendEmailCampaignRecipient implements ShouldQueue
 
         if ($account) {
             $mailable = new EmailCampaignMessage($recipient, $account);
-            $mailerService->sendMailable($account, $recipient->address, $mailable);
-            $account->recordSend();
+
+            try {
+                $mailerService->sendMailable($account, $recipient->address, $mailable);
+            } catch (Throwable $e) {
+                $governor->recordFailure($account, $e->getMessage());
+                throw $e;
+            }
+
+            $governor->recordSuccess($account);
 
             $recipient->update([
                 'status' => 'sent',

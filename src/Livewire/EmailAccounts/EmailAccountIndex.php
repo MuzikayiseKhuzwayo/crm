@@ -5,12 +5,14 @@ namespace VentureDrake\LaravelCrm\Livewire\EmailAccounts;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Collection;
 use Livewire\Attributes\Url;
 use Livewire\Component;
 use Livewire\WithPagination;
 use Mary\Traits\Toast;
 use VentureDrake\LaravelCrm\Models\EmailAccount;
 use VentureDrake\LaravelCrm\Services\EmailAccountMailerService;
+use VentureDrake\LaravelCrm\Services\EmailWarmupGovernor;
 
 class EmailAccountIndex extends Component
 {
@@ -43,6 +45,19 @@ class EmailAccountIndex extends Component
     public bool $is_active = true;
 
     public bool $is_default = false;
+
+    // Warmup & throttling
+    public bool $warmup_enabled = false;
+
+    public int $warmup_start_limit = 5;
+
+    public int $warmup_daily_increment = 5;
+
+    public int $warmup_max_limit = 50;
+
+    public int $min_delay_seconds = 30;
+
+    public int $max_delay_seconds = 120;
 
     // SMTP credentials
     public string $smtp_host = '';
@@ -129,6 +144,12 @@ class EmailAccountIndex extends Component
         $this->daily_limit = (int) $account->daily_limit;
         $this->is_active = (bool) $account->is_active;
         $this->is_default = (bool) $account->is_default;
+        $this->warmup_enabled = (bool) $account->warmup_enabled;
+        $this->warmup_start_limit = (int) ($account->warmup_start_limit ?? 5);
+        $this->warmup_daily_increment = (int) ($account->warmup_daily_increment ?? 5);
+        $this->warmup_max_limit = (int) ($account->warmup_max_limit ?? 50);
+        $this->min_delay_seconds = (int) ($account->min_delay_seconds ?? 30);
+        $this->max_delay_seconds = (int) ($account->max_delay_seconds ?? 120);
 
         $creds = is_array($account->credentials) ? $account->credentials : [];
         $masked = $account->maskedCredentials();
@@ -174,6 +195,12 @@ class EmailAccountIndex extends Component
             'daily_limit' => 'required|integer|min:1|max:100000',
             'is_active' => 'boolean',
             'is_default' => 'boolean',
+            'warmup_enabled' => 'boolean',
+            'warmup_start_limit' => 'required|integer|min:1|max:10000',
+            'warmup_daily_increment' => 'required|integer|min:0|max:10000',
+            'warmup_max_limit' => 'required|integer|min:1|max:100000|gte:warmup_start_limit',
+            'min_delay_seconds' => 'required|integer|min:0|max:3600',
+            'max_delay_seconds' => 'required|integer|min:0|max:3600|gte:min_delay_seconds',
         ];
 
         if ($this->driver === 'smtp') {
@@ -215,6 +242,11 @@ class EmailAccountIndex extends Component
         $existingCreds = ($existing && is_array($existing->credentials)) ? $existing->credentials : [];
         $credentials = $this->buildCredentialsPayload($existingCreds);
 
+        $warmupStartedAt = $existing?->warmup_started_at;
+        if ($this->warmup_enabled && ! $warmupStartedAt) {
+            $warmupStartedAt = now();
+        }
+
         $attributes = [
             'name' => trim($this->name),
             'from_email' => trim($this->from_email),
@@ -223,6 +255,13 @@ class EmailAccountIndex extends Component
             'driver' => $this->driver,
             'credentials' => $credentials,
             'daily_limit' => $this->daily_limit,
+            'warmup_enabled' => $this->warmup_enabled,
+            'warmup_started_at' => $warmupStartedAt,
+            'warmup_start_limit' => $this->warmup_start_limit,
+            'warmup_daily_increment' => $this->warmup_daily_increment,
+            'warmup_max_limit' => $this->warmup_max_limit,
+            'min_delay_seconds' => $this->min_delay_seconds,
+            'max_delay_seconds' => $this->max_delay_seconds,
             'is_active' => $this->is_active,
             'is_default' => $this->is_default,
         ];
@@ -291,6 +330,45 @@ class EmailAccountIndex extends Component
         $this->success($account->is_active ? 'Account activated.' : 'Account paused.');
     }
 
+    /**
+     * @return Collection<int, EmailAccount>
+     */
+    public function circuitBrokenAccounts(): Collection
+    {
+        return EmailAccount::query()
+            ->where('circuit_broken', true)
+            ->orderByDesc('circuit_broken_at')
+            ->get();
+    }
+
+    public function resetCircuitBreaker(?int $id = null): void
+    {
+        $governor = app(EmailWarmupGovernor::class);
+
+        if ($id !== null) {
+            $account = EmailAccount::findOrFail($id);
+            $this->authorize('update', $account);
+            $governor->resetCircuitBreaker($account);
+            $this->success("Circuit breaker reset for {$account->name}.");
+
+            return;
+        }
+
+        $tripped = $this->circuitBrokenAccounts();
+
+        if ($tripped->isEmpty()) {
+            return;
+        }
+
+        foreach ($tripped as $account) {
+            $this->authorize('update', $account);
+            $governor->resetCircuitBreaker($account);
+        }
+
+        $count = $tripped->count();
+        $this->success("Circuit breaker cleared for {$count} mailbox(es).");
+    }
+
     public function delete(int $id): void
     {
         if ($account = EmailAccount::find($id)) {
@@ -343,6 +421,12 @@ class EmailAccountIndex extends Component
         $this->daily_limit = 50;
         $this->is_active = true;
         $this->is_default = false;
+        $this->warmup_enabled = false;
+        $this->warmup_start_limit = 5;
+        $this->warmup_daily_increment = 5;
+        $this->warmup_max_limit = 50;
+        $this->min_delay_seconds = 30;
+        $this->max_delay_seconds = 120;
         $this->smtp_host = '';
         $this->smtp_port = 587;
         $this->smtp_encryption = 'tls';
@@ -364,6 +448,7 @@ class EmailAccountIndex extends Component
             'headers' => $this->headers(),
             'accounts' => $this->accounts(),
             'drivers' => EmailAccount::driverOptions(),
+            'circuitBrokenAccounts' => $this->circuitBrokenAccounts(),
         ]);
     }
 }

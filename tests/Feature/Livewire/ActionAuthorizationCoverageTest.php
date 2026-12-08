@@ -179,6 +179,7 @@ const GUARDED_WITHOUT_PERSISTENCE_SIGNAL = [
     'EmailAccountIndex::openCreateModal',
     'EmailAccountIndex::openEditModal',
     'EmailAccountIndex::openTestModal',
+    'EmailAccountIndex::resetCircuitBreaker',
     'EmailAccountIndex::sendTestEmail',
     'EmailAccountIndex::verifyConnection',
     'OrganizationImport::startImport',
