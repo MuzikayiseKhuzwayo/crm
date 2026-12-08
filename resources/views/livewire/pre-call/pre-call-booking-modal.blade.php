@@ -88,7 +88,7 @@
                                             id="reschedule-at-{{ $booking->id }}"
                                             type="datetime-local"
                                             wire:model="rescheduleMeetingAtLocal"
-                                            class="input input-bordered input-sm w-full"
+                                            class="input input-bordered border-slate-500 [[data-theme=dark]_&]:border-slate-400 input-sm w-full"
                                         />
                                     </div>
                                     <div>
@@ -98,7 +98,7 @@
                                         <select
                                             id="reschedule-tz-{{ $booking->id }}"
                                             wire:model="rescheduleTimezone"
-                                            class="select select-bordered select-sm w-full"
+                                            class="select select-bordered border-slate-500 [[data-theme=dark]_&]:border-slate-400 select-sm w-full"
                                         >
                                             @foreach($timezoneOptions as $tz)
                                                 <option value="{{ $tz['id'] }}">{{ $tz['name'] }}</option>
@@ -113,7 +113,7 @@
                                             id="reschedule-url-{{ $booking->id }}"
                                             type="url"
                                             wire:model="rescheduleMeetingUrl"
-                                            class="input input-bordered input-sm w-full"
+                                            class="input input-bordered border-slate-500 [[data-theme=dark]_&]:border-slate-400 input-sm w-full"
                                         />
                                     </div>
                                 </div>
@@ -158,7 +158,7 @@
                                 <div class="rounded-lg border border-base-200 bg-base-200/30 p-2.5 space-y-1">
                                     <div class="flex items-center justify-between gap-1">
                                         <span class="text-xs font-semibold text-base-content">{{ $tp->touchLabel() }}</span>
-                                        <span class="badge badge-xs {{ $tpBadgeClass }}">{{ $tpStatusLabel }}</span>
+                                        <span class="badge badge-xs whitespace-nowrap shrink-0 {{ $tpBadgeClass }}">{{ $tpStatusLabel }}</span>
                                     </div>
                                     <div class="text-[11px] text-base-content/75 tabular-nums">
                                         @if($tpTime)
@@ -194,7 +194,7 @@
                             · {{ $lead->organization->name }}
                         @endif
                     </span>
-                    <span class="badge badge-xs badge-outline">Single-Thread RFC-5322 Sequence</span>
+                    <span class="badge badge-xs badge-outline whitespace-nowrap shrink-0">Single-Thread RFC-5322 Sequence</span>
                 </div>
             @endif
 
@@ -209,7 +209,7 @@
                         wire:model.live.debounce.400ms="attendeeEmailsText"
                         placeholder="founder@company.com, cto@company.com"
                         aria-invalid="{{ $errors->has('attendeeEmailsText') ? 'true' : 'false' }}"
-                        class="input input-bordered input-sm w-full {{ $errors->has('attendeeEmailsText') ? 'input-error' : '' }}"
+                        class="input input-bordered border-slate-500 [[data-theme=dark]_&]:border-slate-400 input-sm w-full {{ $errors->has('attendeeEmailsText') ? 'input-error' : '' }}"
                     />
                     @error('attendeeEmailsText')
                         <p class="mt-1 text-xs text-error" role="alert">{{ $message }}</p>
@@ -225,7 +225,7 @@
                         type="datetime-local"
                         wire:model.live="meetingAtLocal"
                         aria-invalid="{{ $errors->has('meetingAtLocal') ? 'true' : 'false' }}"
-                        class="input input-bordered input-sm w-full tabular-nums {{ $errors->has('meetingAtLocal') ? 'input-error' : '' }}"
+                        class="input input-bordered border-slate-500 [[data-theme=dark]_&]:border-slate-400 input-sm w-full tabular-nums {{ $errors->has('meetingAtLocal') ? 'input-error' : '' }}"
                     />
                     @error('meetingAtLocal')
                         <p class="mt-1 text-xs text-error" role="alert">{{ $message }}</p>
@@ -239,7 +239,7 @@
                     <select
                         id="precall-timezone"
                         wire:model.live="prospectTimezone"
-                        class="select select-bordered select-sm w-full"
+                        class="select select-bordered border-slate-500 [[data-theme=dark]_&]:border-slate-400 select-sm w-full"
                     >
                         @foreach($timezoneOptions as $tz)
                             <option value="{{ $tz['id'] }}">{{ $tz['name'] }}</option>
@@ -257,7 +257,7 @@
                         wire:model.live.debounce.400ms="meetingUrl"
                         placeholder="https://meet.google.com/xxx-yyyy-zzz"
                         aria-invalid="{{ $errors->has('meetingUrl') ? 'true' : 'false' }}"
-                        class="input input-bordered input-sm w-full {{ $errors->has('meetingUrl') ? 'input-error' : '' }}"
+                        class="input input-bordered border-slate-500 [[data-theme=dark]_&]:border-slate-400 input-sm w-full {{ $errors->has('meetingUrl') ? 'input-error' : '' }}"
                     />
                     @error('meetingUrl')
                         <p class="mt-1 text-xs text-error" role="alert">{{ $message }}</p>
@@ -272,7 +272,7 @@
                         id="precall-briefing-url"
                         type="url"
                         wire:model.live.debounce.400ms="briefingUrl"
-                        class="input input-bordered input-sm w-full"
+                        class="input input-bordered border-slate-500 [[data-theme=dark]_&]:border-slate-400 input-sm w-full"
                     />
                 </div>
 
@@ -285,7 +285,7 @@
                         rows="2"
                         wire:model.live.debounce.500ms="prospectContext"
                         placeholder="e.g. Launching a new B2B vertical across East Africa and exploring owned agentic lead gen"
-                        class="textarea textarea-bordered textarea-sm w-full text-sm"
+                        class="textarea textarea-bordered border-slate-500 [[data-theme=dark]_&]:border-slate-400 textarea-sm w-full text-sm"
                     ></textarea>
                 </div>
             </div>
@@ -327,15 +327,15 @@
                                 };
                                 $isSkipped = ($draft['status'] ?? '') === 'skipped';
                             @endphp
-                            <div class="rounded-lg border border-base-300 bg-base-100 p-3 space-y-2 {{ $isSkipped ? 'opacity-70' : '' }}">
+                            <div class="rounded-lg border border-base-300 {{ $isSkipped ? 'bg-base-200/40' : 'bg-base-100' }} p-3 space-y-2">
                                 <div class="flex flex-wrap items-center justify-between gap-2">
-                                    <div class="flex items-center gap-2">
+                                    <div class="flex flex-wrap items-center gap-2">
                                         <span class="text-xs font-semibold text-base-content">{{ $label }}</span>
-                                        <span class="badge badge-xs {{ $isSkipped ? 'bg-slate-600 text-white border-slate-600' : 'bg-sky-700 text-white border-sky-700' }}">
+                                        <span class="badge badge-xs whitespace-nowrap shrink-0 {{ $isSkipped ? 'bg-slate-600 text-white border-slate-600' : 'bg-sky-700 text-white border-sky-700' }}">
                                             {{ $isSkipped ? 'Skipped' : 'Scheduled' }}
                                         </span>
                                         @if(! $isSkipped)
-                                            <span class="badge badge-xs badge-outline">
+                                            <span class="badge badge-xs badge-outline whitespace-nowrap shrink-0">
                                                 {{ ! empty($draft['is_reply']) ? 'In-Thread Reply' : 'Thread Starter' }}
                                             </span>
                                         @endif
@@ -356,7 +356,7 @@
                                             id="tp-subject-{{ $key }}"
                                             type="text"
                                             wire:model.defer="touchpointDrafts.{{ $key }}.subject"
-                                            class="input input-bordered input-xs w-full font-medium"
+                                            class="input input-bordered border-slate-500 [[data-theme=dark]_&]:border-slate-400 input-xs w-full font-medium"
                                         />
                                     </div>
                                     <div>
@@ -365,7 +365,7 @@
                                             id="tp-body-{{ $key }}"
                                             rows="4"
                                             wire:model.defer="touchpointDrafts.{{ $key }}.body"
-                                            class="textarea textarea-bordered textarea-xs w-full font-mono text-xs leading-relaxed"
+                                            class="textarea textarea-bordered border-slate-500 [[data-theme=dark]_&]:border-slate-400 textarea-xs w-full font-mono text-xs leading-relaxed"
                                         ></textarea>
                                     </div>
                                 @endif
