@@ -22,6 +22,7 @@ use Illuminate\Support\Facades\View;
 use Illuminate\Support\ServiceProvider;
 use Livewire\Livewire;
 use VentureDrake\LaravelCrm\Console\Commands\IssueApiToken;
+use VentureDrake\LaravelCrm\Console\EmailHealthCheck;
 use VentureDrake\LaravelCrm\Console\LaravelCrmAddressTypes;
 use VentureDrake\LaravelCrm\Console\LaravelCrmAddUser;
 use VentureDrake\LaravelCrm\Console\LaravelCrmAgentHeartbeat;
@@ -56,6 +57,7 @@ use VentureDrake\LaravelCrm\Console\LaravelCrmUpdate;
 use VentureDrake\LaravelCrm\Console\LaravelCrmUpgrade;
 use VentureDrake\LaravelCrm\Console\LaravelCrmV2;
 use VentureDrake\LaravelCrm\Console\LaravelCrmXero;
+use VentureDrake\LaravelCrm\Contracts\DnsResolverInterface;
 use VentureDrake\LaravelCrm\Contracts\OutreachCommentDrafterInterface;
 use VentureDrake\LaravelCrm\Contracts\SmsGatewayInterface;
 use VentureDrake\LaravelCrm\Http\Controllers\AgentTelegramWebhookController;
@@ -141,6 +143,7 @@ use VentureDrake\LaravelCrm\Livewire\Deliveries\DeliveryIndex;
 use VentureDrake\LaravelCrm\Livewire\Deliveries\DeliveryRelatedIndex;
 use VentureDrake\LaravelCrm\Livewire\Deliveries\DeliveryShow;
 use VentureDrake\LaravelCrm\Livewire\EmailAccounts\EmailAccountIndex;
+use VentureDrake\LaravelCrm\Livewire\EmailAccounts\EmailDomainHealthPanel;
 use VentureDrake\LaravelCrm\Livewire\EmailCampaigns\EmailCampaignCreate;
 use VentureDrake\LaravelCrm\Livewire\EmailCampaigns\EmailCampaignEdit;
 use VentureDrake\LaravelCrm\Livewire\EmailCampaigns\EmailCampaignIndex;
@@ -326,6 +329,7 @@ use VentureDrake\LaravelCrm\Models\Email;
 use VentureDrake\LaravelCrm\Models\EmailAccount;
 use VentureDrake\LaravelCrm\Models\EmailCampaign;
 use VentureDrake\LaravelCrm\Models\EmailCampaignRecipient;
+use VentureDrake\LaravelCrm\Models\EmailDomainHealth;
 use VentureDrake\LaravelCrm\Models\EmailTemplate;
 use VentureDrake\LaravelCrm\Models\Feature;
 use VentureDrake\LaravelCrm\Models\FeatureComment;
@@ -390,6 +394,7 @@ use VentureDrake\LaravelCrm\Observers\DeliveryProductObserver;
 use VentureDrake\LaravelCrm\Observers\EmailAccountObserver;
 use VentureDrake\LaravelCrm\Observers\EmailCampaignObserver;
 use VentureDrake\LaravelCrm\Observers\EmailCampaignRecipientObserver;
+use VentureDrake\LaravelCrm\Observers\EmailDomainHealthObserver;
 use VentureDrake\LaravelCrm\Observers\EmailObserver;
 use VentureDrake\LaravelCrm\Observers\EmailTemplateObserver;
 use VentureDrake\LaravelCrm\Observers\FeatureCommentObserver;
@@ -454,6 +459,7 @@ use VentureDrake\LaravelCrm\Policies\DealPolicy;
 use VentureDrake\LaravelCrm\Policies\DeliveryPolicy;
 use VentureDrake\LaravelCrm\Policies\EmailAccountPolicy;
 use VentureDrake\LaravelCrm\Policies\EmailCampaignPolicy;
+use VentureDrake\LaravelCrm\Policies\EmailDomainHealthPolicy;
 use VentureDrake\LaravelCrm\Policies\EmailTemplatePolicy;
 use VentureDrake\LaravelCrm\Policies\FeaturePolicy;
 use VentureDrake\LaravelCrm\Policies\FieldGroupPolicy;
@@ -493,6 +499,7 @@ use VentureDrake\LaravelCrm\Policies\TeamPolicy;
 use VentureDrake\LaravelCrm\Policies\UserPolicy;
 use VentureDrake\LaravelCrm\Services\AccountRelayService;
 use VentureDrake\LaravelCrm\Services\ClickSendService;
+use VentureDrake\LaravelCrm\Services\NativeDnsResolver;
 use VentureDrake\LaravelCrm\Services\OutreachCommentDrafter;
 use VentureDrake\LaravelCrm\Services\SettingService;
 use VentureDrake\LaravelCrm\Services\Sms\SmsManager;
@@ -561,6 +568,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
         'VentureDrake\LaravelCrm\Models\ChatConversation' => ChatConversationPolicy::class,
         'VentureDrake\LaravelCrm\Models\ChatWidget' => ChatWidgetPolicy::class,
         'VentureDrake\LaravelCrm\Models\EmailAccount' => EmailAccountPolicy::class,
+        'VentureDrake\LaravelCrm\Models\EmailDomainHealth' => EmailDomainHealthPolicy::class,
         'VentureDrake\LaravelCrm\Models\EmailCampaign' => EmailCampaignPolicy::class,
         'VentureDrake\LaravelCrm\Models\EmailTemplate' => EmailTemplatePolicy::class,
         'VentureDrake\LaravelCrm\Models\SmsCampaign' => SmsCampaignPolicy::class,
@@ -723,6 +731,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
         ChatMessage::observe(ChatMessageObserver::class);
 
         EmailAccount::observe(EmailAccountObserver::class);
+        EmailDomainHealth::observe(EmailDomainHealthObserver::class);
         EmailCampaign::observe(EmailCampaignObserver::class);
         EmailTemplate::observe(EmailTemplateObserver::class);
         EmailCampaignRecipient::observe(EmailCampaignRecipientObserver::class);
@@ -980,6 +989,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
                 LaravelCrmV2::class,
                 LaravelCrmSampleData::class,
                 LaravelCrmEmailCampaignsDispatch::class,
+                EmailHealthCheck::class,
                 LaravelCrmSmsCampaignsDispatch::class,
                 LaravelCrmMonitorCheck::class,
                 LaravelCrmSeedLinkedinTasks::class,
@@ -1100,6 +1110,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
 
         // Email Marketing
         Livewire::component('crm-email-account-index', EmailAccountIndex::class);
+        Livewire::component('crm-email-domain-health-panel', EmailDomainHealthPanel::class);
         Livewire::component('crm-email-campaign-index', EmailCampaignIndex::class);
         Livewire::component('crm-email-campaign-create', EmailCampaignCreate::class);
         Livewire::component('crm-email-campaign-edit', EmailCampaignEdit::class);
@@ -1303,6 +1314,11 @@ class LaravelCrmServiceProvider extends ServiceProvider
                     ->daily()
                     ->withoutOverlapping();
 
+                $schedule->command('laravelcrm:email-health-check')
+                    ->name('laravelCrmEmailHealthCheck')
+                    ->daily()
+                    ->withoutOverlapping();
+
                 if (! is_array(config('laravel-crm.modules')) || in_array('monitoring', config('laravel-crm.modules'))) {
                     $schedule->command('laravelcrm:monitor-check')
                         ->name('laravelCrmMonitorCheck')
@@ -1448,6 +1464,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
         });
 
         $this->app->bind(OutreachCommentDrafterInterface::class, OutreachCommentDrafter::class);
+        $this->app->bind(DnsResolverInterface::class, NativeDnsResolver::class);
 
         $this->app->register(LaravelCrmEventServiceProvider::class);
     }

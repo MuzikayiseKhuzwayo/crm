@@ -1142,4 +1142,15 @@ return [
     'active' => 'active',
     'completed' => 'completed',
     'clone' => 'clone',
+
+    // Email Domain Health
+    'domain_health' => 'domain health',
+    'domain_health_subtitle' => 'Automated SPF, DKIM, DMARC, MX, and DNSBL deliverability checks for your sending domains.',
+    'run_health_check' => 'run health check',
+    'check_domain' => 'check domain',
+    'domain' => 'domain',
+    'dkim_selector' => 'DKIM selector',
+    'deliverability_score' => 'score',
+    'fix_instructions' => 'fix instructions',
+    'no_domains_checked' => 'No sending domains checked yet. Click "Run Health Check" or add a domain below.',
 ];

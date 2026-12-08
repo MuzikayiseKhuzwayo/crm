@@ -1202,6 +1202,24 @@ class TestSchema
             $table->softDeletes();
         });
 
+        Schema::create($prefix.'email_domain_healths', function (Blueprint $table) {
+            $table->bigIncrements('id');
+            $table->string('external_id')->index();
+            $table->unsignedBigInteger('team_id')->nullable()->index();
+            $table->string('domain')->index();
+            $table->string('dkim_selector')->nullable();
+            $table->unsignedTinyInteger('score')->default(0);
+            $table->string('status', 16)->default('critical')->index();
+            $table->string('spf_status', 16)->default('missing');
+            $table->string('dkim_status', 16)->default('missing');
+            $table->string('dmarc_status', 16)->default('missing');
+            $table->string('mx_status', 16)->default('missing');
+            $table->string('blacklist_status', 16)->default('pass');
+            $table->json('details')->nullable();
+            $table->timestamp('checked_at')->nullable();
+            $table->timestamps();
+        });
+
         Schema::create($prefix.'sms_templates', function (Blueprint $table) {
             $table->bigIncrements('id');
             $table->string('external_id')->nullable();
