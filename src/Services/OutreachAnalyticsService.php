@@ -11,6 +11,7 @@ use VentureDrake\LaravelCrm\Models\EmailCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
+use VentureDrake\LaravelCrm\Models\LinkedinOutreachEvent;
 use VentureDrake\LaravelCrm\Services\Ai\OutreachLlmClient;
 
 class OutreachAnalyticsService
@@ -63,13 +64,15 @@ class OutreachAnalyticsService
         $range = $this->normalizeRange($filters['range'] ?? null);
         $platform = $this->normalizePlatform($filters['platform'] ?? null);
         $campaignFilter = $this->normalizeCampaignFilter($filters['campaign_id'] ?? null);
+        $statusFilter = $this->normalizeStatusFilter($filters['status'] ?? null);
         $includeAiHealth = (bool) ($filters['include_ai_health'] ?? true);
+        $includeCharts = (bool) ($filters['include_charts'] ?? true);
 
         $now = now();
         $from = $this->resolveRangeStart($range, $now);
 
-        $socialRecipients = $this->querySocialRecipients($from, $platform, $campaignFilter);
-        $emailRecipients = $this->queryEmailRecipients($from, $platform, $campaignFilter);
+        $socialRecipients = $this->querySocialRecipients($from, $platform, $campaignFilter, $statusFilter);
+        $emailRecipients = $this->queryEmailRecipients($from, $platform, $campaignFilter, $statusFilter);
 
         $totals = $this->emptyBucket();
         $platformBuckets = [];
@@ -177,11 +180,21 @@ class OutreachAnalyticsService
 
         $finalTotals = $this->finalizeBucket($totals);
 
+        $dailyTrend = ['labels' => [], 'connects' => [], 'accepted' => [], 'dms' => [], 'replies' => []];
+        $stepAttribution = ['labels' => [], 'sent' => [], 'replies' => [], 'reply_rate_pct' => []];
+
+        if ($includeCharts) {
+            $socialEvents = $this->querySocialEvents($from, $platform, $campaignFilter, $statusFilter);
+            $dailyTrend = $this->buildDailyTrend($socialEvents, $range, $from, $now);
+            $stepAttribution = $this->buildStepAttribution($socialEvents);
+        }
+
         return [
             'filters' => [
                 'range' => $range,
                 'platform' => $platform,
                 'campaign_id' => $campaignFilter,
+                'status' => $statusFilter,
                 'from' => $from?->toIso8601String(),
                 'to' => $now->toIso8601String(),
             ],
@@ -205,6 +218,8 @@ class OutreachAnalyticsService
             ],
             'by_campaign' => $byCampaign,
             'by_platform' => $byPlatform,
+            'daily_trend' => $dailyTrend,
+            'step_attribution' => $stepAttribution,
             'ai_engine' => $includeAiHealth ? $this->aiEngineStatus() : $this->staticAiEngineStatus(),
             'reply_autonomy' => $this->replyAutonomyMetrics(),
         ];
@@ -230,14 +245,16 @@ class OutreachAnalyticsService
     /**
      * @return array<int, array{id: string, name: string, platform: string}>
      */
-    public function availableCampaigns(?string $platform = null): array
+    public function availableCampaigns(?string $platform = null, ?string $status = null): array
     {
         $normalizedPlatform = $this->normalizePlatform($platform);
+        $normalizedStatus = $this->normalizeStatusFilter($status);
         $options = [];
 
         if ($normalizedPlatform === null || $normalizedPlatform !== self::PLATFORM_EMAIL) {
             $social = LinkedinCampaign::query()
                 ->when($normalizedPlatform !== null, fn (Builder $q) => $q->where('platform', $normalizedPlatform))
+                ->when($normalizedStatus !== null, fn (Builder $q) => $q->where('status', $normalizedStatus))
                 ->orderBy('name')
                 ->get(['id', 'name', 'platform']);
 
@@ -252,6 +269,7 @@ class OutreachAnalyticsService
 
         if ($normalizedPlatform === null || $normalizedPlatform === self::PLATFORM_EMAIL) {
             $email = EmailCampaign::query()
+                ->when($normalizedStatus !== null, fn (Builder $q) => $q->where('status', $normalizedStatus))
                 ->orderBy('name')
                 ->get(['id', 'name']);
 
@@ -319,8 +337,12 @@ class OutreachAnalyticsService
     /**
      * @return Collection<int, LinkedinCampaignRecipient>
      */
-    protected function querySocialRecipients(?CarbonInterface $from, ?string $platform, ?string $campaignFilter): Collection
-    {
+    protected function querySocialRecipients(
+        ?CarbonInterface $from,
+        ?string $platform,
+        ?string $campaignFilter,
+        ?string $statusFilter = null
+    ): Collection {
         if ($platform === self::PLATFORM_EMAIL) {
             return collect();
         }
@@ -331,7 +353,11 @@ class OutreachAnalyticsService
 
         $query = LinkedinCampaignRecipient::query()
             ->with(['campaign', 'lead.pipelineStage'])
-            ->whereHas('campaign');
+            ->whereHas('campaign', function (Builder $cq) use ($statusFilter): void {
+                if ($statusFilter !== null) {
+                    $cq->where('status', $statusFilter);
+                }
+            });
 
         if ($platform !== null) {
             $query->where(function (Builder $q) use ($platform) {
@@ -364,8 +390,12 @@ class OutreachAnalyticsService
     /**
      * @return Collection<int, EmailCampaignRecipient>
      */
-    protected function queryEmailRecipients(?CarbonInterface $from, ?string $platform, ?string $campaignFilter): Collection
-    {
+    protected function queryEmailRecipients(
+        ?CarbonInterface $from,
+        ?string $platform,
+        ?string $campaignFilter,
+        ?string $statusFilter = null
+    ): Collection {
         if ($platform !== null && $platform !== self::PLATFORM_EMAIL) {
             return collect();
         }
@@ -376,7 +406,11 @@ class OutreachAnalyticsService
 
         $query = EmailCampaignRecipient::query()
             ->with(['campaign'])
-            ->whereHas('campaign');
+            ->whereHas('campaign', function (Builder $cq) use ($statusFilter): void {
+                if ($statusFilter !== null) {
+                    $cq->where('status', $statusFilter);
+                }
+            });
 
         if ($campaignFilter !== null && str_starts_with($campaignFilter, 'email:')) {
             $identifier = substr($campaignFilter, 6);
@@ -714,6 +748,188 @@ class OutreachAnalyticsService
         $trimmed = trim((string) $campaignId);
 
         return $trimmed !== '' ? $trimmed : null;
+    }
+
+    protected function normalizeStatusFilter(?string $status): ?string
+    {
+        $value = strtolower(trim((string) ($status ?? '')));
+        if ($value === '' || $value === 'all') {
+            return null;
+        }
+
+        $allowed = [
+            LinkedinCampaign::STATUS_ACTIVE,
+            LinkedinCampaign::STATUS_PAUSED,
+            LinkedinCampaign::STATUS_DRAFT,
+            LinkedinCampaign::STATUS_CIRCUIT_BROKEN,
+            LinkedinCampaign::STATUS_COMPLETED,
+        ];
+
+        return in_array($value, $allowed, true) ? $value : null;
+    }
+
+    /**
+     * @return Collection<int, LinkedinOutreachEvent>
+     */
+    protected function querySocialEvents(
+        ?CarbonInterface $from,
+        ?string $platform,
+        ?string $campaignFilter,
+        ?string $statusFilter = null
+    ): Collection {
+        if ($platform === self::PLATFORM_EMAIL) {
+            return collect();
+        }
+
+        if ($campaignFilter !== null && str_starts_with($campaignFilter, 'email:')) {
+            return collect();
+        }
+
+        $query = LinkedinOutreachEvent::query()
+            ->whereIn('action', [
+                LinkedinOutreachEvent::ACTION_CONNECT_SENT,
+                LinkedinOutreachEvent::ACTION_ACCEPTED,
+                LinkedinOutreachEvent::ACTION_DM_SENT,
+                LinkedinOutreachEvent::ACTION_REPLY_RECEIVED,
+            ])
+            ->whereHas('campaign', function (Builder $cq) use ($platform, $campaignFilter, $statusFilter): void {
+                if ($platform !== null) {
+                    $cq->where('platform', $platform);
+                }
+
+                if ($statusFilter !== null) {
+                    $cq->where('status', $statusFilter);
+                }
+
+                if ($campaignFilter !== null) {
+                    if (is_numeric($campaignFilter)) {
+                        $cq->where('id', (int) $campaignFilter);
+                    } else {
+                        $cq->where('external_id', $campaignFilter);
+                    }
+                }
+            });
+
+        if ($from !== null) {
+            $query->where('occurred_at', '>=', $from);
+        }
+
+        return $query
+            ->orderBy('occurred_at')
+            ->get(['action', 'step', 'occurred_at']);
+    }
+
+    /**
+     * @param  Collection<int, LinkedinOutreachEvent>  $events
+     * @return array{labels: array<int, string>, connects: array<int, int>, accepted: array<int, int>, dms: array<int, int>, replies: array<int, int>}
+     */
+    protected function buildDailyTrend(
+        Collection $events,
+        string $range,
+        ?CarbonInterface $from,
+        Carbon $now
+    ): array {
+        $endDay = $now->copy()->startOfDay();
+
+        if ($from !== null) {
+            $startDay = $from->copy()->startOfDay();
+        } elseif ($events->isNotEmpty() && $events->first()->occurred_at !== null) {
+            $earliest = Carbon::parse($events->first()->occurred_at)->startOfDay();
+            $minStart = $endDay->copy()->subDays(29);
+            $startDay = $earliest->lt($minStart) ? $minStart : $earliest;
+        } else {
+            $startDay = $endDay->copy()->subDays(13);
+        }
+
+        $days = [];
+        $cursor = $startDay->copy();
+        while ($cursor->lte($endDay)) {
+            $key = $cursor->format('Y-m-d');
+            $days[$key] = [
+                'label' => $cursor->format('M j'),
+                'connects' => 0,
+                'accepted' => 0,
+                'dms' => 0,
+                'replies' => 0,
+            ];
+            $cursor->addDay();
+        }
+
+        foreach ($events as $event) {
+            if ($event->occurred_at === null) {
+                continue;
+            }
+            $dayKey = Carbon::parse($event->occurred_at)->format('Y-m-d');
+            if (! isset($days[$dayKey])) {
+                continue;
+            }
+
+            match ($event->action) {
+                LinkedinOutreachEvent::ACTION_CONNECT_SENT => $days[$dayKey]['connects']++,
+                LinkedinOutreachEvent::ACTION_ACCEPTED => $days[$dayKey]['accepted']++,
+                LinkedinOutreachEvent::ACTION_DM_SENT => $days[$dayKey]['dms']++,
+                LinkedinOutreachEvent::ACTION_REPLY_RECEIVED => $days[$dayKey]['replies']++,
+                default => null,
+            };
+        }
+
+        return [
+            'labels' => array_values(array_column($days, 'label')),
+            'connects' => array_values(array_column($days, 'connects')),
+            'accepted' => array_values(array_column($days, 'accepted')),
+            'dms' => array_values(array_column($days, 'dms')),
+            'replies' => array_values(array_column($days, 'replies')),
+        ];
+    }
+
+    /**
+     * @param  Collection<int, LinkedinOutreachEvent>  $events
+     * @return array{labels: array<int, string>, sent: array<int, int>, replies: array<int, int>, reply_rate_pct: array<int, float>}
+     */
+    protected function buildStepAttribution(Collection $events): array
+    {
+        $maxStep = 0;
+        $sentByStep = [];
+        $repliesByStep = [];
+
+        foreach ($events as $event) {
+            $step = (int) ($event->step ?? 0);
+            if ($step < 1) {
+                continue;
+            }
+            $maxStep = max($maxStep, min($step, 10));
+
+            if (in_array($event->action, [LinkedinOutreachEvent::ACTION_CONNECT_SENT, LinkedinOutreachEvent::ACTION_DM_SENT], true)) {
+                $sentByStep[$step] = ($sentByStep[$step] ?? 0) + 1;
+            } elseif ($event->action === LinkedinOutreachEvent::ACTION_REPLY_RECEIVED) {
+                $repliesByStep[$step] = ($repliesByStep[$step] ?? 0) + 1;
+            }
+        }
+
+        if ($maxStep === 0) {
+            return ['labels' => [], 'sent' => [], 'replies' => [], 'reply_rate_pct' => []];
+        }
+
+        $labels = [];
+        $sent = [];
+        $replies = [];
+        $replyRates = [];
+
+        for ($s = 1; $s <= $maxStep; $s++) {
+            $sCount = $sentByStep[$s] ?? 0;
+            $rCount = $repliesByStep[$s] ?? 0;
+            $labels[] = $s === 1 ? 'Step 1 (Connect)' : "Step {$s}";
+            $sent[] = $sCount;
+            $replies[] = $rCount;
+            $replyRates[] = $sCount > 0 ? round(($rCount / $sCount) * 100, 1) : 0.0;
+        }
+
+        return [
+            'labels' => $labels,
+            'sent' => $sent,
+            'replies' => $replies,
+            'reply_rate_pct' => $replyRates,
+        ];
     }
 
     protected function resolveRangeStart(string $range, Carbon $now): ?Carbon

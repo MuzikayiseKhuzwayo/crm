@@ -2,7 +2,11 @@
 
 namespace VentureDrake\LaravelCrm\Services;
 
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use RuntimeException;
+use Throwable;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachEvent;
@@ -19,6 +23,8 @@ class OutreachReplyTriageService
 
     public const MODE_AUTONOMOUS = 'autonomous';
 
+    public const SETTING_AUTONOMY_MODE_KEY = 'outreach_reply_autonomy_mode';
+
     protected const UNSUBSCRIBE_PATTERN = '/\b(unsubscribe|opt[\s-]?out|do not contact|don\'t contact|stop messaging|remove me|take me off|leave me alone|not interested.*remove)\b/i';
 
     protected const PRICING_LEGAL_PATTERN = '/\b(custom pricing|enterprise pricing|volume discount|discount|contract|nda|msa|sla|legal|terms of service|terms and conditions|gdpr|compliance|lawyer|attorney|procurement)\b/i';
@@ -32,9 +38,112 @@ class OutreachReplyTriageService
 
     public function autonomyMode(): string
     {
+        $override = $this->storedAutonomyModeOverride();
+        if ($override !== null) {
+            return $override;
+        }
+
         $mode = strtolower(trim((string) config('laravel-crm.outreach_ai.reply_autonomy_mode', self::MODE_HITL)));
 
         return $mode === self::MODE_AUTONOMOUS ? self::MODE_AUTONOMOUS : self::MODE_HITL;
+    }
+
+    public function setAutonomyMode(string $mode, ?int $teamId = null): string
+    {
+        $normalized = strtolower(trim($mode)) === self::MODE_AUTONOMOUS
+            ? self::MODE_AUTONOMOUS
+            : self::MODE_HITL;
+
+        if ($normalized === self::MODE_AUTONOMOUS) {
+            $metrics = $this->approvalMetrics($teamId);
+            if (! ($metrics['autonomy_unlocked'] ?? false)) {
+                $target = number_format((float) ($metrics['unlock_threshold_percent'] ?? 95.0), 1);
+
+                throw new RuntimeException("Autonomous mode is locked until unedited approval reaches {$target}%.");
+            }
+        }
+
+        Cache::forever(self::SETTING_AUTONOMY_MODE_KEY, $normalized);
+
+        try {
+            $table = (new Setting)->getTable();
+            if (Schema::hasTable($table)) {
+                $rows = Setting::query()
+                    ->withoutGlobalScope(BelongsToTeamsScope::class)
+                    ->where('name', self::SETTING_AUTONOMY_MODE_KEY)
+                    ->get();
+
+                if ($rows->isEmpty()) {
+                    Setting::withoutEvents(function () use ($normalized): void {
+                        Setting::query()->create([
+                            'name' => self::SETTING_AUTONOMY_MODE_KEY,
+                            'value' => $normalized,
+                            'global' => 1,
+                        ]);
+                    });
+                } else {
+                    Setting::withoutEvents(function () use ($rows, $normalized): void {
+                        foreach ($rows as $row) {
+                            $row->update(['value' => $normalized]);
+                        }
+                    });
+                }
+            }
+        } catch (Throwable) {
+            // Keep Cache override even if settings table is unavailable in unit tests.
+        }
+
+        return $normalized;
+    }
+
+    public function clearAutonomyModeOverride(): void
+    {
+        Cache::forget(self::SETTING_AUTONOMY_MODE_KEY);
+
+        try {
+            $table = (new Setting)->getTable();
+            if (Schema::hasTable($table)) {
+                Setting::withoutEvents(function (): void {
+                    Setting::query()
+                        ->withoutGlobalScope(BelongsToTeamsScope::class)
+                        ->where('name', self::SETTING_AUTONOMY_MODE_KEY)
+                        ->delete();
+                });
+            }
+        } catch (Throwable) {
+            // Ignore when settings table is unavailable.
+        }
+    }
+
+    protected function storedAutonomyModeOverride(): ?string
+    {
+        $cached = Cache::get(self::SETTING_AUTONOMY_MODE_KEY);
+        if (is_string($cached) && in_array(strtolower(trim($cached)), [self::MODE_HITL, self::MODE_AUTONOMOUS], true)) {
+            return strtolower(trim($cached));
+        }
+
+        try {
+            $table = (new Setting)->getTable();
+            if (Schema::hasTable($table)) {
+                $row = Setting::query()
+                    ->withoutGlobalScope(BelongsToTeamsScope::class)
+                    ->where('name', self::SETTING_AUTONOMY_MODE_KEY)
+                    ->first();
+
+                if ($row && is_string($row->value)) {
+                    $val = strtolower(trim($row->value));
+                    if (in_array($val, [self::MODE_HITL, self::MODE_AUTONOMOUS], true)) {
+                        Cache::forever(self::SETTING_AUTONOMY_MODE_KEY, $val);
+
+                        return $val;
+                    }
+                }
+            }
+        } catch (Throwable) {
+            // Fallback cleanly to config when DB is not ready.
+        }
+
+        return null;
     }
 
     public function confidenceThreshold(): float

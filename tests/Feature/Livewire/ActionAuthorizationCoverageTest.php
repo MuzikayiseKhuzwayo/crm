@@ -177,6 +177,7 @@ const SAFE_METHOD_DELEGATES = ['ProductCreate::createProduct'];
  */
 const GUARDED_WITHOUT_PERSISTENCE_SIGNAL = [
     'OrganizationImport::startImport',
+    'OutreachAnalytics::setAiProvider',
     'PersonImport::startImport',
     'TemplateSettings::save',
     'UserImport::startImport',
