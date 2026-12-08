@@ -2379,3 +2379,84 @@ test('claimNextTask rotates fairly across platforms so >50 older queued leads on
         Carbon::setTestNow();
     }
 });
+
+test('syncInboxEvents ignores automated practice greetings without halting follow-up sequence while real replies still mark replied', function () {
+    $service = app(LinkedinOutreachService::class);
+    $now = Carbon::parse('2026-12-08 14:30:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    try {
+        $campaign = LinkedinCampaign::create([
+            'team_id' => 1,
+            'name' => 'Dental Auto-Reply Test',
+            'platform' => LinkedinCampaign::PLATFORM_FACEBOOK,
+            'account_key' => 'techfusion_automata',
+            'status' => LinkedinCampaign::STATUS_ACTIVE,
+            'warmup_enabled' => false,
+            'daily_connect_limit' => 50,
+            'daily_dm_limit' => 50,
+            'weekly_connect_limit' => 150,
+            'working_hours_start' => '00:00',
+            'working_hours_end' => '23:59',
+            'timezone' => 'UTC',
+        ]);
+
+        $autoRecipient = LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_FACEBOOK,
+            'profile_url' => 'https://www.facebook.com/leeorthotexas/',
+            'linkedin_url' => 'https://www.facebook.com/leeorthotexas/',
+            'normalized_handle' => 'leeorthotexas',
+            'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+            'current_step' => 1,
+            'next_action_at' => $now->copy()->addDays(2),
+        ]);
+
+        $humanRecipient = LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_FACEBOOK,
+            'profile_url' => 'https://www.facebook.com/shersmiles/',
+            'linkedin_url' => 'https://www.facebook.com/shersmiles/',
+            'normalized_handle' => 'shersmiles',
+            'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+            'current_step' => 1,
+            'next_action_at' => $now->copy()->addDays(2),
+        ]);
+
+        $service->syncInboxEvents(
+            1,
+            [],
+            [
+                [
+                    'slug' => 'leeorthotexas',
+                    'snippet' => "Hi! Thanks for contacting us. We've received your message and appreciate you reaching out. Someone from our team will get back to you soon.",
+                    'replied_at' => $now->toIso8601String(),
+                ],
+                [
+                    'slug' => 'shersmiles',
+                    'snippet' => 'Hey! Sure, send over the case study and let us know what times work Thursday.',
+                    'replied_at' => $now->toIso8601String(),
+                ],
+            ],
+            [],
+            LinkedinCampaign::PLATFORM_FACEBOOK,
+            'techfusion_automata'
+        );
+
+        $autoRecipient->refresh();
+        $humanRecipient->refresh();
+        $campaign->refresh();
+
+        expect($autoRecipient->status)->toBe(LinkedinCampaignRecipient::STATUS_IN_SEQUENCE)
+            ->and($autoRecipient->replied_at)->toBeNull()
+            ->and($autoRecipient->next_action_at)->not->toBeNull()
+            ->and($autoRecipient->metadata['last_automated_reply_snippet'] ?? null)->toContain('Thanks for contacting us')
+            ->and($humanRecipient->status)->toBe(LinkedinCampaignRecipient::STATUS_REPLIED)
+            ->and($humanRecipient->replied_at)->not->toBeNull()
+            ->and($campaign->replied_count)->toBe(1);
+    } finally {
+        Carbon::setTestNow();
+    }
+});

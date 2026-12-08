@@ -1743,6 +1743,15 @@ class LinkedinOutreachService
                         continue;
                     }
 
+                    if ($snippet !== '' && $this->isLikelyAutomatedReply($snippet)) {
+                        $existingMeta = is_array($recipient->metadata) ? $recipient->metadata : [];
+                        $existingMeta['last_automated_reply_snippet'] = mb_substr($snippet, 0, 240);
+                        $existingMeta['last_automated_reply_at'] = $repliedAt->toIso8601String();
+                        $recipient->update(['metadata' => $existingMeta]);
+
+                        continue;
+                    }
+
                     $recipient->update([
                         'status' => LinkedinCampaignRecipient::STATUS_REPLIED,
                         'replied_at' => $repliedAt,
@@ -3482,5 +3491,51 @@ class LinkedinOutreachService
         return $teamId === null
             ? $query->whereNull('team_id')
             : $query->where('team_id', $teamId);
+    }
+
+    /**
+     * Identify common Facebook Page / Instagram Business / LinkedIn automated greetings and
+     * out-of-office responders so outreach sequences do not halt prematurely waiting for a human reply.
+     */
+    public function isLikelyAutomatedReply(?string $snippet): bool
+    {
+        $normalized = trim((string) preg_replace('/\s+/u', ' ', (string) $snippet));
+        if ($normalized === '') {
+            return false;
+        }
+
+        $explicitPatterns = [
+            '/\b(?:this is an?\s+)?auto(?:mated|matic)?\s*(?:reply|response|message|greeting)\b/i',
+            '/\bauto[\s-]?responder\b/i',
+            '/\baway\s+message\b/i',
+            '/\bout\s+of\s+(?:the\s+)?office\b/i',
+            '/\b(?:our\s+)?(?:office|clinic|practice|team)\s+is\s+currently\s+(?:closed|away|unavailable)\b/i',
+            '/\bplease\s+(?:select|choose)\s+(?:an\s+option|from\s+the\s+options|one\s+of\s+the\s+(?:options|following))\b/i',
+            '/\bif\s+this\s+is\s+an?\s+(?:dental|medical)\s+emergency\b/i',
+        ];
+        foreach ($explicitPatterns as $pattern) {
+            if (preg_match($pattern, $normalized) === 1) {
+                return true;
+            }
+        }
+
+        $thanksContact = '/\bthanks?\s+for\s+(?:contacting|messaging|reaching\s+out(?:\s+to)?|getting\s+in\s+touch(?:\s+with)?)\s+us\b|\bthank\s+you\s+for\s+(?:contacting|messaging|reaching\s+out(?:\s+to)?|getting\s+in\s+touch(?:\s+with)?)\b/i';
+        $autoAck = '/\b(?:received\s+your\s+message|get\s+back\s+to\s+you|respond\s+(?:as\s+soon|shortly|soon|during)|appreciate\s+you\s+(?:reaching|contacting|messaging)|try\s+to\s+be\s+as\s+responsive|currently\s+(?:away|closed|unavailable)|someone\s+(?:from\s+our\s+team\s+)?will\s+(?:be\s+with|reply|respond|get\s+back)|business\s+hours|office\s+hours|as\s+soon\s+as\s+possible|shortly)\b/i';
+        $receivedMsg = '/\bwe(?:\'|’| )?(?:ve|have)\s+received\s+your\s+message\b/i';
+        $currentlyAway = '/\b(?:we\s+are|we\'re|we’re)\s+(?:currently\s+)?(?:away|closed|unavailable|not\s+available\s+right\s+now)\b/i';
+
+        if (preg_match($autoAck, $normalized) === 1 && (
+            preg_match($thanksContact, $normalized) === 1 ||
+            preg_match($receivedMsg, $normalized) === 1 ||
+            preg_match($currentlyAway, $normalized) === 1
+        )) {
+            return true;
+        }
+
+        if (mb_strlen($normalized) <= 140 && preg_match('/^(?:hi|hello|hey|welcome|thanks?\s+for\s+(?:contacting|messaging|reaching\s+out))\b.*\bhow\s+can\s+(?:we|i)\s+help\s+you\s+today\??\s*$/is', $normalized) === 1) {
+            return true;
+        }
+
+        return false;
     }
 }
