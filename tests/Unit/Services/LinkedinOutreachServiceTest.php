@@ -2460,3 +2460,89 @@ test('syncInboxEvents ignores automated practice greetings without halting follo
         Carbon::setTestNow();
     }
 });
+
+test('syncInboxEvents ignores participant-name-only snippets and empty snippets on uncontacted queued recipients', function () {
+    $service = app(LinkedinOutreachService::class);
+    $now = Carbon::parse('2026-12-08 15:50:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    try {
+        $campaign = LinkedinCampaign::create([
+            'team_id' => 1,
+            'name' => 'Facebook Name Guard Test',
+            'platform' => LinkedinCampaign::PLATFORM_FACEBOOK,
+            'account_key' => 'techfusion_automata',
+            'status' => LinkedinCampaign::STATUS_ACTIVE,
+            'warmup_enabled' => false,
+            'daily_connect_limit' => 50,
+            'daily_dm_limit' => 50,
+            'weekly_connect_limit' => 150,
+            'working_hours_start' => '00:00',
+            'working_hours_end' => '23:59',
+            'timezone' => 'UTC',
+        ]);
+
+        $org = Organization::create([
+            'team_id' => 1,
+            'name' => 'Klinik Pergigian Dr Shal',
+        ]);
+        $person = Person::create([
+            'team_id' => 1,
+            'organization_id' => $org->id,
+            'first_name' => 'Klinik Pergigian Dr Shal Team',
+        ]);
+        $lead = Lead::create([
+            'team_id' => 1,
+            'person_id' => $person->id,
+            'organization_id' => $org->id,
+            'title' => 'Klinik Pergigian Dr Shal - Practice Owner',
+            'relay_status' => 'active',
+        ]);
+
+        $queuedRecipient = LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'lead_id' => $lead->id,
+            'person_id' => $person->id,
+            'platform' => LinkedinCampaign::PLATFORM_FACEBOOK,
+            'profile_url' => 'https://www.facebook.com/828556283874126/',
+            'linkedin_url' => '',
+            'normalized_handle' => '828556283874126',
+            'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+            'current_step' => 0,
+            'next_action_at' => $now->copy()->subMinutes(10),
+        ]);
+
+        $counts = $service->syncInboxEvents(
+            1,
+            [],
+            [
+                [
+                    'slug' => '828556283874126',
+                    'participant_name' => 'Klinik Pergigian Dr Shal Dental Surgery',
+                    'snippet' => 'Klinik Pergigian Dr Shal Dental Surgery',
+                    'replied_at' => $now->toIso8601String(),
+                ],
+                [
+                    'slug' => '828556283874126',
+                    'snippet' => '',
+                    'replied_at' => $now->toIso8601String(),
+                ],
+            ],
+            [],
+            LinkedinCampaign::PLATFORM_FACEBOOK,
+            'techfusion_automata'
+        );
+
+        $queuedRecipient->refresh();
+        $campaign->refresh();
+
+        expect($counts['replied'])->toBe(0)
+            ->and($queuedRecipient->status)->toBe(LinkedinCampaignRecipient::STATUS_QUEUED)
+            ->and($queuedRecipient->replied_at)->toBeNull()
+            ->and($campaign->replied_count)->toBe(0)
+            ->and(LinkedinOutreachMessage::where('linkedin_campaign_recipient_id', $queuedRecipient->id)->count())->toBe(0);
+    } finally {
+        Carbon::setTestNow();
+    }
+});

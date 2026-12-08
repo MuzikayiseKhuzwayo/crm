@@ -1642,7 +1642,8 @@ class LinkedinOutreachService
                     : $resolveActiveRecipientsByName($participantName);
 
                 if ($matchingRecipients->isEmpty()) {
-                    if ($snippet !== '' && $slug !== null) {
+                    $isParticipantEcho = $participantName !== '' && mb_strtolower($snippet) === mb_strtolower($participantName);
+                    if ($snippet !== '' && $slug !== null && ! $isParticipantEcho) {
                         $resolved = $this->outreachActivityService->resolveTargetByHandle($teamId, $targetPlatform, $slug);
                         if ($resolved['lead'] || $resolved['person']) {
                             $fallbackRes = $this->outreachActivityService->record([
@@ -1676,6 +1677,20 @@ class LinkedinOutreachService
                     $alreadyReplied = $recipient->status === LinkedinCampaignRecipient::STATUS_REPLIED;
 
                     if ($snippet !== '' && $this->isOutboundEchoSnippet($recipient, $campaign, $snippet)) {
+                        continue;
+                    }
+
+                    if ($snippet !== '' && $this->isParticipantNameOnlySnippet($recipient, $snippet, $participantName)) {
+                        continue;
+                    }
+
+                    if (
+                        $snippet === ''
+                        && $recipient->status === LinkedinCampaignRecipient::STATUS_QUEUED
+                        && (int) $recipient->current_step === 0
+                        && $recipient->last_dm_sent_at === null
+                        && $recipient->connect_sent_at === null
+                    ) {
                         continue;
                     }
 
@@ -2930,6 +2945,76 @@ class LinkedinOutreachService
             ->where('linkedin_campaign_recipient_id', $recipient->id)
             ->where('direction', LinkedinOutreachMessage::DIRECTION_OUTBOUND)
             ->count();
+    }
+
+    protected function isParticipantNameOnlySnippet(
+        LinkedinCampaignRecipient $recipient,
+        string $snippet,
+        string $participantName = ''
+    ): bool {
+        if (str_contains($snippet, '?') || str_contains($snippet, '!')) {
+            return false;
+        }
+
+        $normSnippet = $this->normalizeParticipantName($snippet);
+        if ($normSnippet === null) {
+            return false;
+        }
+
+        $snippetWords = array_values(array_filter(explode(' ', $normSnippet)));
+        if (count($snippetWords) > 8) {
+            return false;
+        }
+
+        $lead = $this->resolveLead($recipient);
+        $person = $this->resolvePerson($recipient, $lead);
+        $org = $lead?->organization ?? $person?->organization;
+
+        $personFullName = trim((string) (($person?->first_name ?? '').' '.($person?->last_name ?? '')));
+        $handleText = str_replace(['-', '_', '.'], ' ', (string) ($recipient->resolvedNormalizedHandle() ?? ''));
+
+        $identityCandidates = array_filter([
+            $participantName,
+            $personFullName,
+            $org?->name,
+            $handleText,
+        ], static fn ($val): bool => is_string($val) && trim($val) !== '');
+
+        $stopwords = [
+            'team', 'dental', 'dentistry', 'orthodontics', 'orthodontic', 'clinic', 'surgery',
+            'practice', 'center', 'centre', 'studio', 'office', 'group', 'associates', 'family',
+            'cosmetic', 'implant', 'implants', 'care', 'dds', 'dmd', 'llc', 'inc', 'ltd', 'pllc',
+            'pc', 'dr', 'the', 'and', 'of', 'at',
+        ];
+        $distinctiveSnippetTokens = array_values(array_filter(
+            $snippetWords,
+            static fn (string $token): bool => strlen($token) >= 3 && ! in_array($token, $stopwords, true)
+        ));
+
+        foreach ($identityCandidates as $candidate) {
+            $normCandidate = $this->normalizeParticipantName((string) $candidate);
+            if ($normCandidate === null) {
+                continue;
+            }
+            if ($normSnippet === $normCandidate) {
+                return true;
+            }
+            if (count($distinctiveSnippetTokens) >= 2) {
+                $candidateWords = array_values(array_filter(explode(' ', $normCandidate)));
+                $distinctiveCandidateTokens = array_values(array_filter(
+                    $candidateWords,
+                    static fn (string $token): bool => strlen($token) >= 3 && ! in_array($token, $stopwords, true)
+                ));
+                if (
+                    count($distinctiveCandidateTokens) >= 2
+                    && empty(array_diff($distinctiveSnippetTokens, $distinctiveCandidateTokens))
+                ) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     protected function isOutboundEchoSnippet(
