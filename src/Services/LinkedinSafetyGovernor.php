@@ -21,21 +21,21 @@ class LinkedinSafetyGovernor
     ];
 
     /**
-     * Evaluate whether a campaign (scoped by team_id, linkedin_campaign_id, platform, and account_key)
-     * is allowed to execute the given outreach action right now.
+     * Evaluate all requested actions for a campaign in a single batched pass
+     * (2 grouped COUNT queries + at most 1 cooldown query instead of 8 queries per action).
      *
-     * @return array{
+     * @param  array<int, string>  $actions
+     * @return array<string, array{
      *     allowed: bool,
      *     reason: ?string,
      *     sent_today: array{connect: int, dm: int, follow: int, like_posts: int, comment: int},
      *     sent_this_week: array{connect: int, dm: int},
      *     remaining_today: array{connect: int, dm: int, follow: int, like_posts: int, comment: int},
      *     next_eligible_at: ?Carbon
-     * }
+     * }>
      */
-    public function evaluate(LinkedinCampaign $campaign, string $action, ?CarbonInterface $now = null): array
+    public function evaluateAllActions(LinkedinCampaign $campaign, array $actions, ?CarbonInterface $now = null): array
     {
-        $normalizedAction = $this->normalizeAction($action);
         $platform = $campaign->effectivePlatform();
         $accountKey = $campaign->effectiveAccountKey();
         $campaignId = (int) $campaign->id;
@@ -46,47 +46,38 @@ class LinkedinSafetyGovernor
         $startOfDayUtc = $nowLocal->copy()->startOfDay()->utc();
         $rollingWeekStartUtc = $nowUtc->copy()->subDays(7);
 
-        $connectsToday = $this->scopedEventsQuery($campaign->team_id, $campaignId, $platform, $accountKey)
-            ->where('action', LinkedinOutreachEvent::ACTION_CONNECT_SENT)
+        $todayRows = $this->scopedEventsQuery($campaign->team_id, $campaignId, $platform, $accountKey)
+            ->whereIn('action', [
+                LinkedinOutreachEvent::ACTION_CONNECT_SENT,
+                LinkedinOutreachEvent::ACTION_DM_SENT,
+                LinkedinOutreachEvent::ACTION_FOLLOW_SENT,
+                LinkedinOutreachEvent::ACTION_LIKES_SENT,
+                LinkedinOutreachEvent::ACTION_COMMENT_SENT,
+            ])
             ->where('occurred_at', '>=', $startOfDayUtc)
             ->where('occurred_at', '<=', $nowUtc)
-            ->count();
+            ->selectRaw('action, COUNT(*) as aggregate_count')
+            ->groupBy('action')
+            ->pluck('aggregate_count', 'action');
 
-        $connectsThisWeek = $this->scopedEventsQuery($campaign->team_id, $campaignId, $platform, $accountKey)
-            ->where('action', LinkedinOutreachEvent::ACTION_CONNECT_SENT)
+        $weekRows = $this->scopedEventsQuery($campaign->team_id, $campaignId, $platform, $accountKey)
+            ->whereIn('action', [
+                LinkedinOutreachEvent::ACTION_CONNECT_SENT,
+                LinkedinOutreachEvent::ACTION_DM_SENT,
+            ])
             ->where('occurred_at', '>=', $rollingWeekStartUtc)
             ->where('occurred_at', '<=', $nowUtc)
-            ->count();
+            ->selectRaw('action, COUNT(*) as aggregate_count')
+            ->groupBy('action')
+            ->pluck('aggregate_count', 'action');
 
-        $dmsToday = $this->scopedEventsQuery($campaign->team_id, $campaignId, $platform, $accountKey)
-            ->where('action', LinkedinOutreachEvent::ACTION_DM_SENT)
-            ->where('occurred_at', '>=', $startOfDayUtc)
-            ->where('occurred_at', '<=', $nowUtc)
-            ->count();
-
-        $dmsThisWeek = $this->scopedEventsQuery($campaign->team_id, $campaignId, $platform, $accountKey)
-            ->where('action', LinkedinOutreachEvent::ACTION_DM_SENT)
-            ->where('occurred_at', '>=', $rollingWeekStartUtc)
-            ->where('occurred_at', '<=', $nowUtc)
-            ->count();
-
-        $followsToday = $this->scopedEventsQuery($campaign->team_id, $campaignId, $platform, $accountKey)
-            ->where('action', LinkedinOutreachEvent::ACTION_FOLLOW_SENT)
-            ->where('occurred_at', '>=', $startOfDayUtc)
-            ->where('occurred_at', '<=', $nowUtc)
-            ->count();
-
-        $likesToday = $this->scopedEventsQuery($campaign->team_id, $campaignId, $platform, $accountKey)
-            ->where('action', LinkedinOutreachEvent::ACTION_LIKES_SENT)
-            ->where('occurred_at', '>=', $startOfDayUtc)
-            ->where('occurred_at', '<=', $nowUtc)
-            ->count();
-
-        $commentsToday = $this->scopedEventsQuery($campaign->team_id, $campaignId, $platform, $accountKey)
-            ->where('action', LinkedinOutreachEvent::ACTION_COMMENT_SENT)
-            ->where('occurred_at', '>=', $startOfDayUtc)
-            ->where('occurred_at', '<=', $nowUtc)
-            ->count();
+        $connectsToday = (int) ($todayRows[LinkedinOutreachEvent::ACTION_CONNECT_SENT] ?? 0);
+        $connectsThisWeek = (int) ($weekRows[LinkedinOutreachEvent::ACTION_CONNECT_SENT] ?? 0);
+        $dmsToday = (int) ($todayRows[LinkedinOutreachEvent::ACTION_DM_SENT] ?? 0);
+        $dmsThisWeek = (int) ($weekRows[LinkedinOutreachEvent::ACTION_DM_SENT] ?? 0);
+        $followsToday = (int) ($todayRows[LinkedinOutreachEvent::ACTION_FOLLOW_SENT] ?? 0);
+        $likesToday = (int) ($todayRows[LinkedinOutreachEvent::ACTION_LIKES_SENT] ?? 0);
+        $commentsToday = (int) ($todayRows[LinkedinOutreachEvent::ACTION_COMMENT_SENT] ?? 0);
 
         $sentToday = [
             'connect' => $connectsToday,
@@ -118,154 +109,177 @@ class LinkedinSafetyGovernor
             'comment' => max(0, $dailyCommentLimit - $commentsToday),
         ];
 
-        if ($campaign->status !== LinkedinCampaign::STATUS_ACTIVE) {
-            return $this->result(false, 'campaign_'.$campaign->status, $remainingToday, null, $sentToday, $sentThisWeek);
-        }
-
         $activeDays = $this->normalizeActiveDays($campaign->active_days);
         $startHour = (int) $campaign->active_start_hour;
         $endHour = (int) $campaign->active_end_hour;
 
-        if (! $this->isWithinWorkingWindow($nowLocal, $activeDays, $startHour, $endHour)) {
-            $nextWindow = $this->nextWorkingWindow($nowLocal, $activeDays, $startHour, $endHour);
-
-            return $this->result(false, 'outside_working_hours', $remainingToday, $nextWindow, $sentToday, $sentThisWeek);
-        }
-
-        if ($normalizedAction === 'connect') {
-            if ($connectsToday >= $dailyConnectLimit) {
-                $nextWindow = $this->nextWorkingWindow(
-                    $nowLocal->copy()->addDay()->startOfDay(),
-                    $activeDays,
-                    $startHour,
-                    $endHour
-                );
-
-                return $this->result(false, 'daily_connect_limit_reached', $remainingToday, $nextWindow, $sentToday, $sentThisWeek);
-            }
-
-            if ($connectsThisWeek >= $weeklyConnectLimit) {
-                $excessOffset = max(0, $connectsThisWeek - max(1, $weeklyConnectLimit));
-                $expiringConnect = $this->scopedEventsQuery($campaign->team_id, $campaignId, $platform, $accountKey)
-                    ->where('action', LinkedinOutreachEvent::ACTION_CONNECT_SENT)
-                    ->where('occurred_at', '>=', $rollingWeekStartUtc)
-                    ->orderBy('occurred_at', 'asc')
-                    ->orderBy('id', 'asc')
-                    ->skip($excessOffset)
-                    ->first();
-
-                $nextEligible = $expiringConnect
-                    ? $this->alignToWorkingWindow(
-                        Carbon::instance($expiringConnect->occurred_at)->copy()->addDays(7)->addSecond()->setTimezone($timezone),
-                        $activeDays,
-                        $startHour,
-                        $endHour
-                    )
-                    : $this->nextWorkingWindow($nowLocal->copy()->addDay()->startOfDay(), $activeDays, $startHour, $endHour);
-
-                return $this->result(false, 'weekly_connect_limit_reached', $remainingToday, $nextEligible, $sentToday, $sentThisWeek);
-            }
-        } elseif ($normalizedAction === 'dm') {
-            if ($dmsToday >= $dailyDmLimit) {
-                $nextWindow = $this->nextWorkingWindow(
-                    $nowLocal->copy()->addDay()->startOfDay(),
-                    $activeDays,
-                    $startHour,
-                    $endHour
-                );
-
-                return $this->result(false, 'daily_dm_limit_reached', $remainingToday, $nextWindow, $sentToday, $sentThisWeek);
-            }
-
-            if ($weeklyDmLimit !== null && $dmsThisWeek >= $weeklyDmLimit) {
-                $excessOffset = max(0, $dmsThisWeek - max(1, $weeklyDmLimit));
-                $expiringDm = $this->scopedEventsQuery($campaign->team_id, $campaignId, $platform, $accountKey)
-                    ->where('action', LinkedinOutreachEvent::ACTION_DM_SENT)
-                    ->where('occurred_at', '>=', $rollingWeekStartUtc)
-                    ->orderBy('occurred_at', 'asc')
-                    ->orderBy('id', 'asc')
-                    ->skip($excessOffset)
-                    ->first();
-
-                $nextEligible = $expiringDm
-                    ? $this->alignToWorkingWindow(
-                        Carbon::instance($expiringDm->occurred_at)->copy()->addDays(7)->addSecond()->setTimezone($timezone),
-                        $activeDays,
-                        $startHour,
-                        $endHour
-                    )
-                    : $this->nextWorkingWindow($nowLocal->copy()->addDay()->startOfDay(), $activeDays, $startHour, $endHour);
-
-                return $this->result(false, 'weekly_dm_limit_reached', $remainingToday, $nextEligible, $sentToday, $sentThisWeek);
-            }
-        } elseif ($normalizedAction === 'follow') {
-            if ($followsToday >= $dailyFollowLimit) {
-                $nextWindow = $this->nextWorkingWindow(
-                    $nowLocal->copy()->addDay()->startOfDay(),
-                    $activeDays,
-                    $startHour,
-                    $endHour
-                );
-
-                return $this->result(false, 'daily_follow_limit_reached', $remainingToday, $nextWindow, $sentToday, $sentThisWeek);
-            }
-        } elseif ($normalizedAction === 'like_posts') {
-            if ($likesToday >= $dailyLikeLimit) {
-                $nextWindow = $this->nextWorkingWindow(
-                    $nowLocal->copy()->addDay()->startOfDay(),
-                    $activeDays,
-                    $startHour,
-                    $endHour
-                );
-
-                return $this->result(false, 'daily_like_limit_reached', $remainingToday, $nextWindow, $sentToday, $sentThisWeek);
-            }
-        } elseif ($normalizedAction === 'comment') {
-            if ($commentsToday >= $dailyCommentLimit) {
-                $nextWindow = $this->nextWorkingWindow(
-                    $nowLocal->copy()->addDay()->startOfDay(),
-                    $activeDays,
-                    $startHour,
-                    $endHour
-                );
-
-                return $this->result(false, 'daily_comment_limit_reached', $remainingToday, $nextWindow, $sentToday, $sentThisWeek);
-            }
-        } else {
-            return $this->result(false, 'unsupported_action', $remainingToday, null, $sentToday, $sentThisWeek);
-        }
-
+        $cooldownLoaded = false;
+        $cooldownNextEligible = null;
         $minDelaySeconds = (int) $campaign->min_delay_seconds;
-        if ($minDelaySeconds > 0) {
-            $lastSendEvent = $this->scopedEventsQuery($campaign->team_id, $campaignId, $platform, $accountKey)
-                ->whereIn('action', [
-                    LinkedinOutreachEvent::ACTION_CONNECT_SENT,
-                    LinkedinOutreachEvent::ACTION_DM_SENT,
-                    LinkedinOutreachEvent::ACTION_FOLLOW_SENT,
-                    LinkedinOutreachEvent::ACTION_LIKES_SENT,
-                    LinkedinOutreachEvent::ACTION_COMMENT_SENT,
-                ])
-                ->where('occurred_at', '<=', $nowUtc)
-                ->orderBy('occurred_at', 'desc')
-                ->first();
 
-            if ($lastSendEvent && $lastSendEvent->occurred_at) {
-                $cooldownEndsAt = Carbon::instance($lastSendEvent->occurred_at)->copy()->utc()->addSeconds($minDelaySeconds);
+        $results = [];
+        foreach ($actions as $action) {
+            $normalizedAction = $this->normalizeAction($action);
 
-                if ($cooldownEndsAt->isAfter($nowUtc)) {
-                    $nextEligible = $this->alignToWorkingWindow(
-                        $cooldownEndsAt->copy()->setTimezone($timezone),
-                        $activeDays,
-                        $startHour,
-                        $endHour
-                    );
+            if ($campaign->status !== LinkedinCampaign::STATUS_ACTIVE) {
+                $results[$action] = $this->result(false, 'campaign_'.$campaign->status, $remainingToday, null, $sentToday, $sentThisWeek);
 
-                    return $this->result(false, 'cooldown_active', $remainingToday, $nextEligible, $sentToday, $sentThisWeek);
+                continue;
+            }
+
+            if (! $this->isWithinWorkingWindow($nowLocal, $activeDays, $startHour, $endHour)) {
+                $nextWindow = $this->nextWorkingWindow($nowLocal, $activeDays, $startHour, $endHour);
+                $results[$action] = $this->result(false, 'outside_working_hours', $remainingToday, $nextWindow, $sentToday, $sentThisWeek);
+
+                continue;
+            }
+
+            if ($normalizedAction === 'connect') {
+                if ($connectsToday >= $dailyConnectLimit) {
+                    $nextWindow = $this->nextWorkingWindow($nowLocal->copy()->addDay()->startOfDay(), $activeDays, $startHour, $endHour);
+                    $results[$action] = $this->result(false, 'daily_connect_limit_reached', $remainingToday, $nextWindow, $sentToday, $sentThisWeek);
+
+                    continue;
+                }
+
+                if ($connectsThisWeek >= $weeklyConnectLimit) {
+                    $excessOffset = max(0, $connectsThisWeek - max(1, $weeklyConnectLimit));
+                    $expiringConnect = $this->scopedEventsQuery($campaign->team_id, $campaignId, $platform, $accountKey)
+                        ->where('action', LinkedinOutreachEvent::ACTION_CONNECT_SENT)
+                        ->where('occurred_at', '>=', $rollingWeekStartUtc)
+                        ->orderBy('occurred_at', 'asc')
+                        ->orderBy('id', 'asc')
+                        ->skip($excessOffset)
+                        ->first();
+
+                    $nextEligible = $expiringConnect
+                        ? $this->alignToWorkingWindow(
+                            Carbon::instance($expiringConnect->occurred_at)->copy()->addDays(7)->addSecond()->setTimezone($timezone),
+                            $activeDays,
+                            $startHour,
+                            $endHour
+                        )
+                        : $this->nextWorkingWindow($nowLocal->copy()->addDay()->startOfDay(), $activeDays, $startHour, $endHour);
+
+                    $results[$action] = $this->result(false, 'weekly_connect_limit_reached', $remainingToday, $nextEligible, $sentToday, $sentThisWeek);
+
+                    continue;
+                }
+            } elseif ($normalizedAction === 'dm') {
+                if ($dmsToday >= $dailyDmLimit) {
+                    $nextWindow = $this->nextWorkingWindow($nowLocal->copy()->addDay()->startOfDay(), $activeDays, $startHour, $endHour);
+                    $results[$action] = $this->result(false, 'daily_dm_limit_reached', $remainingToday, $nextWindow, $sentToday, $sentThisWeek);
+
+                    continue;
+                }
+
+                if ($weeklyDmLimit !== null && $dmsThisWeek >= $weeklyDmLimit) {
+                    $excessOffset = max(0, $dmsThisWeek - max(1, $weeklyDmLimit));
+                    $expiringDm = $this->scopedEventsQuery($campaign->team_id, $campaignId, $platform, $accountKey)
+                        ->where('action', LinkedinOutreachEvent::ACTION_DM_SENT)
+                        ->where('occurred_at', '>=', $rollingWeekStartUtc)
+                        ->orderBy('occurred_at', 'asc')
+                        ->orderBy('id', 'asc')
+                        ->skip($excessOffset)
+                        ->first();
+
+                    $nextEligible = $expiringDm
+                        ? $this->alignToWorkingWindow(
+                            Carbon::instance($expiringDm->occurred_at)->copy()->addDays(7)->addSecond()->setTimezone($timezone),
+                            $activeDays,
+                            $startHour,
+                            $endHour
+                        )
+                        : $this->nextWorkingWindow($nowLocal->copy()->addDay()->startOfDay(), $activeDays, $startHour, $endHour);
+
+                    $results[$action] = $this->result(false, 'weekly_dm_limit_reached', $remainingToday, $nextEligible, $sentToday, $sentThisWeek);
+
+                    continue;
+                }
+            } elseif ($normalizedAction === 'follow') {
+                if ($followsToday >= $dailyFollowLimit) {
+                    $nextWindow = $this->nextWorkingWindow($nowLocal->copy()->addDay()->startOfDay(), $activeDays, $startHour, $endHour);
+                    $results[$action] = $this->result(false, 'daily_follow_limit_reached', $remainingToday, $nextWindow, $sentToday, $sentThisWeek);
+
+                    continue;
+                }
+            } elseif ($normalizedAction === 'like_posts') {
+                if ($likesToday >= $dailyLikeLimit) {
+                    $nextWindow = $this->nextWorkingWindow($nowLocal->copy()->addDay()->startOfDay(), $activeDays, $startHour, $endHour);
+                    $results[$action] = $this->result(false, 'daily_like_limit_reached', $remainingToday, $nextWindow, $sentToday, $sentThisWeek);
+
+                    continue;
+                }
+            } elseif ($normalizedAction === 'comment') {
+                if ($commentsToday >= $dailyCommentLimit) {
+                    $nextWindow = $this->nextWorkingWindow($nowLocal->copy()->addDay()->startOfDay(), $activeDays, $startHour, $endHour);
+                    $results[$action] = $this->result(false, 'daily_comment_limit_reached', $remainingToday, $nextWindow, $sentToday, $sentThisWeek);
+
+                    continue;
+                }
+            } else {
+                $results[$action] = $this->result(false, 'unsupported_action', $remainingToday, null, $sentToday, $sentThisWeek);
+
+                continue;
+            }
+
+            if ($minDelaySeconds > 0) {
+                if (! $cooldownLoaded) {
+                    $cooldownLoaded = true;
+                    $lastSendEvent = $this->scopedEventsQuery($campaign->team_id, $campaignId, $platform, $accountKey)
+                        ->whereIn('action', [
+                            LinkedinOutreachEvent::ACTION_CONNECT_SENT,
+                            LinkedinOutreachEvent::ACTION_DM_SENT,
+                            LinkedinOutreachEvent::ACTION_FOLLOW_SENT,
+                            LinkedinOutreachEvent::ACTION_LIKES_SENT,
+                            LinkedinOutreachEvent::ACTION_COMMENT_SENT,
+                        ])
+                        ->where('occurred_at', '<=', $nowUtc)
+                        ->orderBy('occurred_at', 'desc')
+                        ->first();
+
+                    if ($lastSendEvent && $lastSendEvent->occurred_at) {
+                        $cooldownEndsAt = Carbon::instance($lastSendEvent->occurred_at)->copy()->utc()->addSeconds($minDelaySeconds);
+                        if ($cooldownEndsAt->isAfter($nowUtc)) {
+                            $cooldownNextEligible = $this->alignToWorkingWindow(
+                                $cooldownEndsAt->copy()->setTimezone($timezone),
+                                $activeDays,
+                                $startHour,
+                                $endHour
+                            );
+                        }
+                    }
+                }
+
+                if ($cooldownNextEligible !== null) {
+                    $results[$action] = $this->result(false, 'cooldown_active', $remainingToday, $cooldownNextEligible, $sentToday, $sentThisWeek);
+
+                    continue;
                 }
             }
+
+            $results[$action] = $this->result(true, null, $remainingToday, null, $sentToday, $sentThisWeek);
         }
 
-        return $this->result(true, null, $remainingToday, null, $sentToday, $sentThisWeek);
+        return $results;
+    }
+
+    /**
+     * Evaluate whether a campaign (scoped by team_id, linkedin_campaign_id, platform, and account_key)
+     * is allowed to execute the given outreach action right now.
+     *
+     * @return array{
+     *     allowed: bool,
+     *     reason: ?string,
+     *     sent_today: array{connect: int, dm: int, follow: int, like_posts: int, comment: int},
+     *     sent_this_week: array{connect: int, dm: int},
+     *     remaining_today: array{connect: int, dm: int, follow: int, like_posts: int, comment: int},
+     *     next_eligible_at: ?Carbon
+     * }
+     */
+    public function evaluate(LinkedinCampaign $campaign, string $action, ?CarbonInterface $now = null): array
+    {
+        return $this->evaluateAllActions($campaign, [$action], $now)[$action];
     }
 
     public function canExecute(LinkedinCampaign $campaign, string $action, ?CarbonInterface $now = null): bool

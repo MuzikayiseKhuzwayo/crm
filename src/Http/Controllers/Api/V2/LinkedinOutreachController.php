@@ -222,9 +222,14 @@ class LinkedinOutreachController extends ApiController
                 'dm' => 0,
             ];
 
+            $evalsByAction = $this->safetyGovernor->evaluateAllActions(
+                $campaign,
+                LinkedinOutreachService::SUPPORTED_ACTIONS,
+                $now
+            );
+
             foreach (LinkedinOutreachService::SUPPORTED_ACTIONS as $action) {
-                $eval = $this->safetyGovernor->evaluate($campaign, $action, $now);
-                $evalsByAction[$action] = $eval;
+                $eval = $evalsByAction[$action];
                 $actionRemaining = (int) ($eval['remaining_today'][$action] ?? 0);
                 $campaignRemaining[$action] = $actionRemaining;
                 $remainingToday[$action] += $actionRemaining;
@@ -268,6 +273,7 @@ class LinkedinOutreachController extends ApiController
                 'daily_like_limit' => $campaign->effectiveLimit((int) ($campaign->daily_like_limit ?? 60)),
                 'daily_comment_limit' => $campaign->effectiveLimit((int) ($campaign->daily_comment_limit ?? 15)),
                 'min_delay_seconds' => (int) $campaign->min_delay_seconds,
+                'max_delay_seconds' => max((int) $campaign->min_delay_seconds, (int) ($campaign->max_delay_seconds ?? $campaign->min_delay_seconds)),
             ];
 
             $campaignDue = (int) ($dueCountsByCampaign[$campaign->id] ?? 0);
@@ -871,9 +877,9 @@ class LinkedinOutreachController extends ApiController
             'comment' => 0,
         ];
         foreach ($activeCampaigns as $campaign) {
+            $evals = $this->safetyGovernor->evaluateAllActions($campaign, LinkedinOutreachService::SUPPORTED_ACTIONS, $now);
             foreach (LinkedinOutreachService::SUPPORTED_ACTIONS as $action) {
-                $eval = $this->safetyGovernor->evaluate($campaign, $action, $now);
-                $remainingToday[$action] += (int) ($eval['remaining_today'][$action] ?? 0);
+                $remainingToday[$action] += (int) ($evals[$action]['remaining_today'][$action] ?? 0);
             }
         }
 

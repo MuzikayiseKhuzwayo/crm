@@ -491,3 +491,69 @@ test('safety governor ignores future-dated events so stale inbox sync timestamps
         ->and($dmEval['reason'])->toBeNull()
         ->and($dmEval['remaining_today']['dm'])->toBe(30);
 });
+
+test('evaluateAllActions matches single-action evaluate results across all actions in one batched pass', function () {
+    $governor = new LinkedinSafetyGovernor;
+    $now = Carbon::parse('2026-11-25 11:00:00', 'Africa/Johannesburg');
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Batched Eval Campaign',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'default',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'daily_connect_limit' => 2,
+        'weekly_connect_limit' => 50,
+        'daily_dm_limit' => 5,
+        'daily_follow_limit' => 10,
+        'daily_like_limit' => 20,
+        'daily_comment_limit' => 4,
+        'min_delay_seconds' => 0,
+        'active_days' => [1, 2, 3, 4, 5],
+        'active_start_hour' => 8,
+        'active_end_hour' => 18,
+        'timezone' => 'Africa/Johannesburg',
+    ]);
+
+    LinkedinOutreachEvent::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'default',
+        'action' => LinkedinOutreachEvent::ACTION_CONNECT_SENT,
+        'occurred_at' => $now->copy()->subMinutes(10)->utc(),
+    ]);
+    LinkedinOutreachEvent::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'default',
+        'action' => LinkedinOutreachEvent::ACTION_CONNECT_SENT,
+        'occurred_at' => $now->copy()->subMinutes(5)->utc(),
+    ]);
+    LinkedinOutreachEvent::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'default',
+        'action' => LinkedinOutreachEvent::ACTION_DM_SENT,
+        'occurred_at' => $now->copy()->subMinutes(3)->utc(),
+    ]);
+
+    $actions = ['connect', 'dm', 'follow', 'like_posts', 'comment'];
+    $batched = $governor->evaluateAllActions($campaign, $actions, $now);
+
+    foreach ($actions as $action) {
+        $single = $governor->evaluate($campaign, $action, $now);
+        expect($batched[$action]['allowed'])->toBe($single['allowed'])
+            ->and($batched[$action]['reason'])->toBe($single['reason'])
+            ->and($batched[$action]['remaining_today'])->toBe($single['remaining_today'])
+            ->and($batched[$action]['next_eligible_at']?->toIso8601String())
+            ->toBe($single['next_eligible_at']?->toIso8601String());
+    }
+
+    expect($batched['connect']['allowed'])->toBeFalse()
+        ->and($batched['connect']['reason'])->toBe('daily_connect_limit_reached')
+        ->and($batched['dm']['allowed'])->toBeTrue()
+        ->and($batched['dm']['remaining_today']['dm'])->toBe(4);
+});
