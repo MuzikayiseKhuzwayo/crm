@@ -105,14 +105,24 @@ abstract class TestCase extends OrchestraTestCase
         // Livewire component tests can render views that reference <x-mary-form>/<x-mary-badge>.
         $app['config']->set('mary.prefix', 'mary-');
 
-        // Scope compiled views per ParaTest worker (TEST_TOKEN) to avoid parallel file races on Windows/Linux
+        // Scope compiled views and DomPDF font/temp caches per ParaTest worker (TEST_TOKEN)
+        // to avoid parallel file races on Windows/Linux.
         $testToken = getenv('TEST_TOKEN');
-        $compiledViewsPath = sys_get_temp_dir().'/testbench_compiled_views'
-            .($testToken !== false && $testToken !== '' ? '_'.$testToken : '');
+        $workerSuffix = ($testToken !== false && $testToken !== '') ? '_'.$testToken : '';
+
+        $compiledViewsPath = sys_get_temp_dir().'/testbench_compiled_views'.$workerSuffix;
         if (! is_dir($compiledViewsPath)) {
             @mkdir($compiledViewsPath, 0777, true);
         }
         $app['config']->set('view.compiled', $compiledViewsPath);
+
+        $dompdfCachePath = sys_get_temp_dir().'/testbench_dompdf_cache'.$workerSuffix;
+        if (! is_dir($dompdfCachePath)) {
+            @mkdir($dompdfCachePath, 0777, true);
+        }
+        $app['config']->set('dompdf.options.font_dir', $dompdfCachePath);
+        $app['config']->set('dompdf.options.font_cache', $dompdfCachePath);
+        $app['config']->set('dompdf.options.temp_dir', $dompdfCachePath);
 
         // cknow/laravel-money is not auto-discovered under testbench, so views that call
         // `money($amount, $currency)` can't locate the moneyphp ISO currency table. Point
