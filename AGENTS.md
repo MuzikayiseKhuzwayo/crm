@@ -216,14 +216,14 @@ php artisan laravelcrm:import-linkedin-leads /path/to/dataset.json [--user=1] [-
 
 ## Adding a New CRM Entity (checklist)
 
-1. Migration in `database/updates/` as a real timestamped `.php` file (`YYYY_MM_DD_HHMMSS_*.php`) with `crm_` prefix table and `external_id`, `team_id`, `user_created_id`, `user_updated_id` columns (**invariant:** `database/migrations/*.stub` is frozen at 130 files and enforced by `MigrationDeliveryTest` — never add new `.stub` files there)
+1. Migration in `database/updates/` as a real timestamped `.php` file (`YYYY_MM_DD_HHMMSS_*.php`) with `crm_` prefix table and `external_id`, `team_id`, `user_created_id`, `user_updated_id` columns (**invariant:** `database/migrations/*.stub` is frozen at 130 files and enforced by `MigrationDeliveryTest` — never add new `.stub` files there), and mirror the new table/columns in `tests/TestSchema.php` so Testbench SQLite tests create them automatically
 2. Model in `src/Models/` extending base `Model`
 3. Observer in `src/Observers/` — set `external_id` (UUID), auto-increment `number`/`*_id` on `creating`
 4. Policy in `src/Policies/` — register in `ServiceProvider::$policies`
 5. Service in `src/Services/` with `create()` / `update()` methods
 6. Repository in `src/Repositories/` (thin wrapper)
 7. Livewire components in `src/Livewire/{Entity}/`: `EntityIndex`, `EntityShow`, `EntityCreate`, `EntityEdit` + shared `Traits/HasEntityCommon`
-8. Controller in `src/Http/Controllers/` returning views
+8. Controller in `src/Http/Controllers/` returning views (for V2 JSON APIs, extend `src/Http/Controllers/Api/V2/ApiController`, which provides `resolveTeamId(Request $request): ?int`, `perPage()`, and `applySort()`)
 9. Routes in `src/Http/routes.php` under a named group
 10. Views in `resources/views/{entity}/`
 11. Register Livewire components and Observer in `LaravelCrmServiceProvider`

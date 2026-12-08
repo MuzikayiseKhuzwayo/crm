@@ -55,4 +55,20 @@ abstract class ApiController extends BaseController
 
         return $query->orderBy($column, $direction);
     }
+
+    protected function resolveTeamId(Request $request): ?int
+    {
+        if (! config('laravel-crm.teams')) {
+            return null;
+        }
+
+        $user = $request->user();
+        if (! $user) {
+            return null;
+        }
+
+        $teamId = $user->currentTeam->id ?? $user->current_team_id ?? $user->current_crm_team_id ?? null;
+
+        return $teamId !== null ? (int) $teamId : null;
+    }
 }
