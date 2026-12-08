@@ -47,7 +47,10 @@ class LinkedinOutreachMessage extends Model
 
     public static function stripSenderPrefix(string $body): string
     {
-        return trim((string) preg_replace('/^\s*you\s*:\s*/i', '', trim($body)));
+        $withoutYou = trim((string) preg_replace('/^\s*you\s*:\s*/iu', '', trim($body)));
+        $withoutBullet = trim((string) preg_replace('/^\s*[^\s•][^•\n]{0,59}\s+•\s+/u', '', $withoutYou));
+
+        return $withoutBullet !== '' ? $withoutBullet : $withoutYou;
     }
 
     public static function normalizeForHash(string $body): string

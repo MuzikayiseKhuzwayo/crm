@@ -2040,3 +2040,73 @@ test('syncInboxEvents ignores connect notes even after template edits and clamps
         ->count();
     expect($futureEvents)->toBe(0);
 });
+
+it('strips Flagship Web sender bullet prefix so thread_reconcile deduplicates connect notes', function () {
+    expect(LinkedinOutreachMessage::stripSenderPrefix('Muzikayise Khuzwayo • Hi Deogratius — great to connect.'))
+        ->toBe('Hi Deogratius — great to connect.')
+        ->and(LinkedinOutreachMessage::stripSenderPrefix('You: Hi Deogratius — great to connect.'))
+        ->toBe('Hi Deogratius — great to connect.')
+        ->and(LinkedinOutreachMessage::stripSenderPrefix('• Bullet item should stay intact'))
+        ->toBe('• Bullet item should stay intact');
+
+    $service = new LinkedinOutreachService;
+    $now = now()->startOfMinute();
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Bullet Prefix Dedup Campaign',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'body' => 'Hi {{first_name}} — great to connect.'],
+            ['step' => 2, 'action' => 'dm', 'delay_hours' => 0, 'body' => 'Thanks for connecting, {{first_name}}.'],
+        ],
+    ]);
+
+    $person = Person::create(['team_id' => 1, 'first_name' => 'Deogratius', 'last_name' => 'Lazari']);
+    $recipient = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'person_id' => $person->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/deolazari/',
+        'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+        'current_step' => 1,
+        'lease_token' => 'lease-bullet-dedup',
+        'leased_at' => $now,
+        'lease_expires_at' => $now->copy()->addMinutes(5),
+        'connect_sent_at' => $now->copy()->subMinutes(15),
+        'connected_at' => $now->copy()->subMinutes(2),
+    ]);
+
+    LinkedinOutreachMessage::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'linkedin_campaign_recipient_id' => $recipient->id,
+        'direction' => LinkedinOutreachMessage::DIRECTION_OUTBOUND,
+        'step' => 0,
+        'source' => LinkedinOutreachMessage::SOURCE_WORKER,
+        'body_snippet' => 'Hi Deogratius — great to connect.',
+        'content_hash' => LinkedinOutreachMessage::computeContentHash('Hi Deogratius — great to connect.'),
+        'occurred_at' => $now->copy()->subMinutes(15),
+    ]);
+
+    $service->completeTask($recipient, 'lease-bullet-dedup', [
+        'sent_text' => 'Thanks for connecting, Deogratius.',
+        'completed_step' => 2,
+        'prior_outbound_count' => 1,
+        'thread_messages' => [
+            [
+                'direction' => 'outbound',
+                'body' => 'Muzikayise Khuzwayo • Hi Deogratius — great to connect.',
+                'occurred_at' => $now->copy()->subMinutes(15)->toIso8601String(),
+                'timestamp_precision' => 'estimated',
+            ],
+        ],
+    ]);
+
+    $step0Messages = LinkedinOutreachMessage::withoutGlobalScope(BelongsToTeamsScope::class)
+        ->where('linkedin_campaign_recipient_id', $recipient->id)
+        ->where('step', 0)
+        ->count();
+
+    expect($step0Messages)->toBe(1);
+});
