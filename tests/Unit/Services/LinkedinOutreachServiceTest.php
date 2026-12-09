@@ -2528,6 +2528,21 @@ test('syncInboxEvents ignores participant-name-only snippets and empty snippets 
                     'snippet' => '',
                     'replied_at' => $now->toIso8601String(),
                 ],
+                [
+                    'slug' => '828556283874126',
+                    'snippet' => '·',
+                    'replied_at' => $now->toIso8601String(),
+                ],
+                [
+                    'slug' => '828556283874126',
+                    'snippet' => '•',
+                    'replied_at' => $now->toIso8601String(),
+                ],
+                [
+                    'slug' => '828556283874126',
+                    'snippet' => '...',
+                    'replied_at' => $now->toIso8601String(),
+                ],
             ],
             [],
             LinkedinCampaign::PLATFORM_FACEBOOK,

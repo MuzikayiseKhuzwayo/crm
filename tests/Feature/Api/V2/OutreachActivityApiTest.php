@@ -384,3 +384,55 @@ test('ActivityFeed Outreach tab and OutreachActivityItem render outreach activit
         ->assertSee('Outreach')
         ->assertSee('Sarah Connor replied on LinkedIn');
 });
+
+test('activities/sync ignores LinkedIn footer boilerplate and separator-only junk messages during backfill', function () {
+    $user = oaApiUser(['current_team_id' => 16]);
+
+    $lead = Lead::create([
+        'team_id' => 16,
+        'lead_status_id' => 1,
+        'title' => 'Boilerplate Guard Lead',
+        'linkedin' => 'https://www.linkedin.com/in/boilerplate-guard-lead',
+    ]);
+
+    $res = $this->withHeaders(oaApiHeaders($user))
+        ->postJson('/crm/api/v2/outreach/activities/sync', [
+            'platform' => 'linkedin',
+            'mode' => 'backfill',
+            'conversations' => [[
+                'handle' => 'boilerplate-guard-lead',
+                'messages' => [
+                    [
+                        'direction' => 'outbound',
+                        'body' => "Questions?\nVisit our Help Center.",
+                        'occurred_at' => '2026-12-09T08:00:00Z',
+                    ],
+                    [
+                        'direction' => 'outbound',
+                        'body' => "Manage your account and privacy\nGo to your Settings.",
+                        'occurred_at' => '2026-12-09T08:00:01Z',
+                    ],
+                    [
+                        'direction' => 'outbound',
+                        'body' => "Recommendation transparency\nLearn more about Recommended Content.",
+                        'occurred_at' => '2026-12-09T08:00:02Z',
+                    ],
+                    [
+                        'direction' => 'inbound',
+                        'body' => '·',
+                        'occurred_at' => '2026-12-09T08:00:03Z',
+                    ],
+                    [
+                        'direction' => 'inbound',
+                        'body' => 'Thanks, please send the details.',
+                        'occurred_at' => '2026-12-09T08:01:00Z',
+                    ],
+                ],
+            ]],
+        ])
+        ->assertOk();
+
+    expect($res->json('data.created'))->toBe(1)
+        ->and(OutreachActivity::where('lead_id', $lead->id)->pluck('body')->all())
+        ->toBe(['Thanks, please send the details.']);
+});

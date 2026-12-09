@@ -1643,7 +1643,7 @@ class LinkedinOutreachService
 
                 if ($matchingRecipients->isEmpty()) {
                     $isParticipantEcho = $participantName !== '' && mb_strtolower($snippet) === mb_strtolower($participantName);
-                    if ($snippet !== '' && $slug !== null && ! $isParticipantEcho) {
+                    if ($this->hasSubstantiveInboxSnippet($snippet) && $slug !== null && ! $isParticipantEcho) {
                         $resolved = $this->outreachActivityService->resolveTargetByHandle($teamId, $targetPlatform, $slug);
                         if ($resolved['lead'] || $resolved['person']) {
                             $fallbackRes = $this->outreachActivityService->record([
@@ -1682,6 +1682,10 @@ class LinkedinOutreachService
                     $resolvedSlug = $slug ?? $recipient->resolvedNormalizedHandle();
                     $campaign = $this->resolveCampaign($recipient);
                     $alreadyReplied = $recipient->status === LinkedinCampaignRecipient::STATUS_REPLIED;
+
+                    if ($snippet !== '' && ! $this->hasSubstantiveInboxSnippet($snippet)) {
+                        continue;
+                    }
 
                     if ($snippet !== '' && $this->isOutboundEchoSnippet($recipient, $campaign, $snippet)) {
                         continue;
@@ -1847,7 +1851,7 @@ class LinkedinOutreachService
                 $rawSnippet = (string) ($item['snippet'] ?? '');
                 $cleanSnippet = LinkedinOutreachMessage::stripSenderPrefix($rawSnippet);
 
-                if (($slug === null && $participantName === '') || $cleanSnippet === '') {
+                if (($slug === null && $participantName === '') || ! $this->hasSubstantiveInboxSnippet($cleanSnippet)) {
                     continue;
                 }
 
@@ -2975,6 +2979,18 @@ class LinkedinOutreachService
             ->where('linkedin_campaign_recipient_id', $recipient->id)
             ->where('direction', LinkedinOutreachMessage::DIRECTION_OUTBOUND)
             ->count();
+    }
+
+    protected function hasSubstantiveInboxSnippet(string $snippet): bool
+    {
+        $trimmed = trim($snippet);
+        if ($trimmed === '') {
+            return false;
+        }
+
+        // Require at least one letter, digit, or emoji so Messenger/IG UI dots ("·", "•")
+        // and separator punctuation never register as inbound replies or outbound messages.
+        return preg_match('/[\p{L}\p{N}\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}]/u', $trimmed) === 1;
     }
 
     protected function isParticipantNameOnlySnippet(

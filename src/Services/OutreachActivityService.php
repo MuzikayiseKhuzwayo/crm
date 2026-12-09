@@ -64,9 +64,16 @@ class OutreachActivityService
             $rawBody = LinkedinOutreachMessage::stripSenderPrefix($rawBody);
         }
         $body = ($rawBody !== null && $rawBody !== '') ? $rawBody : null;
-
         $step = isset($attributes['step']) && $attributes['step'] !== null ? (int) $attributes['step'] : null;
         $source = trim((string) ($attributes['source'] ?? OutreachActivity::SOURCE_WORKER)) ?: OutreachActivity::SOURCE_WORKER;
+        if (
+            $body !== null
+            && in_array($source, [OutreachActivity::SOURCE_INBOX_SYNC, OutreachActivity::SOURCE_THREAD_SCRAPE], true)
+            && in_array($activityType, [OutreachActivity::TYPE_MESSAGE_SENT, OutreachActivity::TYPE_MESSAGE_RECEIVED], true)
+            && $this->isJunkScrapedMessage($body)
+        ) {
+            return ['status' => 'deduplicated', 'activity' => null];
+        }
         $senderName = isset($attributes['sender_name']) && trim((string) $attributes['sender_name']) !== ''
             ? trim((string) $attributes['sender_name'])
             : ($actor === OutreachActivity::ACTOR_LEAD ? ($person?->name ?? null) : null);
@@ -246,7 +253,7 @@ class OutreachActivityService
             }
 
             $body = trim((string) ($msg['body'] ?? $msg['text'] ?? ''));
-            if ($body === '') {
+            if ($body === '' || $this->isJunkScrapedMessage($body)) {
                 continue;
             }
 
@@ -411,6 +418,23 @@ class OutreachActivityService
         }
 
         return ['lead' => null, 'person' => null];
+    }
+
+    protected function isJunkScrapedMessage(string $body): bool
+    {
+        $collapsed = trim((string) preg_replace('/\s+/u', ' ', $body));
+        if ($collapsed === '') {
+            return true;
+        }
+
+        if (preg_match('/[\p{L}\p{N}\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}]/u', $collapsed) !== 1) {
+            return true;
+        }
+
+        return preg_match(
+            '/^(?:questions\?\s*visit our help center\.?|manage your account and privacy\s*go to your settings\.?|recommendation transparency\s*learn more about recommended content\.?)$/i',
+            $collapsed
+        ) === 1;
     }
 
     protected function normalizeHandle(string $platform, string $raw): ?string
