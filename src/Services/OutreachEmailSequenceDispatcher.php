@@ -4,6 +4,7 @@ namespace VentureDrake\LaravelCrm\Services;
 
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Throwable;
 use VentureDrake\LaravelCrm\Models\EmailAccount;
@@ -435,8 +436,13 @@ class OutreachEmailSequenceDispatcher
                     'email_account_id' => $account?->id,
                 ], static fn ($v) => $v !== null),
             ]);
-        } catch (Throwable) {
-            // Never fail a delivered sequence email due to timeline logging.
+        } catch (Throwable $e) {
+            Log::warning('Failed to record outreach email sequence OutreachActivity', [
+                'campaign_id' => $campaign->id,
+                'recipient_id' => $recipient->id,
+                'step' => $stepNumber,
+                'error' => $e->getMessage(),
+            ]);
         }
     }
 }

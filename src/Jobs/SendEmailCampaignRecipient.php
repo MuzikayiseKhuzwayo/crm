@@ -7,6 +7,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Throwable;
 use VentureDrake\LaravelCrm\Mail\EmailCampaignMessage;
@@ -162,8 +163,12 @@ class SendEmailCampaignRecipient implements ShouldQueue
                     'to' => $recipient->address,
                 ], static fn ($v) => $v !== null),
             ]);
-        } catch (Throwable) {
-            // Never fail a delivered email send if timeline logging encounters an error.
+        } catch (Throwable $e) {
+            Log::warning('Failed to record email campaign OutreachActivity', [
+                'recipient_id' => $recipient->id,
+                'campaign_id' => $campaign?->id,
+                'error' => $e->getMessage(),
+            ]);
         }
     }
 
