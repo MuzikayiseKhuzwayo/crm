@@ -119,6 +119,8 @@ class OutreachBackfillCursor extends Model
      */
     public function toClaimArray(): array
     {
+        $personName = trim((string) ($this->person?->name ?? $this->lead?->person?->name ?? ''));
+
         return [
             'cursor_id' => $this->id,
             'lead_id' => $this->lead_id,
@@ -127,6 +129,7 @@ class OutreachBackfillCursor extends Model
             'platform' => $this->platform,
             'account_key' => $this->account_key,
             'handle' => $this->normalized_handle,
+            'person_name' => $personName !== '' ? $personName : null,
             'profile_url' => $this->resolvedProfileUrl(),
             'thread_url' => $this->thread_url,
             'priority' => (int) $this->priority,

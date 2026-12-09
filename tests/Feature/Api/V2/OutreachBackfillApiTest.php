@@ -717,3 +717,139 @@ test('POST outreach/activities/sync accepts empty messages in backfill mode to m
         ])
         ->assertUnprocessable();
 });
+
+test('POST outreach/backfill/seed isolates leads enrolled in other account_key campaigns, claimNext returns person_name and prioritizes attempts=0, and backfill sync does not link foreign account recipients', function () {
+    $user = bfApiUser(['current_team_id' => 18]);
+    $headers = bfApiHeaders($user);
+
+    $defaultCampaign = LinkedinCampaign::create([
+        'team_id' => 18,
+        'name' => 'Dubstrata Default',
+        'platform' => 'linkedin',
+        'account_key' => 'default',
+        'status' => LinkedinCampaign::STATUS_PAUSED,
+    ]);
+    $tfCampaign = LinkedinCampaign::create([
+        'team_id' => 18,
+        'name' => 'Techfusion LinkedIn',
+        'platform' => 'linkedin',
+        'account_key' => 'techfusion_automata',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+    ]);
+
+    $foreignPerson = Person::create(['team_id' => 18, 'first_name' => 'Siddharth', 'last_name' => 'Jain']);
+    $foreignLead = Lead::create([
+        'team_id' => 18,
+        'person_id' => $foreignPerson->id,
+        'lead_status_id' => 1,
+        'title' => 'Siddharth Jain',
+        'linkedin' => 'https://www.linkedin.com/in/siddharthjainmarkets',
+    ]);
+    $foreignRecipient = LinkedinCampaignRecipient::create([
+        'team_id' => 18,
+        'linkedin_campaign_id' => $defaultCampaign->id,
+        'lead_id' => $foreignLead->id,
+        'person_id' => $foreignPerson->id,
+        'platform' => 'linkedin',
+        'profile_url' => 'https://www.linkedin.com/in/siddharthjainmarkets',
+        'normalized_handle' => 'siddharthjainmarkets',
+        'linkedin_url' => 'https://www.linkedin.com/in/siddharthjainmarkets',
+        'normalized_linkedin_slug' => 'siddharthjainmarkets',
+        'status' => LinkedinCampaignRecipient::STATUS_REPLIED,
+        'current_step' => 1,
+    ]);
+
+    $tfPerson = Person::create(['team_id' => 18, 'first_name' => 'Tibor', 'last_name' => 'Komoroczy']);
+    $tfLead = Lead::create([
+        'team_id' => 18,
+        'person_id' => $tfPerson->id,
+        'lead_status_id' => 1,
+        'title' => 'Tibor Komoroczy',
+        'linkedin' => 'https://www.linkedin.com/in/tibor-komoroczy-tkinc',
+    ]);
+    LinkedinCampaignRecipient::create([
+        'team_id' => 18,
+        'linkedin_campaign_id' => $tfCampaign->id,
+        'lead_id' => $tfLead->id,
+        'person_id' => $tfPerson->id,
+        'platform' => 'linkedin',
+        'profile_url' => 'https://www.linkedin.com/in/tibor-komoroczy-tkinc',
+        'normalized_handle' => 'tibor-komoroczy-tkinc',
+        'linkedin_url' => 'https://www.linkedin.com/in/tibor-komoroczy-tkinc',
+        'normalized_linkedin_slug' => 'tibor-komoroczy-tkinc',
+        'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+        'current_step' => 1,
+    ]);
+
+    $seedRes = $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/outreach/backfill/seed', [
+            'platform' => 'linkedin',
+            'account_key' => 'techfusion_automata',
+        ])
+        ->assertOk();
+
+    expect($seedRes->json('data.seeded'))->toBe(1);
+    expect(
+        OutreachBackfillCursor::withoutGlobalScopes()
+            ->where('team_id', 18)
+            ->where('account_key', 'techfusion_automata')
+            ->where('normalized_handle', 'siddharthjainmarkets')
+            ->exists()
+    )->toBeFalse();
+
+    // Also add a failed retry cursor at same priority; fresh attempts=0 cursor must claim first
+    OutreachBackfillCursor::create([
+        'team_id' => 18,
+        'platform' => 'linkedin',
+        'account_key' => 'techfusion_automata',
+        'normalized_handle' => 'retried-lead',
+        'priority' => OutreachBackfillCursor::PRIORITY_CONTACTED,
+        'status' => OutreachBackfillCursor::STATUS_PENDING,
+        'attempts' => 2,
+        'next_retry_at' => now()->subMinute(),
+    ]);
+
+    $claimRes = $this->withHeaders($headers)
+        ->getJson('/crm/api/v2/outreach/backfill/next?platform=linkedin&account_key=techfusion_automata&limit=1')
+        ->assertOk();
+
+    expect($claimRes->json('data'))->toHaveCount(1)
+        ->and($claimRes->json('data.0.handle'))->toBe('tibor-komoroczy-tkinc')
+        ->and($claimRes->json('data.0.person_name'))->toBe('Tibor Komoroczy');
+
+    // Backfill sync under techfusion_automata must not link foreignRecipient from defaultCampaign
+    $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/outreach/activities/sync', [
+            'platform' => 'linkedin',
+            'account_key' => 'techfusion_automata',
+            'mode' => 'backfill',
+            'conversations' => [
+                [
+                    'platform' => 'linkedin',
+                    'account_key' => 'techfusion_automata',
+                    'handle' => 'siddharthjainmarkets',
+                    'messages' => [
+                        [
+                            'direction' => 'inbound',
+                            'body' => 'Reading the papers now.',
+                            'occurred_at' => '2026-12-08T10:00:00Z',
+                            'timestamp_precision' => 'exact',
+                            'sender_name' => 'Siddharth Jain',
+                            'message_index' => 0,
+                        ],
+                    ],
+                ],
+            ],
+        ])
+        ->assertOk();
+
+    $syncedActivity = OutreachActivity::withoutGlobalScopes()
+        ->where('team_id', 18)
+        ->where('lead_id', $foreignLead->id)
+        ->first();
+
+    expect($syncedActivity)->not->toBeNull()
+        ->and($syncedActivity->linkedin_campaign_recipient_id)->toBeNull()
+        ->and($syncedActivity->linkedin_campaign_id)->toBeNull();
+    expect($foreignRecipient->messages()->count())->toBe(0);
+});

@@ -59,6 +59,7 @@ class OutreachBackfillService
                         ->orWhere('next_retry_at', '<=', $now);
                 })
                 ->orderByDesc('priority')
+                ->orderByRaw('CASE WHEN attempts = 0 THEN 0 ELSE 1 END ASC')
                 ->orderByRaw('CASE WHEN last_backfilled_at IS NULL THEN 0 ELSE 1 END ASC')
                 ->orderBy('last_backfilled_at')
                 ->orderBy('id')
@@ -80,9 +81,10 @@ class OutreachBackfillService
                 ]);
 
             return OutreachBackfillCursor::withoutGlobalScope(BelongsToTeamsScope::class)
-                ->with(['lead', 'person', 'recipient'])
+                ->with(['lead.person', 'person', 'recipient'])
                 ->whereIn('id', $ids)
                 ->orderByDesc('priority')
+                ->orderByRaw('CASE WHEN attempts = 0 THEN 0 ELSE 1 END ASC')
                 ->orderBy('id')
                 ->get();
         });
@@ -127,6 +129,11 @@ class OutreachBackfillService
             ->where('platform', $platform)
             ->get();
 
+        $matchingAccountLeadIds = [];
+        $matchingAccountHandles = [];
+        $foreignAccountLeadIds = [];
+        $foreignAccountHandles = [];
+
         foreach ($recipients as $recipient) {
             $handle = $recipient->resolvedNormalizedHandle();
             if ($handle === null || $handle === '') {
@@ -137,8 +144,18 @@ class OutreachBackfillService
 
             $recipientAccountKey = $recipient->campaign?->effectiveAccountKey() ?: $accountKey;
             if ($recipientAccountKey !== $accountKey) {
+                if ($recipient->lead_id) {
+                    $foreignAccountLeadIds[$recipient->lead_id] = true;
+                }
+                $foreignAccountHandles[$handle] = true;
+
                 continue;
             }
+
+            if ($recipient->lead_id) {
+                $matchingAccountLeadIds[$recipient->lead_id] = true;
+            }
+            $matchingAccountHandles[$handle] = true;
 
             $priority = $this->scorePriority($recipient->lead, $recipient, $dealLeadIds, $dealPersonIds);
 
@@ -162,7 +179,7 @@ class OutreachBackfillService
             }
         }
 
-        // 2. Seed from Leads with a handle for this platform
+        // 2. Seed from Leads with a handle for this platform (excluding leads enrolled in other account_key campaigns)
         $column = $this->socialColumnForPlatform($platform);
         $leads = Lead::withoutGlobalScope(BelongsToTeamsScope::class)
             ->with(['pipelineStage', 'person'])
@@ -174,6 +191,15 @@ class OutreachBackfillService
         foreach ($leads as $lead) {
             $handle = $this->normalizeHandle($platform, (string) $lead->{$column});
             if ($handle === null || $handle === '') {
+                $skipped++;
+
+                continue;
+            }
+
+            if (
+                (isset($foreignAccountLeadIds[$lead->id]) && ! isset($matchingAccountLeadIds[$lead->id]))
+                || (isset($foreignAccountHandles[$handle]) && ! isset($matchingAccountHandles[$handle]))
+            ) {
                 $skipped++;
 
                 continue;

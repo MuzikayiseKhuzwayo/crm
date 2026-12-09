@@ -236,12 +236,16 @@ class OutreachActivityService
                 ->first();
         }
 
+        $mode = strtolower(trim((string) ($context['mode'] ?? 'live'))) === 'backfill' ? 'backfill' : 'live';
+        $isBackfill = $mode === 'backfill';
+
         $normalizedHandle = ! empty($context['handle'])
             ? $this->normalizeHandle($platform, (string) $context['handle'])
             : ($recipient?->resolvedNormalizedHandle());
 
         if (! $recipient && $normalizedHandle) {
-            $recipient = LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
+            $matchingRecipients = LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->with('campaign')
                 ->when($teamId !== null, fn (Builder $q) => $q->where('team_id', $teamId))
                 ->where('platform', $platform)
                 ->where(function (Builder $q) use ($normalizedHandle, $platform): void {
@@ -251,7 +255,20 @@ class OutreachActivityService
                     }
                 })
                 ->orderByDesc('updated_at')
-                ->first();
+                ->get();
+
+            $accountKeys = LinkedinOutreachService::expandAccountKeyFilter($accountKey) ?? [$accountKey];
+            $recipient = $matchingRecipients->first(
+                fn (LinkedinCampaignRecipient $cand): bool => in_array(
+                    $cand->campaign?->effectiveAccountKey() ?? 'default',
+                    $accountKeys,
+                    true
+                )
+            );
+
+            if (! $recipient && ! $isBackfill) {
+                $recipient = $matchingRecipients->first();
+            }
         }
 
         if ($recipient && ! $campaign) {
@@ -269,9 +286,6 @@ class OutreachActivityService
             $lead = $resolved['lead'];
             $person = $resolved['person'];
         }
-
-        $mode = strtolower(trim((string) ($context['mode'] ?? 'live'))) === 'backfill' ? 'backfill' : 'live';
-        $isBackfill = $mode === 'backfill';
         $backfillCursorId = isset($context['backfill_cursor_id']) && is_numeric($context['backfill_cursor_id'])
             ? (int) $context['backfill_cursor_id']
             : null;
