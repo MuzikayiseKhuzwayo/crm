@@ -107,6 +107,12 @@ class OutreachCommentDrafter implements OutreachCommentDrafterInterface
                 .'Lead with 1 specific, practical observation tied directly to the post and end with 1 low-friction question that invites a quick reply.';
         }
 
+        if ($platform === LinkedinCampaign::PLATFORM_INSTAGRAM) {
+            return 'You are a friendly, genuine human commenting on a local business or creator Instagram post. '
+                .'Write 1 short, warm, natural comment (strictly <= 140 characters, no pitch, no links, no hashtags, no B2B jargon) '
+                .'that directly acknowledges the post topic with appropriate tone (respectful on memorial/community posts, upbeat on promotional or fun posts).';
+        }
+
         if ($persona === LinkedinCampaign::PERSONA_DUBSTRATA) {
             return 'You are a senior quantitative researcher and market-microstructure engineer at Dubstrata. '
                 .'Write a single concise, non-salesy, high-signal technical comment (strictly <= 280 characters, no hashtags, no emojis, no pitch, no links) '
@@ -148,6 +154,10 @@ class OutreachCommentDrafter implements OutreachCommentDrafterInterface
      */
     protected function deterministicFallback(string $persona, string $postText, array $leadContext): string
     {
+        if (($leadContext['platform'] ?? '') === LinkedinCampaign::PLATFORM_INSTAGRAM) {
+            return 'Really appreciate you sharing this — great post!';
+        }
+
         $topic = $this->extractTopicPhrase($postText);
 
         if ($persona === LinkedinCampaign::PERSONA_DUBSTRATA) {
