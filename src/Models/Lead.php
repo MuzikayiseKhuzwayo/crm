@@ -26,6 +26,8 @@ class Lead extends Model
         'converted_at' => 'datetime',
         'relay_activated_at' => 'datetime',
         'relay_fallen_off_at' => 'datetime',
+        'conversation_intelligence' => 'array',
+        'conversation_intelligence_synced_at' => 'datetime',
     ];
 
     public function getRelayBadgeAttribute(): array
@@ -211,6 +213,11 @@ class Lead extends Model
     public function preCallBookings()
     {
         return $this->hasMany(PreCallBooking::class, 'lead_id')->orderByDesc('meeting_at');
+    }
+
+    public function outreachActivities()
+    {
+        return $this->hasMany(OutreachActivity::class, 'lead_id')->orderBy('occurred_at', 'asc')->orderBy('id', 'asc');
     }
 
     /**

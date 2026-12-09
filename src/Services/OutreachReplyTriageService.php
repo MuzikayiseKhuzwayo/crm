@@ -11,6 +11,7 @@ use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachEvent;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachMessage;
+use VentureDrake\LaravelCrm\Models\OutreachActivity;
 use VentureDrake\LaravelCrm\Models\OutreachReplyDraft;
 use VentureDrake\LaravelCrm\Models\Setting;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
@@ -501,18 +502,53 @@ class OutreachReplyTriageService
         $leadDescription = trim((string) ($recipient->lead?->description ?? ''));
         $companyName = trim((string) ($recipient->lead?->organization?->name ?? ''));
 
-        $threadHistory = LinkedinOutreachMessage::withoutGlobalScope(BelongsToTeamsScope::class)
-            ->where('linkedin_campaign_recipient_id', $recipient->id)
-            ->orderBy('occurred_at', 'desc')
-            ->limit(10)
-            ->get()
-            ->reverse()
-            ->map(function (LinkedinOutreachMessage $msg): string {
-                $who = $msg->direction === LinkedinOutreachMessage::DIRECTION_OUTBOUND ? 'You' : 'Prospect';
+        $threadHistory = '';
+        if ($recipient->lead_id) {
+            $recentActivities = OutreachActivity::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->where('lead_id', $recipient->lead_id)
+                ->whereNotNull('body')
+                ->where('body', '!=', '')
+                ->orderByDesc('occurred_at')
+                ->orderByDesc('id')
+                ->limit(10)
+                ->get()
+                ->reverse()
+                ->values();
 
-                return "{$who}: ".trim((string) $msg->body_snippet);
-            })
-            ->implode("\n");
+            if ($recentActivities->isNotEmpty()) {
+                $threadHistory = $recentActivities
+                    ->map(function (OutreachActivity $activity): string {
+                        $who = $activity->direction === OutreachActivity::DIRECTION_OUTBOUND ? 'You' : 'Prospect';
+                        $platform = $activity->platformLabel();
+
+                        return "[{$platform}] {$who}: ".trim((string) $activity->body);
+                    })
+                    ->implode("\n");
+            }
+        }
+
+        if ($threadHistory === '') {
+            $threadHistory = LinkedinOutreachMessage::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->where('linkedin_campaign_recipient_id', $recipient->id)
+                ->orderBy('occurred_at', 'desc')
+                ->limit(10)
+                ->get()
+                ->reverse()
+                ->map(function (LinkedinOutreachMessage $msg): string {
+                    $who = $msg->direction === LinkedinOutreachMessage::DIRECTION_OUTBOUND ? 'You' : 'Prospect';
+
+                    return "{$who}: ".trim((string) $msg->body_snippet);
+                })
+                ->implode("\n");
+        }
+
+        $intel = is_array($recipient->lead?->conversation_intelligence)
+            ? $recipient->lead->conversation_intelligence
+            : [];
+        $summaryBullets = array_values(array_filter(is_array($intel['summary_bullets'] ?? null) ? $intel['summary_bullets'] : [], 'is_string'));
+        $painPoints = array_values(array_filter(is_array($intel['pain_points'] ?? null) ? $intel['pain_points'] : [], 'is_string'));
+        $objections = array_values(array_filter(is_array($intel['objections'] ?? null) ? $intel['objections'] : [], 'is_string'));
+        $committedNextStep = is_string($intel['committed_next_step'] ?? null) ? trim($intel['committed_next_step']) : '';
 
         [$bookingUrl, $knowledgeSnippet] = $this->resolveReplyGrounding(
             $campaign,
@@ -541,6 +577,10 @@ PROMPT;
             $leadTitle !== '' ? "Lead/Role: {$leadTitle}" : null,
             $companyName !== '' ? "Company: {$companyName}" : null,
             $leadDescription !== '' ? "Context: {$leadDescription}" : null,
+            $summaryBullets !== [] ? "Conversation Summary:\n- ".implode("\n- ", $summaryBullets) : null,
+            $painPoints !== [] ? "Known Pain Points:\n- ".implode("\n- ", $painPoints) : null,
+            $objections !== [] ? "Known Objections:\n- ".implode("\n- ", $objections) : null,
+            $committedNextStep !== '' ? "Committed Next Step: {$committedNextStep}" : null,
             $campaign ? "Campaign: {$campaign->name} ({$campaign->effectivePlatform()})" : null,
             $knowledgeSnippet !== '' ? "Approved Offer/FAQ Knowledge:\n{$knowledgeSnippet}" : null,
             $bookingUrl !== '' ? "Booking Link: {$bookingUrl}" : null,

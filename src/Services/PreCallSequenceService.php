@@ -447,6 +447,78 @@ class PreCallSequenceService
     }
 
     /**
+     * Build auto-prefilled prospect_context and suggested attendee_emails[] from
+     * the Lead's primary contact and stored conversation_intelligence.
+     *
+     * @return array{prospect_context: string, attendee_emails: array<int, string>}
+     */
+    public function buildSuggestedPrefill(Lead $lead): array
+    {
+        $lead->loadMissing(['person.emails', 'organization']);
+
+        $intel = is_array($lead->conversation_intelligence) ? $lead->conversation_intelligence : [];
+        $ownDomains = app(ConversationIntelligenceService::class)->resolveOwnDomains();
+
+        $rawEmails = [];
+        $primaryEmail = $lead->getPrimaryEmail();
+        if ($primaryEmail && ! empty($primaryEmail->address)) {
+            $rawEmails[] = (string) $primaryEmail->address;
+        }
+
+        if (isset($intel['stakeholders']) && is_array($intel['stakeholders'])) {
+            foreach ($intel['stakeholders'] as $stakeholder) {
+                if (is_array($stakeholder) && ! empty($stakeholder['email']) && is_string($stakeholder['email'])) {
+                    $rawEmails[] = $stakeholder['email'];
+                }
+            }
+        }
+
+        $detEmails = is_array($intel['deterministic']['emails'] ?? null) ? $intel['deterministic']['emails'] : [];
+        foreach ($detEmails as $emailRow) {
+            if (! is_array($emailRow) || ($emailRow['is_own_domain'] ?? false) === true) {
+                continue;
+            }
+            if (! empty($emailRow['value']) && is_string($emailRow['value'])) {
+                $rawEmails[] = $emailRow['value'];
+            }
+        }
+
+        $attendeeEmails = array_values(array_filter(
+            $this->normalizeEmails($rawEmails),
+            function (string $email) use ($ownDomains): bool {
+                $domain = strtolower((string) substr(strrchr($email, '@') ?: '', 1));
+
+                return ! in_array($domain, $ownDomains, true);
+            }
+        ));
+
+        $contextParts = [];
+        $summaryBullets = array_values(array_filter(is_array($intel['summary_bullets'] ?? null) ? $intel['summary_bullets'] : [], 'is_string'));
+        $painPoints = array_values(array_filter(is_array($intel['pain_points'] ?? null) ? $intel['pain_points'] : [], 'is_string'));
+        $nextStep = is_string($intel['committed_next_step'] ?? null) ? trim($intel['committed_next_step']) : '';
+
+        if ($summaryBullets !== []) {
+            $contextParts[] = implode(' ', array_slice($summaryBullets, 0, 2));
+        }
+        if ($painPoints !== []) {
+            $contextParts[] = 'Key pain points: '.implode('; ', array_slice($painPoints, 0, 3)).'.';
+        }
+        if ($nextStep !== '') {
+            $contextParts[] = "Next step: {$nextStep}.";
+        }
+
+        $prospectContext = trim(implode(' ', $contextParts));
+        if ($prospectContext === '') {
+            $prospectContext = trim((string) ($lead->description ?? ''));
+        }
+
+        return [
+            'prospect_context' => $prospectContext,
+            'attendee_emails' => $attendeeEmails,
+        ];
+    }
+
+    /**
      * @param  array<int, string>|string  $raw
      * @return array<int, string>
      */

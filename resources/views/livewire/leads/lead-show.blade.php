@@ -234,6 +234,224 @@
 
     <div class="grid lg:grid-cols-2 gap-5 items-start">
         <div class="grid gap-y-5">
+            {{-- CONVERSATION INTELLIGENCE PANEL --}}
+            @php
+                $convIntel = $this->conversationIntelligence;
+                $hasIntel = ! empty($convIntel);
+                $intelBullets = is_array($convIntel['summary_bullets'] ?? null) ? $convIntel['summary_bullets'] : [];
+                $intelStakeholders = is_array($convIntel['stakeholders'] ?? null) ? $convIntel['stakeholders'] : [];
+                $intelPainPoints = is_array($convIntel['pain_points'] ?? null) ? $convIntel['pain_points'] : [];
+                $intelObjections = is_array($convIntel['objections'] ?? null) ? $convIntel['objections'] : [];
+                $intelBuyingSignals = is_array($convIntel['buying_signals'] ?? null) ? $convIntel['buying_signals'] : [];
+                $intelCompany = is_array($convIntel['company_details'] ?? null) ? $convIntel['company_details'] : [];
+                $intelDeterministic = is_array($convIntel['deterministic'] ?? null) ? $convIntel['deterministic'] : [];
+                $intelEmails = array_values(array_filter(
+                    is_array($intelDeterministic['emails'] ?? null) ? $intelDeterministic['emails'] : [],
+                    fn ($row) => is_array($row) && empty($row['is_own_domain'])
+                ));
+                $intelPhones = is_array($intelDeterministic['phones'] ?? null) ? $intelDeterministic['phones'] : [];
+                $intelMeetings = is_array($intelDeterministic['meeting_links'] ?? null) ? $intelDeterministic['meeting_links'] : [];
+                $intelChannels = is_array($convIntel['channels'] ?? null) ? $convIntel['channels'] : [];
+            @endphp
+            <section
+                aria-label="Conversation Intelligence"
+                data-slot="conversation-intelligence-card"
+                class="rounded-xl border border-base-content/20 bg-base-100 text-base-content"
+            >
+                <div class="flex flex-wrap items-center justify-between gap-3 px-5 py-4 border-b border-base-content/15">
+                    <div class="space-y-1">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <h2 class="text-base font-semibold text-base-content">Conversation Intelligence</h2>
+                            @if($hasIntel)
+                                <span class="inline-flex items-center rounded-md border border-base-content/25 bg-base-200 px-2 py-0.5 text-xs font-medium text-base-content tabular-nums">
+                                    {{ (int) ($convIntel['messages_analyzed'] ?? 0) }} msgs
+                                </span>
+                                @foreach($intelChannels as $channel)
+                                    <span class="inline-flex items-center rounded-md border border-base-content/25 bg-base-200 px-2 py-0.5 text-xs font-medium text-base-content capitalize">
+                                        {{ $channel }}
+                                    </span>
+                                @endforeach
+                            @endif
+                        </div>
+                        @if($lead->conversation_intelligence_synced_at)
+                            <p class="text-xs text-base-content/80 tabular-nums">
+                                Last analyzed {{ $lead->conversation_intelligence_synced_at->diffForHumans() }}
+                                @if(! empty($convIntel['preferred_channel']))
+                                    · Preferred channel: <span class="font-medium capitalize">{{ $convIntel['preferred_channel'] }}</span>
+                                @endif
+                            </p>
+                        @endif
+                    </div>
+
+                    @can('edit crm leads')
+                        <button
+                            type="button"
+                            wire:click="reanalyzeConversation"
+                            wire:loading.attr="disabled"
+                            wire:target="reanalyzeConversation"
+                            aria-label="Re-Analyze Conversation Intelligence for {{ $lead->title }}"
+                            class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-base-content/60 bg-base-100 text-xs font-medium text-base-content hover:bg-base-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary transition-colors cursor-pointer disabled:opacity-60"
+                        >
+                            <x-mary-icon name="o-sparkles" class="w-4 h-4 shrink-0" />
+                            <span wire:loading.remove wire:target="reanalyzeConversation">Re-Analyze Now</span>
+                            <span wire:loading wire:target="reanalyzeConversation">Analyzing…</span>
+                        </button>
+                    @endcan
+                </div>
+
+                <div class="p-5 space-y-4">
+                    @if(! $hasIntel)
+                        <p class="text-sm text-base-content/80 leading-relaxed">
+                            No conversation intelligence extracted yet. Click <span class="font-medium text-base-content">Re-Analyze Now</span> to mine this lead's cross-channel transcript for summary bullets, emails, phone numbers, stakeholders, and pain points.
+                        </p>
+                    @else
+                        {{-- Executive Summary --}}
+                        @if(! empty($intelBullets))
+                            <div class="space-y-2">
+                                <h3 class="text-xs font-semibold text-base-content">Executive summary</h3>
+                                <ul class="list-disc pl-5 space-y-1 text-sm text-base-content leading-relaxed">
+                                    @foreach($intelBullets as $bullet)
+                                        <li>{{ $bullet }}</li>
+                                    @endforeach
+                                </ul>
+                            </div>
+                        @endif
+
+                        {{-- Committed Next Step --}}
+                        @if(! empty($convIntel['committed_next_step']))
+                            <div class="rounded-lg border border-base-content/20 bg-base-200/70 px-3.5 py-2.5 text-sm text-base-content">
+                                <span class="font-semibold">Committed next step:</span>
+                                <span>{{ $convIntel['committed_next_step'] }}</span>
+                            </div>
+                        @endif
+
+                        {{-- Pain Points, Objections & Buying Signals --}}
+                        @if(! empty($intelPainPoints) || ! empty($intelObjections) || ! empty($intelBuyingSignals))
+                            <div class="grid sm:grid-cols-2 gap-3 pt-1">
+                                @if(! empty($intelPainPoints))
+                                    <div class="rounded-lg border border-base-content/20 bg-base-100 p-3 space-y-1.5">
+                                        <h3 class="text-xs font-semibold text-base-content">Pain points</h3>
+                                        <ul class="list-disc pl-4 space-y-1 text-xs text-base-content leading-relaxed">
+                                            @foreach($intelPainPoints as $point)
+                                                <li>{{ $point }}</li>
+                                            @endforeach
+                                        </ul>
+                                    </div>
+                                @endif
+                                @if(! empty($intelObjections))
+                                    <div class="rounded-lg border border-base-content/20 bg-base-100 p-3 space-y-1.5">
+                                        <h3 class="text-xs font-semibold text-base-content">Objections</h3>
+                                        <ul class="list-disc pl-4 space-y-1 text-xs text-base-content leading-relaxed">
+                                            @foreach($intelObjections as $objection)
+                                                <li>{{ $objection }}</li>
+                                            @endforeach
+                                        </ul>
+                                    </div>
+                                @endif
+                                @if(! empty($intelBuyingSignals))
+                                    <div class="rounded-lg border border-base-content/20 bg-base-100 p-3 space-y-1.5 sm:col-span-2">
+                                        <h3 class="text-xs font-semibold text-base-content">Buying signals</h3>
+                                        <ul class="list-disc pl-4 space-y-1 text-xs text-base-content leading-relaxed">
+                                            @foreach($intelBuyingSignals as $signal)
+                                                <li>{{ $signal }}</li>
+                                            @endforeach
+                                        </ul>
+                                    </div>
+                                @endif
+                            </div>
+                        @endif
+
+                        {{-- Extracted Stakeholders with 1-click [Add Contact] --}}
+                        @if(! empty($intelStakeholders))
+                            <div class="space-y-2 pt-1">
+                                <h3 class="text-xs font-semibold text-base-content">Extracted stakeholders</h3>
+                                <div class="space-y-2">
+                                    @foreach($intelStakeholders as $idx => $stakeholder)
+                                        @php
+                                            $sName = $stakeholder['name'] ?? 'Unknown Stakeholder';
+                                            $sRole = $stakeholder['role'] ?? null;
+                                            $sEmail = $stakeholder['email'] ?? null;
+                                            $sPhone = $stakeholder['phone'] ?? null;
+                                            $inCrm = ! empty($stakeholder['already_in_crm']);
+                                            $isPrimary = ! empty($stakeholder['is_primary_contact']);
+                                            $personId = $stakeholder['person_id'] ?? null;
+                                        @endphp
+                                        <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-base-content/20 bg-base-100 px-3 py-2.5">
+                                            <div class="space-y-0.5 min-w-0">
+                                                <div class="flex flex-wrap items-center gap-2">
+                                                    <span class="text-sm font-medium text-base-content">{{ $sName }}</span>
+                                                    @if($sRole)
+                                                        <span class="text-xs text-base-content/80">· {{ $sRole }}</span>
+                                                    @endif
+                                                </div>
+                                                <div class="flex flex-wrap items-center gap-3 text-xs text-base-content/80">
+                                                    @if($sEmail)
+                                                        <a href="mailto:{{ $sEmail }}" class="underline underline-offset-2 text-base-content hover:text-primary">{{ $sEmail }}</a>
+                                                    @endif
+                                                    @if($sPhone)
+                                                        <a href="tel:{{ $sPhone }}" class="underline underline-offset-2 text-base-content hover:text-primary tabular-nums">{{ $sPhone }}</a>
+                                                    @endif
+                                                </div>
+                                            </div>
+                                            <div class="shrink-0">
+                                                @if($inCrm)
+                                                    <span class="inline-flex items-center rounded-md border border-base-content/25 bg-base-200 px-2 py-1 text-xs font-medium text-base-content">
+                                                        {{ $isPrimary ? 'Primary contact' : 'In CRM' }}
+                                                    </span>
+                                                @else
+                                                    @can('edit crm leads')
+                                                        <button
+                                                            type="button"
+                                                            wire:click="addExtractedStakeholder({{ $idx }})"
+                                                            wire:loading.attr="disabled"
+                                                            aria-label="Add Contact {{ $sName }}"
+                                                            class="inline-flex items-center gap-1 h-8 px-3 rounded-lg border border-emerald-500 bg-emerald-700 text-white text-xs font-medium hover:bg-emerald-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 transition-colors cursor-pointer"
+                                                        >
+                                                            <x-mary-icon name="o-user-plus" class="w-3.5 h-3.5 shrink-0" />
+                                                            <span>Add Contact</span>
+                                                        </button>
+                                                    @endcan
+                                                @endif
+                                            </div>
+                                        </div>
+                                    @endforeach
+                                </div>
+                            </div>
+                        @endif
+
+                        {{-- Extracted Emails, Phones & Meeting Links (Pass 1 Provenance) --}}
+                        @if(! empty($intelEmails) || ! empty($intelPhones) || ! empty($intelMeetings))
+                            <div class="pt-3 border-t border-base-content/15 space-y-2">
+                                <h3 class="text-xs font-semibold text-base-content">Verified contact signals</h3>
+                                <div class="flex flex-wrap gap-2 text-xs">
+                                    @foreach($intelEmails as $row)
+                                        <span class="inline-flex items-center gap-1 rounded-md border border-base-content/25 bg-base-200 px-2 py-1 text-base-content">
+                                            <span>{{ $row['value'] }}</span>
+                                            @if(! empty($row['outreach_activity_id']))
+                                                <span class="text-base-content/80 tabular-nums">#{{ $row['outreach_activity_id'] }}</span>
+                                            @endif
+                                        </span>
+                                    @endforeach
+                                    @foreach($intelPhones as $row)
+                                        <span class="inline-flex items-center gap-1 rounded-md border border-base-content/25 bg-base-200 px-2 py-1 text-base-content tabular-nums">
+                                            <span>{{ $row['value'] }}</span>
+                                            @if(! empty($row['outreach_activity_id']))
+                                                <span class="text-base-content/80">#{{ $row['outreach_activity_id'] }}</span>
+                                            @endif
+                                        </span>
+                                    @endforeach
+                                    @foreach($intelMeetings as $row)
+                                        <a href="{{ $row['value'] }}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 rounded-md border border-base-content/30 bg-base-100 px-2 py-1 text-base-content underline underline-offset-2 hover:bg-base-200">
+                                            <span>{{ $row['provider'] ?? 'Meeting link' }}</span>
+                                        </a>
+                                    @endforeach
+                                </div>
+                            </div>
+                        @endif
+                    @endif
+                </div>
+            </section>
+
             <x-mary-card title="{{ ucfirst(__('laravel-crm::lang.details')) }}" shadow separator>
                 <div class="grid gap-y-3">
                     <div class="flex flex-row gap-5">

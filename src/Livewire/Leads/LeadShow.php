@@ -13,6 +13,7 @@ use VentureDrake\LaravelCrm\Models\Pipeline;
 use VentureDrake\LaravelCrm\Models\PipelineStage;
 use VentureDrake\LaravelCrm\Models\Task;
 use VentureDrake\LaravelCrm\Services\AccountRelayService;
+use VentureDrake\LaravelCrm\Services\ConversationIntelligenceService;
 use VentureDrake\LaravelCrm\Services\OutreachBackfillService;
 use VentureDrake\LaravelCrm\Services\SalesPlaybookService;
 
@@ -339,6 +340,61 @@ class LeadShow extends Component
         }
 
         $this->success("Deep thread sync queued at highest priority for @{$cursor->normalized_handle}.");
+    }
+
+    public function reanalyzeConversation(): void
+    {
+        $this->authorize('update', $this->lead);
+
+        $result = app(ConversationIntelligenceService::class)->analyzeLead($this->lead);
+        $this->lead->refresh();
+        $this->email = $this->lead->getPrimaryEmail();
+        $this->phone = $this->lead->getPrimaryPhone();
+        $this->dispatch('activity-logged');
+
+        $count = (int) ($result['messages_analyzed'] ?? 0);
+        if ($count === 0) {
+            $this->info('No outreach messages found yet to analyze for this lead.');
+
+            return;
+        }
+
+        $suffix = ($result['llm_status'] ?? '') === 'ok'
+            ? 'AI summary and entities updated.'
+            : 'Deterministic emails/phones extracted (local LLM offline).';
+
+        $this->success("Analyzed {$count} chronological message(s). {$suffix}");
+    }
+
+    public function addExtractedStakeholder(int $index): void
+    {
+        $this->authorize('update', $this->lead);
+
+        $intel = is_array($this->lead->conversation_intelligence) ? $this->lead->conversation_intelligence : [];
+        $stakeholder = $intel['stakeholders'][$index] ?? null;
+
+        if (! is_array($stakeholder)) {
+            $this->warning('Stakeholder suggestion not found.');
+
+            return;
+        }
+
+        $person = app(ConversationIntelligenceService::class)->addStakeholderToCrm(
+            $this->lead,
+            $stakeholder,
+            auth()->id()
+        );
+
+        $this->lead->refresh();
+        $this->dispatch('activity-logged');
+        $this->success("Added {$person->name} to CRM contacts.");
+    }
+
+    public function getConversationIntelligenceProperty(): array
+    {
+        return is_array($this->lead->conversation_intelligence)
+            ? $this->lead->conversation_intelligence
+            : [];
     }
 
     public function render()

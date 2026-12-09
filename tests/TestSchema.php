@@ -256,6 +256,8 @@ class TestSchema
             $table->unsignedBigInteger('client_id')->nullable();
             $table->string('title');
             $table->text('description')->nullable();
+            $table->json('conversation_intelligence')->nullable();
+            $table->timestamp('conversation_intelligence_synced_at')->nullable();
             $table->bigInteger('amount')->nullable();
             $table->string('currency', 3)->default('USD');
             $table->string('linkedin')->nullable();

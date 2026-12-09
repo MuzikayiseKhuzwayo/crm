@@ -320,14 +320,15 @@ class PreCallBookingModal extends Component
 
     protected function hydrateFormFromLead(Lead $lead, ?string $prefillContext = null, ?string $prefillEmail = null): void
     {
+        $suggested = app(PreCallSequenceService::class)->buildSuggestedPrefill($lead);
+
         $emails = [];
         if ($prefillEmail && trim($prefillEmail) !== '') {
             $emails[] = trim($prefillEmail);
         }
 
-        $primaryEmail = $lead->getPrimaryEmail();
-        if ($primaryEmail && ! empty($primaryEmail->address)) {
-            $emails[] = trim((string) $primaryEmail->address);
+        foreach ($suggested['attendee_emails'] as $email) {
+            $emails[] = $email;
         }
 
         $this->attendeeEmailsText = implode(', ', array_values(array_unique($emails)));
@@ -339,7 +340,7 @@ class PreCallBookingModal extends Component
         $this->briefingUrl = (string) config('laravel-crm.pre_call.default_briefing_url', PreCallBooking::DEFAULT_BRIEFING_URL);
         $this->prospectContext = $prefillContext !== null
             ? trim($prefillContext)
-            : trim((string) ($lead->description ?? ''));
+            : $suggested['prospect_context'];
         $this->attachPdf = true;
     }
 
