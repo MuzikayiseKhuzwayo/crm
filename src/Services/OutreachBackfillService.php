@@ -38,18 +38,19 @@ class OutreachBackfillService
         $limit = max(1, min(50, $limit));
         $staleCutoff = $now->copy()->subMinutes(self::LEASE_TIMEOUT_MINUTES);
 
-        return DB::transaction(function () use ($teamId, $platform, $accountKey, $limit, $now, $staleCutoff): Collection {
-            // Reclaim stale in_progress leases older than 15 minutes
-            $this->baseQuery($teamId, $platform, $accountKey)
-                ->where('status', OutreachBackfillCursor::STATUS_IN_PROGRESS)
-                ->whereNotNull('claimed_at')
-                ->where('claimed_at', '<=', $staleCutoff)
-                ->update([
-                    'status' => OutreachBackfillCursor::STATUS_PENDING,
-                    'claimed_at' => null,
-                ]);
+        // Reclaim stale in_progress leases before opening the claim transaction so
+        // gap locks on in_progress rows cannot deadlock against pending/stale claims.
+        $this->baseQuery($teamId, $platform, $accountKey)
+            ->where('status', OutreachBackfillCursor::STATUS_IN_PROGRESS)
+            ->whereNotNull('claimed_at')
+            ->where('claimed_at', '<=', $staleCutoff)
+            ->update([
+                'status' => OutreachBackfillCursor::STATUS_PENDING,
+                'claimed_at' => null,
+            ]);
 
-            $candidates = $this->baseQuery($teamId, $platform, $accountKey)
+        return DB::transaction(function () use ($teamId, $platform, $accountKey, $limit, $now): Collection {
+            $candidatesQuery = $this->baseQuery($teamId, $platform, $accountKey)
                 ->whereIn('status', [
                     OutreachBackfillCursor::STATUS_PENDING,
                     OutreachBackfillCursor::STATUS_STALE,
@@ -63,9 +64,15 @@ class OutreachBackfillService
                 ->orderByRaw('CASE WHEN last_backfilled_at IS NULL THEN 0 ELSE 1 END ASC')
                 ->orderBy('last_backfilled_at')
                 ->orderBy('id')
-                ->limit($limit)
-                ->lockForUpdate()
-                ->get();
+                ->limit($limit);
+
+            if (DB::connection()->getDriverName() === 'sqlite') {
+                $candidatesQuery->lockForUpdate();
+            } else {
+                $candidatesQuery->lock('for update skip locked');
+            }
+
+            $candidates = $candidatesQuery->get();
 
             if ($candidates->isEmpty()) {
                 return collect();
@@ -87,7 +94,7 @@ class OutreachBackfillService
                 ->orderByRaw('CASE WHEN attempts = 0 THEN 0 ELSE 1 END ASC')
                 ->orderBy('id')
                 ->get();
-        });
+        }, 3);
     }
 
     /**

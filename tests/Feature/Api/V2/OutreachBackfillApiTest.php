@@ -1,6 +1,7 @@
 <?php
 
 use Carbon\Carbon;
+use Illuminate\Database\DatabaseManager;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Gate;
 use Livewire\Livewire;
@@ -17,6 +18,7 @@ use VentureDrake\LaravelCrm\Models\OutreachBackfillCursor;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\Pipeline;
 use VentureDrake\LaravelCrm\Models\PipelineStage;
+use VentureDrake\LaravelCrm\Services\OutreachBackfillService;
 use VentureDrake\LaravelCrm\Tests\Stubs\User;
 
 function bfApiUser(array $attributes = []): User
@@ -852,4 +854,30 @@ test('POST outreach/backfill/seed isolates leads enrolled in other account_key c
         ->and($syncedActivity->linkedin_campaign_recipient_id)->toBeNull()
         ->and($syncedActivity->linkedin_campaign_id)->toBeNull();
     expect($foreignRecipient->messages()->count())->toBe(0);
+});
+
+test('OutreachBackfillService::claimNext reclaims stale leases outside the transaction and retries deadlocks up to 3 attempts', function () {
+    $stale = OutreachBackfillCursor::create([
+        'team_id' => 18,
+        'platform' => 'linkedin',
+        'account_key' => 'techfusion_automata',
+        'normalized_handle' => 'stale-deadlock-lead',
+        'priority' => OutreachBackfillCursor::PRIORITY_CONTACTED,
+        'status' => OutreachBackfillCursor::STATUS_IN_PROGRESS,
+        'claimed_at' => now()->subMinutes(20),
+    ]);
+
+    $manager = Mockery::mock(DatabaseManager::class, [app(), app('db.factory')])->makePartial();
+    $manager->shouldReceive('transaction')
+        ->once()
+        ->withArgs(fn ($callback, int $attempts = 1): bool => is_callable($callback) && $attempts === 3)
+        ->andReturnUsing(fn (callable $callback) => $callback());
+    DB::swap($manager);
+
+    $claimed = app(OutreachBackfillService::class)
+        ->claimNext(18, 'linkedin', 'techfusion_automata', 1);
+
+    expect($claimed)->toHaveCount(1)
+        ->and($claimed->first()->id)->toBe($stale->id)
+        ->and($claimed->first()->status)->toBe(OutreachBackfillCursor::STATUS_IN_PROGRESS);
 });
