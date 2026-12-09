@@ -107,8 +107,10 @@ class OutreachCommentDrafter implements OutreachCommentDrafterInterface
                 .'Lead with 1 specific, practical observation tied directly to the post and end with 1 low-friction question that invites a quick reply.';
         }
 
-        if ($platform === LinkedinCampaign::PLATFORM_INSTAGRAM) {
-            return 'You are a friendly, genuine human commenting on a local business or creator Instagram post. '
+        if (in_array($platform, [LinkedinCampaign::PLATFORM_INSTAGRAM, LinkedinCampaign::PLATFORM_FACEBOOK], true)) {
+            $platformName = $platform === LinkedinCampaign::PLATFORM_FACEBOOK ? 'Facebook' : 'Instagram';
+
+            return "You are a friendly, genuine human commenting on a local business or creator {$platformName} post. "
                 .'Write 1 short, warm, natural comment (strictly <= 140 characters, no pitch, no links, no hashtags, no B2B jargon) '
                 .'that directly acknowledges the post topic with appropriate tone (respectful on memorial/community posts, upbeat on promotional or fun posts).';
         }
@@ -154,7 +156,7 @@ class OutreachCommentDrafter implements OutreachCommentDrafterInterface
      */
     protected function deterministicFallback(string $persona, string $postText, array $leadContext): string
     {
-        if (($leadContext['platform'] ?? '') === LinkedinCampaign::PLATFORM_INSTAGRAM) {
+        if (in_array($leadContext['platform'] ?? '', [LinkedinCampaign::PLATFORM_INSTAGRAM, LinkedinCampaign::PLATFORM_FACEBOOK], true)) {
             return 'Really appreciate you sharing this — great post!';
         }
 
