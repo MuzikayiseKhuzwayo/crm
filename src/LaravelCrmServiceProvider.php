@@ -62,6 +62,7 @@ use VentureDrake\LaravelCrm\Console\LaravelCrmUpdate;
 use VentureDrake\LaravelCrm\Console\LaravelCrmUpgrade;
 use VentureDrake\LaravelCrm\Console\LaravelCrmV2;
 use VentureDrake\LaravelCrm\Console\LaravelCrmXero;
+use VentureDrake\LaravelCrm\Console\SyncCalendars;
 use VentureDrake\LaravelCrm\Contracts\DnsResolverInterface;
 use VentureDrake\LaravelCrm\Contracts\OutreachCommentDrafterInterface;
 use VentureDrake\LaravelCrm\Contracts\SmsGatewayInterface;
@@ -998,6 +999,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
                 LaravelCrmOutreachEmailDispatch::class,
                 AnalyzeConversations::class,
                 BackfillEmailHistory::class,
+                SyncCalendars::class,
                 DispatchPreCallTouchpoints::class,
                 EmailHealthCheck::class,
                 EmailWarmupTick::class,
@@ -1329,6 +1331,11 @@ class LaravelCrmServiceProvider extends ServiceProvider
                 $schedule->command('crm:backfill-email-history --since=2d')
                     ->name('laravelCrmBackfillEmailHistory')
                     ->everyThirtyMinutes()
+                    ->withoutOverlapping();
+
+                $schedule->command('crm:sync-calendars')
+                    ->name('laravelCrmSyncCalendars')
+                    ->everyFifteenMinutes()
                     ->withoutOverlapping();
 
                 $schedule->command('laravelcrm:sms-campaigns-dispatch')

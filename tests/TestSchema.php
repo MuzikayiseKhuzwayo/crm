@@ -435,12 +435,18 @@ class TestSchema
         Schema::create($prefix.'meetings', function (Blueprint $table) {
             $table->bigIncrements('id');
             $table->string('external_id')->nullable();
+            $table->string('ical_uid', 255)->nullable()->index();
+            $table->string('calendar_source', 64)->nullable()->index();
+            $table->string('calendar_account', 255)->nullable()->index();
             $table->unsignedBigInteger('team_id')->nullable();
             $table->string('name');
             $table->text('description')->nullable();
             $table->datetime('start_at')->nullable();
             $table->datetime('finish_at')->nullable();
             $table->string('location')->nullable();
+            $table->string('meeting_url', 2048)->nullable();
+            $table->json('attendees')->nullable();
+            $table->timestamp('synced_at')->nullable();
             $table->boolean('reminder_email')->default(false);
             $table->boolean('reminder_sms')->default(false);
             $table->nullableMorphs('meetingable');

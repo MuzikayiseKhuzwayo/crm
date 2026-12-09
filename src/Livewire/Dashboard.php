@@ -10,6 +10,7 @@ use VentureDrake\LaravelCrm\Models\Deal;
 use VentureDrake\LaravelCrm\Models\Delivery;
 use VentureDrake\LaravelCrm\Models\Invoice;
 use VentureDrake\LaravelCrm\Models\Lead;
+use VentureDrake\LaravelCrm\Models\Meeting;
 use VentureDrake\LaravelCrm\Models\Order;
 use VentureDrake\LaravelCrm\Models\Organization;
 use VentureDrake\LaravelCrm\Models\Person;
@@ -256,6 +257,18 @@ class Dashboard extends Component
         }
 
         return $start->format('M j, Y').' — '.$end->format('M j, Y');
+    }
+
+    // --- Upcoming Meetings ---
+
+    public function getUpcomingMeetingsProperty()
+    {
+        return Meeting::with('meetingable')
+            ->whereNotNull('start_at')
+            ->where('start_at', '>=', now()->subMinutes(15))
+            ->orderBy('start_at', 'asc')
+            ->limit(8)
+            ->get();
     }
 
     // --- Upcoming Tasks ---

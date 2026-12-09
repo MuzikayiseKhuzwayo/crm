@@ -460,4 +460,24 @@ return [
         'email' => env('LARAVEL_CRM_EMAIL_BACKFILL_EMAIL', env('LARAVEL_CRM_PRE_CALL_SENDER_EMAIL', '')),
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Unified Calendar Sync (CalDAV + ICS Feeds)
+    |--------------------------------------------------------------------------
+    |
+    | Polls active Private Email / CalDAV mailboxes from `crm_email_accounts`
+    | plus any configured ICS feed URLs (e.g. Google Calendar secret iCal URL)
+    | and upserts external meetings into `crm_meetings` linked to Leads/People.
+    |
+    */
+
+    'calendar_sync' => [
+        'caldav_default_host' => env('LARAVEL_CRM_CALDAV_DEFAULT_HOST', 'https://dav.privateemail.com'),
+        'ics_feeds' => env('LARAVEL_CRM_CALENDAR_ICS_FEEDS', ''),
+        'lookback_days' => (int) env('LARAVEL_CRM_CALENDAR_LOOKBACK_DAYS', 1),
+        'lookahead_days' => (int) env('LARAVEL_CRM_CALENDAR_LOOKAHEAD_DAYS', 60),
+        'default_timezone' => env('LARAVEL_CRM_CALENDAR_TIMEZONE', 'Africa/Johannesburg'),
+        'skip_routine_recurring' => (bool) env('LARAVEL_CRM_CALENDAR_SKIP_ROUTINE_RECURRING', true),
+    ],
+
 ];

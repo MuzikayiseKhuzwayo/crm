@@ -22,6 +22,8 @@ class Meeting extends Model
     protected $casts = [
         'start_at' => 'datetime',
         'finish_at' => 'datetime',
+        'attendees' => 'array',
+        'synced_at' => 'datetime',
     ];
 
     protected $searchable = [

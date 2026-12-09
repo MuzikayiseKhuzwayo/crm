@@ -157,6 +157,76 @@
         @endhasdealsenabled
     </div>
 
+    {{-- UPCOMING MEETINGS (Synced from CalDAV + ICS + CRM) --}}
+    <div class="mb-6">
+        <x-mary-card title="{{ ucfirst(__('laravel-crm::lang.upcoming')) }} {{ ucfirst(__('laravel-crm::lang.meetings')) }}" shadow separator>
+            <div class="divide-y divide-base-200">
+                @forelse($this->upcomingMeetings as $meeting)
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 py-3">
+                        <div class="flex items-start gap-3 min-w-0">
+                            <x-mary-icon name="o-calendar-days" class="w-5 h-5 text-primary mt-0.5 shrink-0" />
+                            <div class="min-w-0">
+                                <div class="font-bold text-sm text-base-content truncate">
+                                    {{ $meeting->name }}
+                                </div>
+                                <div class="text-xs text-base-content/60 flex items-center gap-2 flex-wrap mt-0.5">
+                                    <span class="font-mono tabular-nums font-semibold text-base-content/80">
+                                        {{ $meeting->start_at?->timezone(config('laravel-crm.calendar_sync.default_timezone', 'Africa/Johannesburg'))->format('D, M j · H:i') }}
+                                        @if($meeting->finish_at)
+                                            –{{ $meeting->finish_at->timezone(config('laravel-crm.calendar_sync.default_timezone', 'Africa/Johannesburg'))->format('H:i') }}
+                                        @endif
+                                    </span>
+                                    @if($meeting->calendar_account)
+                                        <span class="badge badge-xs badge-ghost font-mono">{{ $meeting->calendar_account }}</span>
+                                    @endif
+                                    @if($meeting->meetingable)
+                                        @php
+                                            $mType = class_basename($meeting->meetingable_type);
+                                            $mRoute = match($mType) {
+                                                'Lead' => route('laravel-crm.leads.show', $meeting->meetingable),
+                                                'Deal' => route('laravel-crm.deals.show', $meeting->meetingable),
+                                                'Person' => route('laravel-crm.people.show', $meeting->meetingable),
+                                                'Organization' => route('laravel-crm.organizations.show', $meeting->meetingable),
+                                                default => null,
+                                            };
+                                        @endphp
+                                        @if($mRoute)
+                                            <a href="{{ $mRoute }}" class="badge badge-xs badge-primary badge-outline link-hover">
+                                                {{ $mType }}: {{ \Illuminate\Support\Str::limit($meeting->meetingable->title ?? $meeting->meetingable->name, 36) }}
+                                            </a>
+                                        @endif
+                                    @endif
+                                    @if(!empty($meeting->attendees))
+                                        <span class="truncate max-w-xs" title="{{ implode(', ', $meeting->attendees) }}">
+                                            {{ implode(', ', array_slice($meeting->attendees, 0, 2)) }}@if(count($meeting->attendees) > 2) +{{ count($meeting->attendees) - 2 }}@endif
+                                        </span>
+                                    @endif
+                                </div>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-2 shrink-0">
+                            @if($meeting->start_at)
+                                <span class="badge badge-sm badge-neutral tabular-nums">
+                                    {{ $meeting->start_at->diffForHumans() }}
+                                </span>
+                            @endif
+                            @if($meeting->meeting_url)
+                                <a href="{{ $meeting->meeting_url }}" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-primary gap-1" aria-label="Join {{ $meeting->name }}">
+                                    <x-mary-icon name="o-video-camera" class="w-3.5 h-3.5" />
+                                    <span>Join</span>
+                                </a>
+                            @endif
+                        </div>
+                    </div>
+                @empty
+                    <div class="text-base-content/50 text-sm py-4 text-center">
+                        No upcoming meetings synced yet.
+                    </div>
+                @endforelse
+            </div>
+        </x-mary-card>
+    </div>
+
     {{-- BOTTOM ROW: Actionable Attention Cards with Clickable Instance Links --}}
     <div class="grid lg:grid-cols-2 gap-6 mb-6">
         {{-- Upcoming & Overdue Tasks --}}
