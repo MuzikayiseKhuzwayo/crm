@@ -21,6 +21,8 @@ class ExtractConversationContextJob implements ShouldQueue
 
     public int $tries = 2;
 
+    public int $timeout = 180;
+
     public function __construct(
         public int $leadId
     ) {}

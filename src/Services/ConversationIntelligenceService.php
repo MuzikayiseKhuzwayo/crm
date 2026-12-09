@@ -436,6 +436,7 @@ Return STRICT JSON ONLY matching this exact schema (no prose, no markdown fences
 }
 
 Rules:
+- Output compact JSON directly with no thinking preamble, no prose, and no markdown fences.
 - Only extract facts explicitly grounded in the transcript or provided metadata. Never invent emails, phone numbers, or stakeholders.
 - Exclude our own sender team members from stakeholders.
 - Keep bullets crisp and actionable for a sales rep preparing to reply or join a discovery call.
@@ -465,8 +466,8 @@ PROMPT;
 
         return $this->llmClient->chatJson($system, implode("\n\n", $userParts), [
             'temperature' => 0.1,
-            'max_tokens' => 900,
-            'timeout_seconds' => max(45, (int) config('laravel-crm.outreach_ai.timeout_seconds', 45)),
+            'max_tokens' => 600,
+            'timeout_seconds' => max(120, (int) config('laravel-crm.outreach_ai.timeout_seconds', 120)),
         ]);
     }
 
