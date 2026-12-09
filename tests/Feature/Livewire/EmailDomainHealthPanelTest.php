@@ -5,6 +5,8 @@ use VentureDrake\LaravelCrm\Contracts\DnsResolverInterface;
 use VentureDrake\LaravelCrm\Livewire\EmailAccounts\EmailDomainHealthPanel;
 use VentureDrake\LaravelCrm\Models\EmailAccount;
 use VentureDrake\LaravelCrm\Models\EmailDomainHealth;
+use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
+use VentureDrake\LaravelCrm\Models\SocialAccountHealth;
 
 class PanelFakeDnsResolver implements DnsResolverInterface
 {
@@ -138,4 +140,43 @@ test('unauthorized user cannot trigger health checks or mutate domain health rec
     Livewire::test(TestEmailDomainHealthPanel::class)
         ->call('removeDomain', $health->id)
         ->assertForbidden();
+});
+
+test('unified channel health panel switches tabs, evaluates social accounts, and clears probation', function () {
+    $this->actingAsUserWithPermissions([
+        'view crm email-campaigns',
+        'create crm email-campaigns',
+        'edit crm email-campaigns',
+        'delete crm email-campaigns',
+    ]);
+
+    app()->instance(DnsResolverInterface::class, new PanelFakeDnsResolver);
+
+    LinkedinCampaign::create([
+        'name' => 'IG Recovery Campaign',
+        'platform' => 'instagram',
+        'account_key' => 'main_ig',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+    ]);
+
+    $component = Livewire::test(TestEmailDomainHealthPanel::class)
+        ->assertSet('activeTab', 'all')
+        ->call('setTab', 'social')
+        ->assertSet('activeTab', 'social')
+        ->call('runAllChecks');
+
+    $social = SocialAccountHealth::where('platform', 'instagram')
+        ->where('account_key', 'main_ig')
+        ->first();
+
+    expect($social)->not->toBeNull()
+        ->and($social->mode)->toBe(SocialAccountHealth::MODE_ADVISORY);
+
+    $social->update(['probation_until' => now()->addDays(14)]);
+
+    $component->call('toggleSocialExpanded', $social->id)
+        ->call('recheckSocialAccount', $social->id)
+        ->call('clearSocialProbation', $social->id);
+
+    expect($social->fresh()->isProbationActive())->toBeFalse();
 });

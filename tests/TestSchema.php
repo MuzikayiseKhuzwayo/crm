@@ -1231,6 +1231,27 @@ class TestSchema
             $table->timestamps();
         });
 
+        Schema::create($prefix.'social_account_healths', function (Blueprint $table) {
+            $table->bigIncrements('id');
+            $table->string('external_id')->index();
+            $table->unsignedBigInteger('team_id')->nullable()->index();
+            $table->string('platform', 16)->index();
+            $table->string('account_key', 64)->default('default');
+            $table->unsignedTinyInteger('score')->default(100);
+            $table->string('status', 16)->default('healthy')->index();
+            $table->string('mode', 16)->default('advisory');
+            $table->unsignedTinyInteger('trust_score')->default(35);
+            $table->unsignedTinyInteger('velocity_score')->default(25);
+            $table->unsignedTinyInteger('engagement_score')->default(25);
+            $table->unsignedTinyInteger('friction_score')->default(15);
+            $table->timestamp('probation_until')->nullable();
+            $table->timestamp('last_incident_at')->nullable();
+            $table->string('last_incident_code', 32)->nullable();
+            $table->json('details')->nullable();
+            $table->timestamp('checked_at')->nullable();
+            $table->timestamps();
+        });
+
         Schema::create($prefix.'sms_templates', function (Blueprint $table) {
             $table->bigIncrements('id');
             $table->string('external_id')->nullable();

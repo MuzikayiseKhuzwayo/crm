@@ -26,6 +26,7 @@ use VentureDrake\LaravelCrm\Services\LinkedinSafetyGovernor;
 use VentureDrake\LaravelCrm\Services\OutreachActivityService;
 use VentureDrake\LaravelCrm\Services\OutreachBackfillService;
 use VentureDrake\LaravelCrm\Services\OutreachCommentDrafter;
+use VentureDrake\LaravelCrm\Services\SocialAccountHealthService;
 
 class LinkedinOutreachController extends ApiController
 {
@@ -456,6 +457,14 @@ class LinkedinOutreachController extends ApiController
                 'due_tasks_count' => $dueTasksCount,
                 'remaining_today' => $responseRemainingToday,
                 'platform_telemetry' => $platformTelemetry,
+                'platform_health' => $this->resolvePlatformHealthMap(
+                    $teamId,
+                    $accountKey,
+                    $platforms,
+                    $activeCampaigns,
+                    $circuitBrokenCampaigns,
+                    $now
+                ),
                 'limits' => $activeCampaigns->isEmpty() ? null : [
                     'daily_connect_limit' => (int) $activeCampaigns->sum(fn (LinkedinCampaign $c): int => $c->effectiveLimit((int) $c->daily_connect_limit)),
                     'weekly_connect_limit' => (int) $activeCampaigns->sum(fn (LinkedinCampaign $c): int => $c->effectiveLimit((int) $c->weekly_connect_limit)),
@@ -1222,6 +1231,53 @@ class LinkedinOutreachController extends ApiController
             'next_action_at' => $recipient->next_action_at?->toIso8601String(),
             'completed_at' => $recipient->completed_at?->toIso8601String(),
         ];
+    }
+
+    /**
+     * @param  \Illuminate\Support\Collection<int, LinkedinCampaign>  $activeCampaigns
+     * @param  \Illuminate\Support\Collection<int, LinkedinCampaign>  $circuitBrokenCampaigns
+     * @return array<string, array<string, mixed>>
+     */
+    protected function resolvePlatformHealthMap(
+        ?int $teamId,
+        ?string $accountKey,
+        ?array $requestedPlatforms,
+        \Illuminate\Support\Collection $activeCampaigns,
+        \Illuminate\Support\Collection $circuitBrokenCampaigns,
+        Carbon $now
+    ): array {
+        $effectiveAccountKey = $accountKey ?: 'default';
+        $platformSet = [];
+
+        foreach ($activeCampaigns as $campaign) {
+            $platformSet[$campaign->effectivePlatform()] = $campaign->effectiveAccountKey();
+        }
+        foreach ($circuitBrokenCampaigns as $campaign) {
+            $platform = $campaign->effectivePlatform();
+            if (! isset($platformSet[$platform])) {
+                $platformSet[$platform] = $campaign->effectiveAccountKey();
+            }
+        }
+        if (is_array($requestedPlatforms)) {
+            foreach ($requestedPlatforms as $platform) {
+                if (! isset($platformSet[$platform])) {
+                    $platformSet[$platform] = $effectiveAccountKey;
+                }
+            }
+        }
+
+        if ($platformSet === []) {
+            return [];
+        }
+
+        $service = app(SocialAccountHealthService::class);
+        $out = [];
+        foreach ($platformSet as $platform => $acctKey) {
+            $health = $service->evaluateAccount($platform, $acctKey, $teamId, $now);
+            $out[$platform] = $service->toWorkerPayload($health);
+        }
+
+        return $out;
     }
 
     /**

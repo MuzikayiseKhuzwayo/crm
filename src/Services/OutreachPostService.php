@@ -21,6 +21,7 @@ class OutreachPostService
     public const CIRCUIT_BREAKER_ERROR_CODES = [
         'rate_limited',
         'captcha_detected',
+        'account_suspended',
         'auth_expired',
     ];
 
@@ -300,6 +301,14 @@ class OutreachPostService
             'circuit_broken_reason' => $reason,
             'updated_at' => $nowUtc,
         ]);
+
+        app(SocialAccountHealthService::class)->recordIncident(
+            $platform,
+            $accountKey,
+            $reason,
+            $teamId,
+            $nowUtc
+        );
     }
 
     /**

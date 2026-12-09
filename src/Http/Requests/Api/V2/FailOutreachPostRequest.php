@@ -11,6 +11,7 @@ class FailOutreachPostRequest extends FormRequest
         'operator_cancelled',
         'rate_limited',
         'captcha_detected',
+        'account_suspended',
         'auth_expired',
         'transient_dom_error',
         'composer_not_found',

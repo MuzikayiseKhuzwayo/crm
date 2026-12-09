@@ -1143,7 +1143,12 @@ return [
     'completed' => 'completed',
     'clone' => 'clone',
 
-    // Email Domain Health
+    // Unified Channel Health (Email Domains + Social Accounts)
+    'channel_health' => 'channel health',
+    'channel_health_subtitle' => 'Unified deliverability and safety checks across email sending domains and social outreach accounts.',
+    'email_domains' => 'email domains',
+    'social_accounts' => 'social accounts',
+    'no_social_accounts_checked' => 'No social outreach accounts checked yet. Click "Run Health Check" to evaluate connected social channels.',
     'domain_health' => 'domain health',
     'domain_health_subtitle' => 'Automated SPF, DKIM, DMARC, MX, and DNSBL deliverability checks for your sending domains.',
     'run_health_check' => 'run health check',

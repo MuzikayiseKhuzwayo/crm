@@ -337,6 +337,7 @@ use VentureDrake\LaravelCrm\Models\EmailAccount;
 use VentureDrake\LaravelCrm\Models\EmailCampaign;
 use VentureDrake\LaravelCrm\Models\EmailCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\EmailDomainHealth;
+use VentureDrake\LaravelCrm\Models\SocialAccountHealth;
 use VentureDrake\LaravelCrm\Models\EmailTemplate;
 use VentureDrake\LaravelCrm\Models\Feature;
 use VentureDrake\LaravelCrm\Models\FeatureComment;
@@ -402,6 +403,7 @@ use VentureDrake\LaravelCrm\Observers\EmailAccountObserver;
 use VentureDrake\LaravelCrm\Observers\EmailCampaignObserver;
 use VentureDrake\LaravelCrm\Observers\EmailCampaignRecipientObserver;
 use VentureDrake\LaravelCrm\Observers\EmailDomainHealthObserver;
+use VentureDrake\LaravelCrm\Observers\SocialAccountHealthObserver;
 use VentureDrake\LaravelCrm\Observers\EmailObserver;
 use VentureDrake\LaravelCrm\Observers\EmailTemplateObserver;
 use VentureDrake\LaravelCrm\Observers\FeatureCommentObserver;
@@ -467,6 +469,7 @@ use VentureDrake\LaravelCrm\Policies\DeliveryPolicy;
 use VentureDrake\LaravelCrm\Policies\EmailAccountPolicy;
 use VentureDrake\LaravelCrm\Policies\EmailCampaignPolicy;
 use VentureDrake\LaravelCrm\Policies\EmailDomainHealthPolicy;
+use VentureDrake\LaravelCrm\Policies\SocialAccountHealthPolicy;
 use VentureDrake\LaravelCrm\Policies\EmailTemplatePolicy;
 use VentureDrake\LaravelCrm\Policies\FeaturePolicy;
 use VentureDrake\LaravelCrm\Policies\FieldGroupPolicy;
@@ -576,6 +579,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
         'VentureDrake\LaravelCrm\Models\ChatWidget' => ChatWidgetPolicy::class,
         'VentureDrake\LaravelCrm\Models\EmailAccount' => EmailAccountPolicy::class,
         'VentureDrake\LaravelCrm\Models\EmailDomainHealth' => EmailDomainHealthPolicy::class,
+        'VentureDrake\LaravelCrm\Models\SocialAccountHealth' => SocialAccountHealthPolicy::class,
         'VentureDrake\LaravelCrm\Models\EmailCampaign' => EmailCampaignPolicy::class,
         'VentureDrake\LaravelCrm\Models\EmailTemplate' => EmailTemplatePolicy::class,
         'VentureDrake\LaravelCrm\Models\SmsCampaign' => SmsCampaignPolicy::class,
@@ -739,6 +743,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
 
         EmailAccount::observe(EmailAccountObserver::class);
         EmailDomainHealth::observe(EmailDomainHealthObserver::class);
+        SocialAccountHealth::observe(SocialAccountHealthObserver::class);
         EmailCampaign::observe(EmailCampaignObserver::class);
         EmailTemplate::observe(EmailTemplateObserver::class);
         EmailCampaignRecipient::observe(EmailCampaignRecipientObserver::class);
@@ -1124,6 +1129,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
         // Email Marketing
         Livewire::component('crm-email-account-index', EmailAccountIndex::class);
         Livewire::component('crm-email-domain-health-panel', EmailDomainHealthPanel::class);
+        Livewire::component('crm-channel-health-panel', EmailDomainHealthPanel::class);
         Livewire::component('crm-email-campaign-index', EmailCampaignIndex::class);
         Livewire::component('crm-email-campaign-create', EmailCampaignCreate::class);
         Livewire::component('crm-email-campaign-edit', EmailCampaignEdit::class);

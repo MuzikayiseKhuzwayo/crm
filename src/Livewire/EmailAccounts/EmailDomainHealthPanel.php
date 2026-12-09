@@ -8,12 +8,17 @@ use InvalidArgumentException;
 use Livewire\Component;
 use Mary\Traits\Toast;
 use VentureDrake\LaravelCrm\Models\EmailDomainHealth;
+use VentureDrake\LaravelCrm\Models\SocialAccountHealth;
+use VentureDrake\LaravelCrm\Services\ChannelHealthOverviewService;
 use VentureDrake\LaravelCrm\Services\EmailDomainHealthService;
+use VentureDrake\LaravelCrm\Services\SocialAccountHealthService;
 
 class EmailDomainHealthPanel extends Component
 {
     use AuthorizesRequests;
     use Toast;
+
+    public string $activeTab = 'all';
 
     public string $newDomain = '';
 
@@ -26,10 +31,29 @@ class EmailDomainHealthPanel extends Component
     /** @var array<int, bool> */
     public array $expandedDomains = [];
 
+    /** @var array<int, bool> */
+    public array $expandedSocials = [];
+
+    public function setTab(string $tab): void
+    {
+        if (in_array($tab, ['all', 'email', 'social'], true)) {
+            $this->activeTab = $tab;
+        }
+    }
+
     public function domainHealths(): Collection
     {
         return EmailDomainHealth::query()
             ->orderBy('domain')
+            ->get();
+    }
+
+    public function socialHealths(): Collection
+    {
+        return SocialAccountHealth::query()
+            ->orderBy('score')
+            ->orderBy('platform')
+            ->orderBy('account_key')
             ->get();
     }
 
@@ -38,6 +62,7 @@ class EmailDomainHealthPanel extends Component
         $this->authorize('create', EmailDomainHealth::class);
 
         $service = app(EmailDomainHealthService::class);
+        $socialService = app(SocialAccountHealthService::class);
         $teamId = $this->currentTeamId();
 
         $checkedConnected = $service->checkAllConnectedDomains($teamId);
@@ -48,8 +73,39 @@ class EmailDomainHealthPanel extends Component
             $service->checkDomain($record->domain, $record->dkim_selector, $record->team_id);
         }
 
-        $total = max($checkedConnected, $existing->count());
-        $this->success("Health check completed for {$total} domain(s).");
+        $checkedSocial = $socialService->evaluateAllConnectedAccounts($teamId);
+        $totalEmail = max($checkedConnected, $existing->count());
+
+        $this->success("Health check completed for {$totalEmail} email domain(s) and {$checkedSocial} social account(s).");
+    }
+
+    public function recheckSocialAccount(int $id): void
+    {
+        $health = SocialAccountHealth::findOrFail($id);
+        $this->authorize('update', $health);
+
+        $updated = app(SocialAccountHealthService::class)->evaluateAccount(
+            $health->platform,
+            $health->account_key,
+            $health->team_id !== null ? (int) $health->team_id : null,
+        );
+
+        $this->success("Re-checked {$updated->platform} ({$updated->account_key}): {$updated->score}/100 ({$updated->status}).");
+    }
+
+    public function clearSocialProbation(int $id): void
+    {
+        $health = SocialAccountHealth::findOrFail($id);
+        $this->authorize('update', $health);
+
+        $updated = app(SocialAccountHealthService::class)->clearProbation($health);
+
+        $this->success("Cleared probation for {$updated->platform} ({$updated->account_key}): {$updated->score}/100.");
+    }
+
+    public function toggleSocialExpanded(int $id): void
+    {
+        $this->expandedSocials[$id] = ! ($this->expandedSocials[$id] ?? false);
     }
 
     public function addDomain(): void
@@ -161,8 +217,14 @@ class EmailDomainHealthPanel extends Component
 
     public function render()
     {
+        $domainHealths = $this->domainHealths();
+        $socialHealths = $this->socialHealths();
+        $summary = app(ChannelHealthOverviewService::class)->summary($domainHealths, $socialHealths);
+
         return view('laravel-crm::livewire.email-accounts.email-domain-health-panel', [
-            'domainHealths' => $this->domainHealths(),
+            'domainHealths' => $domainHealths,
+            'socialHealths' => $socialHealths,
+            'healthSummary' => $summary,
         ]);
     }
 }

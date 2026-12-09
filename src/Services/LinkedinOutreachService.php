@@ -65,6 +65,7 @@ class LinkedinOutreachService
     public const CIRCUIT_BREAKER_ERROR_CODES = [
         'rate_limited',
         'captcha_detected',
+        'account_suspended',
         'auth_expired',
     ];
 
@@ -1428,6 +1429,14 @@ class LinkedinOutreachService
                         'occurred_at' => $now,
                     ]);
                 }
+
+                app(SocialAccountHealthService::class)->recordIncident(
+                    $platform,
+                    $accountKey,
+                    $code,
+                    $campaign->team_id !== null ? (int) $campaign->team_id : null,
+                    $now
+                );
 
                 return;
             }

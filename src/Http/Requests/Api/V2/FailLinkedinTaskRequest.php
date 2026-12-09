@@ -21,6 +21,7 @@ class FailLinkedinTaskRequest extends FormRequest
         'cannot_message',
         'rate_limited',
         'captcha_detected',
+        'account_suspended',
         'auth_expired',
         'level_locked',
         'transient_dom_error',
