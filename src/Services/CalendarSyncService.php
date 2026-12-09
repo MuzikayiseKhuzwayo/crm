@@ -433,7 +433,7 @@ class CalendarSyncService
         foreach ($calendarUrls as $calUrl) {
             $r3 = $this->request('REPORT', $calUrl, ['Depth: 1'], $reportBody, $username, $password);
             if ($r3['status'] < 200 || $r3['status'] >= 300) {
-                continue;
+                throw new RuntimeException('REPORT '.$calUrl.' returned HTTP '.$r3['status'].($r3['error'] ? ' ('.$r3['error'].')' : ''));
             }
 
             foreach ($this->parseIcsEvents($r3['body'], $defaultTimezone) as $event) {

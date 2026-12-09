@@ -212,6 +212,46 @@ ICS;
     }
 });
 
+test('fails closed and surfaces CalDAV REPORT errors without silent suppression', function () {
+    EmailAccount::create([
+        'external_id' => 'acc-privateemail-err',
+        'name' => 'Broken CalDAV',
+        'from_email' => 'broken@techfusion-ventures.xyz',
+        'driver' => 'smtp',
+        'credentials' => [
+            'host' => 'mail.privateemail.com',
+            'username' => 'broken@techfusion-ventures.xyz',
+            'password' => 'test-secret',
+        ],
+        'is_active' => true,
+    ]);
+
+    $service = new CalendarSyncService;
+    $service->setHttpClient(function (string $method, string $url) {
+        if ($method === 'PROPFIND' && str_ends_with($url, '/caldav/')) {
+            return [
+                'status' => 207,
+                'body' => '<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:propstat><d:prop><c:calendar-home-set><d:href>/caldav/home/</d:href></c:calendar-home-set></d:prop></d:propstat></d:response></d:multistatus>',
+                'error' => '',
+            ];
+        }
+
+        if ($method === 'PROPFIND' && str_ends_with($url, '/caldav/home/')) {
+            return [
+                'status' => 207,
+                'body' => '<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/caldav/home/primary/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><c:calendar/></d:resourcetype></d:prop></d:propstat></d:response></d:multistatus>',
+                'error' => '',
+            ];
+        }
+
+        return ['status' => 500, 'body' => 'Upstream CalDAV error', 'error' => 'server failure'];
+    });
+
+    app()->instance(CalendarSyncService::class, $service);
+
+    $this->artisan('crm:sync-calendars')->assertFailed();
+});
+
 test('schedules crm:sync-calendars every 15 minutes', function () {
     $schedule = app(Schedule::class);
     $events = collect($schedule->events());

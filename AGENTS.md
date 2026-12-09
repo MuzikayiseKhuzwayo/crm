@@ -189,6 +189,7 @@ php artisan laravelcrm:archive              # archive old records (scheduled dai
 php artisan laravelcrm:email-campaigns-dispatch  # queue due email campaign sends (scheduled every minute)
 php artisan laravelcrm:analyze-conversations     # backfill/refresh Qwen3-4B conversation intelligence (--stale-only, --sync, --limit=50, --dry-run)
 php artisan crm:backfill-email-history           # backfill historical IMAP Sent & Received emails into OutreachActivity timelines (scheduled every 30 min with --since=2d)
+php artisan crm:sync-calendars                   # sync Private Email CalDAV + configured ICS feeds into crm_meetings linked to Leads/People (scheduled every 15 min)
 php artisan laravelcrm:sms-campaigns-dispatch    # queue due SMS campaign sends (scheduled every minute)
 php artisan laravelcrm:import-linkedin-leads {file.json} # import LinkedIn profile search dataset (deduplicates on LinkedIn URL)
 php artisan laravelcrm:sync-lead-stages          # auto-advance Lead stages & status based on completed tasks
@@ -213,6 +214,8 @@ php artisan laravelcrm:import-linkedin-leads /path/to/dataset.json [--user=1] [-
 - `laravelcrm:reminders` — every minute (activity reminders)
 - `laravelcrm:email-campaigns-dispatch` — every minute (email marketing dispatch)
 - `laravelcrm:outreach-email-dispatch` — every minute (server-side email outreach sequence dispatch)
+- `crm:backfill-email-history --since=2d` — every 30 minutes (IMAP Sent/Received email history backfill)
+- `crm:sync-calendars` — every 15 minutes (Private Email CalDAV + ICS feed meeting sync)
 - `laravelcrm:sms-campaigns-dispatch` — every minute (SMS & WhatsApp marketing dispatch)
 - `laravelcrm:archive` — daily (record archiving)
 - `xero:keep-alive` — every 5 minutes (only if Xero credentials configured)
