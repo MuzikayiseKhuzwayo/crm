@@ -627,3 +627,93 @@ test('LeadShow Deep Sync Thread button creates or bumps cursor to priority 100 p
     expect($existing->priority)->toBe(OutreachBackfillCursor::PRIORITY_MANUAL_REQUEST)
         ->and($existing->status)->toBe(OutreachBackfillCursor::STATUS_PENDING);
 });
+
+test('POST outreach/activities/sync accepts empty messages in backfill mode to mark empty threads complete and still rejects empty messages in live mode', function () {
+    $user = bfApiUser(['current_team_id' => 17]);
+    $headers = bfApiHeaders($user);
+
+    $lead = Lead::create([
+        'team_id' => 17,
+        'lead_status_id' => 1,
+        'title' => 'Empty IG Thread',
+        'instagram' => 'https://www.instagram.com/empty.ig.clinic/',
+    ]);
+
+    $cursor = OutreachBackfillCursor::create([
+        'team_id' => 17,
+        'lead_id' => $lead->id,
+        'platform' => 'instagram',
+        'account_key' => 'techfusion_automata',
+        'normalized_handle' => 'empty.ig.clinic',
+        'priority' => OutreachBackfillCursor::PRIORITY_CONTACTED,
+        'status' => OutreachBackfillCursor::STATUS_IN_PROGRESS,
+        'claimed_at' => now()->subMinute(),
+    ]);
+
+    // Empty conversation messages in backfill mode with reached_thread_start=true completes the cursor cleanly
+    $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/outreach/activities/sync', [
+            'platform' => 'instagram',
+            'account_key' => 'techfusion_automata',
+            'mode' => 'backfill',
+            'backfill_cursor_id' => $cursor->id,
+            'reached_thread_start' => true,
+            'conversations' => [
+                [
+                    'platform' => 'instagram',
+                    'account_key' => 'techfusion_automata',
+                    'handle' => 'empty.ig.clinic',
+                    'backfill_cursor_id' => $cursor->id,
+                    'reached_thread_start' => true,
+                    'messages' => [],
+                ],
+            ],
+        ])
+        ->assertOk();
+
+    $cursor->refresh();
+    expect($cursor->status)->toBe(OutreachBackfillCursor::STATUS_COMPLETE)
+        ->and($cursor->claimed_at)->toBeNull()
+        ->and($cursor->last_backfilled_at)->not->toBeNull();
+
+    // Omitted conversations with backfill_cursor_id + reached_thread_start=true also completes cursor cleanly
+    $cursorTwo = OutreachBackfillCursor::create([
+        'team_id' => 17,
+        'lead_id' => null,
+        'platform' => 'instagram',
+        'account_key' => 'techfusion_automata',
+        'normalized_handle' => 'unmatched.ig.clinic',
+        'priority' => OutreachBackfillCursor::PRIORITY_INBOX_DISCOVERED,
+        'status' => OutreachBackfillCursor::STATUS_IN_PROGRESS,
+        'claimed_at' => now()->subMinute(),
+    ]);
+
+    $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/outreach/activities/sync', [
+            'platform' => 'instagram',
+            'account_key' => 'techfusion_automata',
+            'mode' => 'backfill',
+            'backfill_cursor_id' => $cursorTwo->id,
+            'reached_thread_start' => true,
+        ])
+        ->assertOk();
+
+    $cursorTwo->refresh();
+    expect($cursorTwo->status)->toBe(OutreachBackfillCursor::STATUS_COMPLETE)
+        ->and($cursorTwo->claimed_at)->toBeNull();
+
+    // Live mode still requires at least 1 message
+    $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/outreach/activities/sync', [
+            'platform' => 'instagram',
+            'account_key' => 'techfusion_automata',
+            'mode' => 'live',
+            'conversations' => [
+                [
+                    'handle' => 'empty.ig.clinic',
+                    'messages' => [],
+                ],
+            ],
+        ])
+        ->assertUnprocessable();
+});

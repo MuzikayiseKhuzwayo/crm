@@ -16,6 +16,8 @@ class SyncOutreachActivitiesRequest extends FormRequest
 
     public function rules(): array
     {
+        $isBackfillMode = strtolower((string) $this->input('mode', 'live')) === 'backfill';
+
         return [
             'platform' => ['nullable', 'string', Rule::in(LinkedinCampaign::PLATFORMS)],
             'account_key' => ['nullable', 'string', 'max:64'],
@@ -30,7 +32,9 @@ class SyncOutreachActivitiesRequest extends FormRequest
             'conversations.*.thread_url' => ['nullable', 'string', 'max:2048'],
             'conversations.*.backfill_cursor_id' => ['nullable', 'integer'],
             'conversations.*.reached_thread_start' => ['nullable', 'boolean'],
-            'conversations.*.messages' => ['required', 'array', 'min:1', 'max:200'],
+            'conversations.*.messages' => $isBackfillMode
+                ? ['present', 'array', 'max:200']
+                : ['required', 'array', 'min:1', 'max:200'],
             'conversations.*.messages.*.direction' => ['required', 'string', Rule::in(['outbound', 'inbound'])],
             'conversations.*.messages.*.body' => ['required', 'string', 'max:10000'],
             'conversations.*.messages.*.occurred_at' => ['nullable', 'date'],

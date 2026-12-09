@@ -24,6 +24,7 @@ use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 use VentureDrake\LaravelCrm\Services\LinkedinOutreachService;
 use VentureDrake\LaravelCrm\Services\LinkedinSafetyGovernor;
 use VentureDrake\LaravelCrm\Services\OutreachActivityService;
+use VentureDrake\LaravelCrm\Services\OutreachBackfillService;
 use VentureDrake\LaravelCrm\Services\OutreachCommentDrafter;
 
 class LinkedinOutreachController extends ApiController
@@ -622,7 +623,23 @@ class LinkedinOutreachController extends ApiController
         $unmatched = 0;
         $matchedLeadIds = [];
 
-        foreach ($validated['conversations'] ?? [] as $conv) {
+        $conversations = $validated['conversations'] ?? [];
+
+        if (empty($conversations) && $mode === 'backfill' && $defaultCursorId !== null) {
+            app(OutreachBackfillService::class)->markSynced(
+                $teamId,
+                $defaultPlatform,
+                $defaultAccountKey,
+                null,
+                $defaultCursorId,
+                null,
+                null,
+                0,
+                $defaultReachedStart
+            );
+        }
+
+        foreach ($conversations as $conv) {
             $platform = strtolower((string) ($conv['platform'] ?? $defaultPlatform));
             $accountKey = trim((string) ($conv['account_key'] ?? $defaultAccountKey)) ?: 'default';
 

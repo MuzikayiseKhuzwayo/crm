@@ -215,7 +215,30 @@ class OutreachActivityService
             $person = $resolved['person'];
         }
 
+        $mode = strtolower(trim((string) ($context['mode'] ?? 'live'))) === 'backfill' ? 'backfill' : 'live';
+        $isBackfill = $mode === 'backfill';
+        $backfillCursorId = isset($context['backfill_cursor_id']) && is_numeric($context['backfill_cursor_id'])
+            ? (int) $context['backfill_cursor_id']
+            : null;
+        $reachedThreadStart = (bool) ($context['reached_thread_start'] ?? false);
+        $threadUrl = isset($context['thread_url']) ? trim((string) $context['thread_url']) : null;
+
         if (! $lead && ! $person) {
+            if ($isBackfill || $backfillCursorId !== null) {
+                app(OutreachBackfillService::class)->markSynced(
+                    $teamId,
+                    $platform,
+                    $accountKey,
+                    $normalizedHandle,
+                    $backfillCursorId,
+                    null,
+                    null,
+                    0,
+                    $reachedThreadStart,
+                    ['thread_url' => $threadUrl]
+                );
+            }
+
             return [
                 'created' => 0,
                 'upgraded' => 0,
@@ -233,14 +256,7 @@ class OutreachActivityService
             'matched_lead_id' => $lead?->id,
         ];
 
-        $threadUrl = isset($context['thread_url']) ? trim((string) $context['thread_url']) : null;
         $source = (string) ($context['source'] ?? OutreachActivity::SOURCE_THREAD_SCRAPE);
-        $mode = strtolower(trim((string) ($context['mode'] ?? 'live'))) === 'backfill' ? 'backfill' : 'live';
-        $isBackfill = $mode === 'backfill';
-        $backfillCursorId = isset($context['backfill_cursor_id']) && is_numeric($context['backfill_cursor_id'])
-            ? (int) $context['backfill_cursor_id']
-            : null;
-        $reachedThreadStart = (bool) ($context['reached_thread_start'] ?? false);
 
         $prevMinuteKey = null;
         $earliestOccurredAt = null;
