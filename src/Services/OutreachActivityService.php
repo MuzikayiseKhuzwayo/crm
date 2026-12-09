@@ -145,7 +145,62 @@ class OutreachActivityService
 
         $this->attachTimelineActivity($outreachActivity, $target, $lead, $person, $campaign, $actor, $occurredAt, $effectiveTeamId);
 
+        if (
+            $platform === OutreachActivity::PLATFORM_EMAIL
+            && ($direction === OutreachActivity::DIRECTION_INBOUND || $actor === OutreachActivity::ACTOR_LEAD)
+        ) {
+            $this->haltActiveEmailSequencesOnReply($lead, $person, $effectiveTeamId, $occurredAt);
+        }
+
         return ['status' => 'created', 'activity' => $outreachActivity];
+    }
+
+    protected function haltActiveEmailSequencesOnReply(
+        ?Lead $lead,
+        ?Person $person,
+        ?int $teamId,
+        Carbon $occurredAt
+    ): void {
+        if (! $lead && ! $person) {
+            return;
+        }
+
+        $activeRecipients = LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->with('campaign')
+            ->when($teamId !== null, fn (Builder $q) => $q->where('team_id', $teamId))
+            ->whereIn('status', LinkedinCampaignRecipient::ACTIVE_STATUSES)
+            ->where(function (Builder $q) use ($lead, $person) {
+                if ($lead) {
+                    $q->where('lead_id', $lead->id);
+                }
+                if ($person) {
+                    $lead ? $q->orWhere('person_id', $person->id) : $q->where('person_id', $person->id);
+                }
+            })
+            ->get();
+
+        foreach ($activeRecipients as $activeRecipient) {
+            $activeCampaign = $activeRecipient->campaign;
+            if (! $activeCampaign) {
+                continue;
+            }
+
+            $isEmailCampaign = $activeCampaign->effectivePlatform() === LinkedinCampaign::PLATFORM_EMAIL;
+            $hasEmailStep = collect(is_array($activeCampaign->sequence_steps) ? $activeCampaign->sequence_steps : [])
+                ->contains(fn ($step) => is_array($step) && ($step['action'] ?? null) === 'send_email');
+
+            if (! $isEmailCampaign && ! $hasEmailStep) {
+                continue;
+            }
+
+            $activeRecipient->update([
+                'status' => LinkedinCampaignRecipient::STATUS_REPLIED,
+                'replied_at' => $occurredAt,
+                'next_action_at' => null,
+            ]);
+
+            $activeCampaign->increment('replied_count');
+        }
     }
 
     /**

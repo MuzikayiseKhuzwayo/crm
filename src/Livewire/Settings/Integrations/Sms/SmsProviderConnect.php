@@ -72,6 +72,26 @@ class SmsProviderConnect extends Component
 
     public ?string $clicksend_default_from = null;
 
+    // WhatsApp Cloud API (Meta)
+    public ?string $whatsapp_cloud_phone_number_id = null;
+
+    public ?string $whatsapp_cloud_access_token_input = null;
+
+    public ?string $whatsapp_cloud_template_name = null;
+
+    public string $whatsapp_cloud_template_language = 'en_US';
+
+    public ?string $whatsapp_cloud_default_from = null;
+
+    // Twilio WhatsApp
+    public ?string $twilio_whatsapp_account_sid = null;
+
+    public ?string $twilio_whatsapp_auth_token_input = null;
+
+    public ?string $twilio_whatsapp_default_from = null;
+
+    public ?string $twilio_whatsapp_content_sid = null;
+
     // Test SMS form
     public ?string $test_to = null;
 
@@ -124,6 +144,18 @@ class SmsProviderConnect extends Component
     public ?string $clicksend_api_key_mask = null;
 
     #[Locked]
+    public bool $has_whatsapp_cloud_access_token = false;
+
+    #[Locked]
+    public ?string $whatsapp_cloud_access_token_mask = null;
+
+    #[Locked]
+    public bool $has_twilio_whatsapp_auth_token = false;
+
+    #[Locked]
+    public ?string $twilio_whatsapp_auth_token_mask = null;
+
+    #[Locked]
     public ?string $activeDriver = null;
 
     #[Locked]
@@ -172,9 +204,29 @@ class SmsProviderConnect extends Component
             ['id' => SmsManager::DRIVER_ANDROID, 'name' => 'Android SMS Gateway / TextBee'],
             ['id' => SmsManager::DRIVER_TELNYX, 'name' => 'Telnyx'],
             ['id' => SmsManager::DRIVER_TWILIO, 'name' => 'Twilio'],
-            ['id' => SmsManager::DRIVER_CUSTOM_HTTP, 'name' => 'Custom HTTP / Webhook'],
+            ['id' => SmsManager::DRIVER_CUSTOM_HTTP, 'name' => 'Custom HTTP / Webhook (Evolution API / WAHA / n8n)'],
             ['id' => SmsManager::DRIVER_CLICKSEND, 'name' => 'ClickSend'],
+            ['id' => SmsManager::DRIVER_WHATSAPP_CLOUD, 'name' => 'WhatsApp Cloud API (Meta)'],
+            ['id' => SmsManager::DRIVER_TWILIO_WHATSAPP, 'name' => 'Twilio WhatsApp'],
         ];
+    }
+
+    public function applyWhatsAppWebhookPreset(string $preset): void
+    {
+        $this->driver = SmsManager::DRIVER_CUSTOM_HTTP;
+        $this->custom_http_method = 'POST';
+
+        if ($preset === 'evolution') {
+            $this->custom_http_url = 'https://evolution.example.com/message/sendText/default';
+            $this->custom_http_payload_template = '{"number": "{{to}}", "text": "{{body}}"}';
+            $this->custom_http_message_id_path = 'key.id';
+            $this->custom_http_headers_input = '{"apikey": "YOUR_EVOLUTION_API_KEY"}';
+        } elseif ($preset === 'waha') {
+            $this->custom_http_url = 'https://waha.example.com/api/sendText';
+            $this->custom_http_payload_template = '{"chatId": "{{to}}", "text": "{{body}}", "session": "default"}';
+            $this->custom_http_message_id_path = 'id';
+            $this->custom_http_headers_input = '{"X-Api-Key": "YOUR_WAHA_API_KEY"}';
+        }
     }
 
     /**
@@ -204,7 +256,7 @@ class SmsProviderConnect extends Component
     protected function rules(): array
     {
         $rules = [
-            'driver' => 'required|in:android,telnyx,twilio,custom_http,clicksend',
+            'driver' => 'required|in:android,telnyx,twilio,custom_http,clicksend,whatsapp_cloud,twilio_whatsapp',
         ];
 
         return match ($this->driver) {
@@ -250,6 +302,19 @@ class SmsProviderConnect extends Component
                 'clicksend_api_key_input' => $this->has_clicksend_api_key ? 'nullable|string|max:255' : 'required|string|max:255',
                 'clicksend_default_from' => 'nullable|string|max:32',
             ]),
+            SmsManager::DRIVER_WHATSAPP_CLOUD => array_merge($rules, [
+                'whatsapp_cloud_phone_number_id' => 'required|string|max:128',
+                'whatsapp_cloud_access_token_input' => $this->has_whatsapp_cloud_access_token ? 'nullable|string|max:1000' : 'required|string|max:1000',
+                'whatsapp_cloud_template_name' => 'nullable|string|max:255',
+                'whatsapp_cloud_template_language' => 'required|string|max:32',
+                'whatsapp_cloud_default_from' => 'nullable|string|max:64',
+            ]),
+            SmsManager::DRIVER_TWILIO_WHATSAPP => array_merge($rules, [
+                'twilio_whatsapp_account_sid' => 'nullable|string|max:255',
+                'twilio_whatsapp_auth_token_input' => 'nullable|string|max:500',
+                'twilio_whatsapp_default_from' => 'required|string|max:64',
+                'twilio_whatsapp_content_sid' => 'nullable|string|max:255',
+            ]),
             default => $rules,
         };
     }
@@ -268,6 +333,8 @@ class SmsProviderConnect extends Component
             SmsManager::DRIVER_TWILIO => $this->saveTwilioSettings(),
             SmsManager::DRIVER_CUSTOM_HTTP => $this->saveCustomHttpSettings(),
             SmsManager::DRIVER_CLICKSEND => $this->saveClickSendSettings(),
+            SmsManager::DRIVER_WHATSAPP_CLOUD => $this->saveWhatsAppCloudSettings(),
+            SmsManager::DRIVER_TWILIO_WHATSAPP => $this->saveTwilioWhatsAppSettings(),
             default => null,
         };
 
@@ -421,6 +488,29 @@ class SmsProviderConnect extends Component
         Setting::updateOrCreate(['name' => 'clicksend_default_from'], ['value' => $this->nullableTrim($this->clicksend_default_from)]);
     }
 
+    private function saveWhatsAppCloudSettings(): void
+    {
+        Setting::updateOrCreate(['name' => 'sms_whatsapp_cloud_phone_number_id'], ['value' => $this->nullableTrim($this->whatsapp_cloud_phone_number_id)]);
+        Setting::updateOrCreate(['name' => 'sms_whatsapp_cloud_template_name'], ['value' => $this->nullableTrim($this->whatsapp_cloud_template_name)]);
+        Setting::updateOrCreate(['name' => 'sms_whatsapp_cloud_template_language'], ['value' => $this->nullableTrim($this->whatsapp_cloud_template_language) ?? 'en_US']);
+        Setting::updateOrCreate(['name' => 'sms_whatsapp_cloud_default_from'], ['value' => $this->nullableTrim($this->whatsapp_cloud_default_from)]);
+
+        if (filled($this->whatsapp_cloud_access_token_input)) {
+            $this->persistEncryptedSecret('sms_whatsapp_cloud_access_token', trim((string) $this->whatsapp_cloud_access_token_input));
+        }
+    }
+
+    private function saveTwilioWhatsAppSettings(): void
+    {
+        Setting::updateOrCreate(['name' => 'sms_twilio_whatsapp_account_sid'], ['value' => $this->nullableTrim($this->twilio_whatsapp_account_sid)]);
+        Setting::updateOrCreate(['name' => 'sms_twilio_whatsapp_default_from'], ['value' => $this->nullableTrim($this->twilio_whatsapp_default_from)]);
+        Setting::updateOrCreate(['name' => 'sms_twilio_whatsapp_content_sid'], ['value' => $this->nullableTrim($this->twilio_whatsapp_content_sid)]);
+
+        if (filled($this->twilio_whatsapp_auth_token_input)) {
+            $this->persistEncryptedSecret('sms_twilio_whatsapp_auth_token', trim((string) $this->twilio_whatsapp_auth_token_input));
+        }
+    }
+
     private function persistEncryptedSecret(string $name, string $plainValue): void
     {
         Setting::updateOrCreate(
@@ -485,6 +575,23 @@ class SmsProviderConnect extends Component
         $this->clicksend_api_key_mask = $this->has_clicksend_api_key ? $this->mask($csKey) : null;
 
         $this->clicksend_default_from = $settings->get('clicksend_default_from') ?: null;
+
+        // WhatsApp Cloud API
+        $this->whatsapp_cloud_phone_number_id = $settings->get('sms_whatsapp_cloud_phone_number_id') ?: null;
+        $waToken = $settings->get('sms_whatsapp_cloud_access_token');
+        $this->has_whatsapp_cloud_access_token = filled($waToken);
+        $this->whatsapp_cloud_access_token_mask = $this->has_whatsapp_cloud_access_token ? $this->mask($waToken) : null;
+        $this->whatsapp_cloud_template_name = $settings->get('sms_whatsapp_cloud_template_name') ?: null;
+        $this->whatsapp_cloud_template_language = (string) ($settings->get('sms_whatsapp_cloud_template_language') ?: 'en_US');
+        $this->whatsapp_cloud_default_from = $settings->get('sms_whatsapp_cloud_default_from') ?: null;
+
+        // Twilio WhatsApp
+        $this->twilio_whatsapp_account_sid = $settings->get('sms_twilio_whatsapp_account_sid') ?: null;
+        $twWaToken = $settings->get('sms_twilio_whatsapp_auth_token');
+        $this->has_twilio_whatsapp_auth_token = filled($twWaToken);
+        $this->twilio_whatsapp_auth_token_mask = $this->has_twilio_whatsapp_auth_token ? $this->mask($twWaToken) : null;
+        $this->twilio_whatsapp_default_from = $settings->get('sms_twilio_whatsapp_default_from') ?: null;
+        $this->twilio_whatsapp_content_sid = $settings->get('sms_twilio_whatsapp_content_sid') ?: null;
     }
 
     private function runVerification(SmsManager $smsManager, ?string $driver = null): void
@@ -506,6 +613,8 @@ class SmsProviderConnect extends Component
         $this->custom_http_headers_input = null;
         $this->clicksend_username_input = null;
         $this->clicksend_api_key_input = null;
+        $this->whatsapp_cloud_access_token_input = null;
+        $this->twilio_whatsapp_auth_token_input = null;
     }
 
     /**
@@ -548,6 +657,19 @@ class SmsProviderConnect extends Component
                 'clicksend_api_key',
                 'clicksend_default_from',
             ],
+            SmsManager::DRIVER_WHATSAPP_CLOUD => [
+                'sms_whatsapp_cloud_phone_number_id',
+                'sms_whatsapp_cloud_access_token',
+                'sms_whatsapp_cloud_template_name',
+                'sms_whatsapp_cloud_template_language',
+                'sms_whatsapp_cloud_default_from',
+            ],
+            SmsManager::DRIVER_TWILIO_WHATSAPP => [
+                'sms_twilio_whatsapp_account_sid',
+                'sms_twilio_whatsapp_auth_token',
+                'sms_twilio_whatsapp_default_from',
+                'sms_twilio_whatsapp_content_sid',
+            ],
             default => [],
         };
     }
@@ -581,6 +703,17 @@ class SmsProviderConnect extends Component
             ],
             SmsManager::DRIVER_CLICKSEND => [
                 $this->clicksend_default_from = null,
+            ],
+            SmsManager::DRIVER_WHATSAPP_CLOUD => [
+                $this->whatsapp_cloud_phone_number_id = null,
+                $this->whatsapp_cloud_template_name = null,
+                $this->whatsapp_cloud_template_language = 'en_US',
+                $this->whatsapp_cloud_default_from = null,
+            ],
+            SmsManager::DRIVER_TWILIO_WHATSAPP => [
+                $this->twilio_whatsapp_account_sid = null,
+                $this->twilio_whatsapp_default_from = null,
+                $this->twilio_whatsapp_content_sid = null,
             ],
             default => null,
         };

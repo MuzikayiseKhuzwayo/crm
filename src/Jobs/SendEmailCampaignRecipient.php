@@ -10,10 +10,17 @@ use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Mail;
 use Throwable;
 use VentureDrake\LaravelCrm\Mail\EmailCampaignMessage;
+use VentureDrake\LaravelCrm\Models\EmailAccount;
+use VentureDrake\LaravelCrm\Models\EmailCampaign;
 use VentureDrake\LaravelCrm\Models\EmailCampaignRecipient;
+use VentureDrake\LaravelCrm\Models\Lead;
+use VentureDrake\LaravelCrm\Models\OutreachActivity;
+use VentureDrake\LaravelCrm\Models\Person;
+use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 use VentureDrake\LaravelCrm\Services\EmailAccountMailerService;
 use VentureDrake\LaravelCrm\Services\EmailAccountSelectorService;
 use VentureDrake\LaravelCrm\Services\EmailWarmupGovernor;
+use VentureDrake\LaravelCrm\Services\OutreachActivityService;
 
 class SendEmailCampaignRecipient implements ShouldQueue
 {
@@ -78,6 +85,8 @@ class SendEmailCampaignRecipient implements ShouldQueue
                 'error' => null,
             ]);
 
+            $this->recordOutreachActivity($recipient, $campaign, $account);
+
             return;
         }
 
@@ -99,6 +108,63 @@ class SendEmailCampaignRecipient implements ShouldQueue
             'status' => 'sent',
             'sent_at' => now(),
         ]);
+
+        $this->recordOutreachActivity($recipient, $campaign, null);
+    }
+
+    private function recordOutreachActivity(
+        EmailCampaignRecipient $recipient,
+        ?EmailCampaign $campaign,
+        ?EmailAccount $account
+    ): void {
+        try {
+            $person = $recipient->person_id
+                ? Person::withoutGlobalScope(BelongsToTeamsScope::class)->find($recipient->person_id)
+                : null;
+
+            $lead = $person
+                ? Lead::withoutGlobalScope(BelongsToTeamsScope::class)
+                    ->where('person_id', $person->id)
+                    ->orderByDesc('id')
+                    ->first()
+                : null;
+
+            if (! $lead && ! $person) {
+                return;
+            }
+
+            $subject = trim((string) ($campaign?->subject ?? ''));
+            $plainBody = trim(strip_tags((string) ($campaign?->body ?? '')));
+            $bodyText = $subject !== ''
+                ? $subject.($plainBody !== '' ? "\n\n".mb_substr($plainBody, 0, 1000) : '')
+                : mb_substr($plainBody, 0, 1000);
+
+            app(OutreachActivityService::class)->record([
+                'team_id' => $recipient->team_id ?? $campaign?->team_id,
+                'lead' => $lead,
+                'person' => $person,
+                'platform' => OutreachActivity::PLATFORM_EMAIL,
+                'account_key' => $account ? (string) $account->from_email : 'default',
+                'activity_type' => OutreachActivity::TYPE_MESSAGE_SENT,
+                'actor' => OutreachActivity::ACTOR_USER,
+                'direction' => OutreachActivity::DIRECTION_OUTBOUND,
+                'body' => $bodyText !== '' ? $bodyText : null,
+                'sender_name' => $account?->from_name ?: $account?->from_email,
+                'sender_handle' => $recipient->address,
+                'source' => 'email_campaign',
+                'occurred_at' => $recipient->sent_at ?? now(),
+                'metadata' => array_filter([
+                    'email_campaign_id' => $campaign?->id,
+                    'email_campaign_name' => $campaign?->name,
+                    'email_campaign_recipient_id' => $recipient->id,
+                    'email_account_id' => $account?->id,
+                    'subject' => $subject !== '' ? $subject : null,
+                    'to' => $recipient->address,
+                ], static fn ($v) => $v !== null),
+            ]);
+        } catch (Throwable) {
+            // Never fail a delivered email send if timeline logging encounters an error.
+        }
     }
 
     public function failed(Throwable $e): void

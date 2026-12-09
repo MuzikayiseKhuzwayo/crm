@@ -156,6 +156,11 @@
                             />
                         </div>
                     @elseif($driver === 'custom_http')
+                        <div class="flex flex-wrap items-center gap-2 pb-1">
+                            <span class="text-xs text-base-content/70">WhatsApp bridge quick presets:</span>
+                            <x-mary-button label="Evolution API Preset" wire:click="applyWhatsAppWebhookPreset('evolution')" class="btn-xs btn-outline" type="button" />
+                            <x-mary-button label="WAHA Preset" wire:click="applyWhatsAppWebhookPreset('waha')" class="btn-xs btn-outline" type="button" />
+                        </div>
                         <div class="grid md:grid-cols-3 gap-4">
                             <div class="md:col-span-2">
                                 <x-mary-input
@@ -225,6 +230,69 @@
                                 wire:model="clicksend_default_from"
                                 label="{{ ucfirst(__('laravel-crm::lang.clicksend_default_from')) }}"
                                 hint="{{ __('laravel-crm::lang.sender_id_hint') }}"
+                            />
+                        </div>
+                    @elseif($driver === 'whatsapp_cloud')
+                        <div class="grid md:grid-cols-2 gap-4">
+                            <x-mary-input
+                                wire:model="whatsapp_cloud_phone_number_id"
+                                label="Phone Number ID"
+                                placeholder="e.g. 123456789012345"
+                                hint="Found in Meta WhatsApp Manager → API Setup"
+                            />
+                            <x-mary-input
+                                wire:model="whatsapp_cloud_access_token_input"
+                                type="password"
+                                data-agent-secret="true"
+                                label="Permanent Access Token"
+                                placeholder="{{ $whatsapp_cloud_access_token_mask ? $whatsapp_cloud_access_token_mask.' (leave blank to keep current)' : 'Enter Meta System User Access Token' }}"
+                            />
+                        </div>
+                        <div class="grid md:grid-cols-3 gap-4">
+                            <x-mary-input
+                                wire:model="whatsapp_cloud_template_name"
+                                label="Default Approved Template (optional)"
+                                placeholder="e.g. outreach_intro"
+                                hint="Required by Meta for cold messages outside the 24h reply window; leave blank for free-form text"
+                            />
+                            <x-mary-input
+                                wire:model="whatsapp_cloud_template_language"
+                                label="Template Language Code"
+                                placeholder="en_US"
+                            />
+                            <x-mary-input
+                                wire:model="whatsapp_cloud_default_from"
+                                label="Display From Number (optional)"
+                                placeholder="+27821234567"
+                            />
+                        </div>
+                    @elseif($driver === 'twilio_whatsapp')
+                        <div class="grid md:grid-cols-2 gap-4">
+                            <x-mary-input
+                                wire:model="twilio_whatsapp_account_sid"
+                                label="Twilio Account SID (optional)"
+                                placeholder="Leave blank to reuse Twilio SMS Account SID"
+                            />
+                            <x-mary-input
+                                wire:model="twilio_whatsapp_auth_token_input"
+                                type="password"
+                                data-agent-secret="true"
+                                label="Twilio Auth Token (optional)"
+                                placeholder="{{ $twilio_whatsapp_auth_token_mask ? $twilio_whatsapp_auth_token_mask.' (leave blank to keep current)' : 'Leave blank to reuse Twilio SMS Auth Token' }}"
+                            />
+                        </div>
+                        <div class="grid md:grid-cols-2 gap-4">
+                            <x-mary-input
+                                wire:model="twilio_whatsapp_default_from"
+                                label="WhatsApp Sender Number"
+                                placeholder="+14155238886 or whatsapp:+14155238886"
+                                hint="whatsapp: prefix is added automatically if omitted"
+                            />
+                            <x-mary-input
+                                wire:model="twilio_whatsapp_content_sid"
+                                label="Twilio Content Template SID (optional)"
+                                placeholder="HXxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                                hint="Required for cold WhatsApp outreach outside the 24h reply window"
                             />
                         </div>
                     @endif

@@ -8,6 +8,8 @@ use VentureDrake\LaravelCrm\Models\Email;
 use VentureDrake\LaravelCrm\Models\EmailCampaign;
 use VentureDrake\LaravelCrm\Models\EmailCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\Label;
+use VentureDrake\LaravelCrm\Models\Lead;
+use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\Person;
 
 class EmailCampaignService
@@ -91,7 +93,7 @@ class EmailCampaignService
      * Normalize audience filter payload. Returns null when targeting all subscribed contacts.
      *
      * @param  array<string, mixed>|null  $filters
-     * @return array{label_ids: array<int, int>, lead_source_ids: array<int, int>, pipeline_stage_ids: array<int, int>, organization_ids: array<int, int>}|null
+     * @return array{label_ids: array<int, int>, lead_source_ids: array<int, int>, pipeline_stage_ids: array<int, int>, organization_ids: array<int, int>, outreach_campaign_ids: array<int, int>}|null
      */
     public function normalizeAudienceFilters(?array $filters): ?array
     {
@@ -108,8 +110,9 @@ class EmailCampaignService
         $leadSourceIds = $normalizeIds($filters['lead_source_ids'] ?? []);
         $pipelineStageIds = $normalizeIds($filters['pipeline_stage_ids'] ?? []);
         $organizationIds = $normalizeIds($filters['organization_ids'] ?? []);
+        $outreachCampaignIds = $normalizeIds($filters['outreach_campaign_ids'] ?? []);
 
-        if ($labelIds === [] && $leadSourceIds === [] && $pipelineStageIds === [] && $organizationIds === []) {
+        if ($labelIds === [] && $leadSourceIds === [] && $pipelineStageIds === [] && $organizationIds === [] && $outreachCampaignIds === []) {
             return null;
         }
 
@@ -118,6 +121,7 @@ class EmailCampaignService
             'lead_source_ids' => $leadSourceIds,
             'pipeline_stage_ids' => $pipelineStageIds,
             'organization_ids' => $organizationIds,
+            'outreach_campaign_ids' => $outreachCampaignIds,
         ];
     }
 
@@ -169,6 +173,28 @@ class EmailCampaignService
                 $q->whereIn('organization_id', $organizationIds)
                     ->orWhereHas('leads', fn (Builder $lq) => $lq->whereIn('organization_id', $organizationIds));
             });
+        }
+
+        if ($normalized['outreach_campaign_ids'] !== []) {
+            $outreachCampaignIds = $normalized['outreach_campaign_ids'];
+            $recipientPersonIds = LinkedinCampaignRecipient::query()
+                ->whereIn('linkedin_campaign_id', $outreachCampaignIds)
+                ->whereNotNull('person_id')
+                ->pluck('person_id');
+            $recipientLeadIds = LinkedinCampaignRecipient::query()
+                ->whereIn('linkedin_campaign_id', $outreachCampaignIds)
+                ->whereNotNull('lead_id')
+                ->pluck('lead_id');
+            $leadPersonIds = $recipientLeadIds->isNotEmpty()
+                ? Lead::query()->whereIn('id', $recipientLeadIds)->whereNotNull('person_id')->pluck('person_id')
+                : collect();
+
+            $matchedPersonIds = $recipientPersonIds->merge($leadPersonIds)->unique()->values()->all();
+            if ($matchedPersonIds === []) {
+                return $query->whereRaw('1 = 0');
+            }
+
+            $personQuery->whereIn('id', $matchedPersonIds);
         }
 
         return $query->whereIn('emailable_id', $personQuery);

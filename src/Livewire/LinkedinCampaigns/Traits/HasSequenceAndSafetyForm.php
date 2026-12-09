@@ -3,6 +3,7 @@
 namespace VentureDrake\LaravelCrm\Livewire\LinkedinCampaigns\Traits;
 
 use DateTimeZone;
+use VentureDrake\LaravelCrm\Models\EmailAccount;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinTemplate;
 
@@ -13,6 +14,10 @@ trait HasSequenceAndSafetyForm
     public string $platform = LinkedinCampaign::PLATFORM_LINKEDIN;
 
     public string $account_key = 'default';
+
+    public ?int $email_account_id = null;
+
+    public bool $rotation_enabled = false;
 
     public string $brand_persona = '';
 
@@ -102,6 +107,8 @@ trait HasSequenceAndSafetyForm
         $this->name = (string) $campaign->name;
         $this->platform = $campaign->effectivePlatform();
         $this->account_key = $campaign->effectiveAccountKey();
+        $this->email_account_id = $campaign->email_account_id ? (int) $campaign->email_account_id : null;
+        $this->rotation_enabled = (bool) $campaign->rotation_enabled;
         $this->brand_persona = (string) ($campaign->brand_persona ?? '');
         $this->community_url = (string) ($campaign->community_url ?? '');
         $this->reply_booking_url = (string) ($campaign->reply_booking_url ?? '');
@@ -140,6 +147,7 @@ trait HasSequenceAndSafetyForm
                     'action' => (string) ($step['action'] ?? ($idx === 0 ? 'connect' : 'dm')),
                     'delay_hours' => (int) ($step['delay_hours'] ?? ($idx === 0 ? 0 : 24)),
                     'template_id' => ! empty($step['template_id']) ? (int) $step['template_id'] : null,
+                    'subject' => (string) ($step['subject'] ?? ''),
                     'body' => (string) ($step['body'] ?? ''),
                     'count' => isset($step['count']) ? (int) $step['count'] : null,
                     'tone' => isset($step['tone']) ? (string) $step['tone'] : null,
@@ -154,11 +162,15 @@ trait HasSequenceAndSafetyForm
         $nextNumber = count($this->sequence_steps) + 1;
 
         if ($nextNumber === 1 && $action === 'follow_up') {
-            $action = $this->platform === LinkedinCampaign::PLATFORM_LINKEDIN ? 'connect' : 'follow';
+            $action = match ($this->platform) {
+                LinkedinCampaign::PLATFORM_EMAIL => 'send_email',
+                LinkedinCampaign::PLATFORM_LINKEDIN => 'connect',
+                default => 'follow',
+            };
         }
 
         $defaultDelay = match ($action) {
-            'connect', 'follow' => $nextNumber === 1 ? 0 : 24,
+            'connect', 'follow', 'send_email' => $nextNumber === 1 ? 0 : 72,
             'like_posts', 'comment' => $nextNumber === 1 ? 0 : 12,
             'dm' => 4,
             default => 72,
@@ -169,6 +181,7 @@ trait HasSequenceAndSafetyForm
             'action' => $action,
             'delay_hours' => $defaultDelay,
             'template_id' => null,
+            'subject' => '',
             'body' => '',
             'count' => $action === 'like_posts' ? 3 : null,
             'tone' => null,
@@ -251,6 +264,13 @@ trait HasSequenceAndSafetyForm
                 $item['body'] = $body;
             }
 
+            if ($item['action'] === 'send_email') {
+                $subject = trim((string) ($step['subject'] ?? ''));
+                if ($subject !== '') {
+                    $item['subject'] = $subject;
+                }
+            }
+
             if ($item['action'] === 'like_posts' && ! empty($step['count'])) {
                 $item['count'] = max(1, (int) $step['count']);
             }
@@ -277,9 +297,10 @@ trait HasSequenceAndSafetyForm
     {
         return [
             'sequence_steps' => 'required|array|min:1',
-            'sequence_steps.*.action' => 'required|in:connect,follow,like_posts,comment,dm,follow_up',
+            'sequence_steps.*.action' => 'required|in:connect,follow,like_posts,comment,dm,follow_up,send_email',
             'sequence_steps.*.delay_hours' => 'required|integer|min:0|max:2160',
             'sequence_steps.*.template_id' => 'nullable|integer',
+            'sequence_steps.*.subject' => 'nullable|string|max:255',
             'sequence_steps.*.body' => 'nullable|string|max:8000',
             'sequence_steps.*.count' => 'nullable|integer|min:1|max:20',
             'sequence_steps.*.tone' => 'nullable|string|max:64',
@@ -296,6 +317,8 @@ trait HasSequenceAndSafetyForm
             'name' => 'required|string|max:255',
             'platform' => 'required|in:'.implode(',', LinkedinCampaign::PLATFORMS),
             'account_key' => 'required|string|max:64',
+            'email_account_id' => 'nullable|integer',
+            'rotation_enabled' => 'boolean',
             'brand_persona' => 'nullable|string|max:64',
             'community_url' => 'nullable|string|max:255',
             'reply_booking_url' => 'nullable|url|max:500',
@@ -337,6 +360,7 @@ trait HasSequenceAndSafetyForm
             ['id' => 'comment', 'name' => 'Post AI Comment'],
             ['id' => 'dm', 'name' => 'Send Direct Message (DM)'],
             ['id' => 'follow_up', 'name' => 'Send Follow-up Message'],
+            ['id' => 'send_email', 'name' => 'Send Email (Server-side)'],
         ];
     }
 
@@ -347,11 +371,29 @@ trait HasSequenceAndSafetyForm
     {
         return [
             ['id' => LinkedinCampaign::PLATFORM_LINKEDIN, 'name' => 'LinkedIn'],
+            ['id' => LinkedinCampaign::PLATFORM_EMAIL, 'name' => 'Email (Cold Outreach Sequence)'],
             ['id' => LinkedinCampaign::PLATFORM_SKOOL, 'name' => 'Skool'],
             ['id' => LinkedinCampaign::PLATFORM_X, 'name' => 'X (Twitter)'],
             ['id' => LinkedinCampaign::PLATFORM_INSTAGRAM, 'name' => 'Instagram'],
             ['id' => LinkedinCampaign::PLATFORM_FACEBOOK, 'name' => 'Facebook'],
         ];
+    }
+
+    /**
+     * @return array<int, array{id: int, name: string}>
+     */
+    public function emailAccounts(): array
+    {
+        return EmailAccount::query()
+            ->where('is_active', true)
+            ->orderByDesc('is_default')
+            ->orderBy('name')
+            ->get()
+            ->map(fn (EmailAccount $account) => [
+                'id' => $account->id,
+                'name' => $account->name.' ('.$account->from_email.' · '.$account->driverLabel().')',
+            ])
+            ->all();
     }
 
     /**

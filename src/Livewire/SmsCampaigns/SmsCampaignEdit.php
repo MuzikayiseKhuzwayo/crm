@@ -10,6 +10,7 @@ use VentureDrake\LaravelCrm\Models\LeadSource;
 use VentureDrake\LaravelCrm\Models\Organization;
 use VentureDrake\LaravelCrm\Models\SmsCampaign;
 use VentureDrake\LaravelCrm\Models\SmsTemplate;
+use VentureDrake\LaravelCrm\Services\Sms\SmsManager;
 use VentureDrake\LaravelCrm\Services\SmsCampaignService;
 use VentureDrake\LaravelCrm\Sms\SmsCampaignMessage;
 
@@ -25,6 +26,8 @@ class SmsCampaignEdit extends Component
     public ?int $sms_template_id = null;
 
     public ?string $from = null;
+
+    public ?string $driver = null;
 
     public ?string $body = null;
 
@@ -55,6 +58,7 @@ class SmsCampaignEdit extends Component
         $this->name = $campaign->name;
         $this->sms_template_id = $campaign->sms_template_id;
         $this->from = $campaign->from;
+        $this->driver = $campaign->driver;
         $this->body = $campaign->body;
 
         $filters = is_array($campaign->audience_filters) ? $campaign->audience_filters : null;
@@ -73,6 +77,7 @@ class SmsCampaignEdit extends Component
         return [
             'name' => 'required|string|max:255',
             'from' => 'nullable|string|max:32',
+            'driver' => 'nullable|string|in:android,telnyx,twilio,custom_http,clicksend,whatsapp_cloud,twilio_whatsapp',
             'body' => 'required|string|max:1530',
             'audience_mode' => 'required|in:all,filtered',
             'label_ids' => 'array',
@@ -108,6 +113,7 @@ class SmsCampaignEdit extends Component
         $service->update([
             'name' => $this->name,
             'from' => $this->from,
+            'driver' => $this->driver ?: null,
             'body' => $this->body,
             'sms_template_id' => $this->sms_template_id,
             'audience_filters' => $this->buildAudienceFilters(),
@@ -147,10 +153,16 @@ class SmsCampaignEdit extends Component
         ];
     }
 
-    public function render(SmsCampaignService $service)
+    public function render(SmsCampaignService $service, SmsManager $smsManager)
     {
+        $driverOptions = collect($smsManager->availableDrivers())
+            ->map(fn (string $label, string $key): array => ['id' => $key, 'name' => $label])
+            ->values()
+            ->all();
+
         return view('laravel-crm::livewire.sms-campaigns.sms-campaign-edit', [
             'templates' => $this->templates(),
+            'driverOptions' => $driverOptions,
             'placeholders' => SmsCampaignMessage::availablePlaceholders(),
             'labels' => Label::orderBy('name')->get()->map(fn (Label $l) => ['id' => $l->id, 'name' => $l->name])->values()->all(),
             'leadSources' => LeadSource::orderBy('name')->get()->map(fn (LeadSource $s) => ['id' => $s->id, 'name' => $s->name])->values()->all(),

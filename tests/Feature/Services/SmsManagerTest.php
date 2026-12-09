@@ -7,6 +7,8 @@ use VentureDrake\LaravelCrm\Services\Sms\Drivers\ClickSendDriver;
 use VentureDrake\LaravelCrm\Services\Sms\Drivers\CustomHttpDriver;
 use VentureDrake\LaravelCrm\Services\Sms\Drivers\TelnyxDriver;
 use VentureDrake\LaravelCrm\Services\Sms\Drivers\TwilioDriver;
+use VentureDrake\LaravelCrm\Services\Sms\Drivers\TwilioWhatsAppDriver;
+use VentureDrake\LaravelCrm\Services\Sms\Drivers\WhatsAppCloudDriver;
 use VentureDrake\LaravelCrm\Services\Sms\SmsManager;
 
 test('sms manager returns null active driver when nothing is configured', function () {
@@ -66,6 +68,8 @@ test('sms manager resolves all five drivers by name and rejects unknown drivers'
     expect($manager->driver('twilio'))->toBeInstanceOf(TwilioDriver::class);
     expect($manager->driver('custom_http'))->toBeInstanceOf(CustomHttpDriver::class);
     expect($manager->driver('clicksend'))->toBeInstanceOf(ClickSendDriver::class);
+    expect($manager->driver('whatsapp_cloud'))->toBeInstanceOf(WhatsAppCloudDriver::class);
+    expect($manager->driver('twilio_whatsapp'))->toBeInstanceOf(TwilioWhatsAppDriver::class);
 
     expect(array_keys($manager->availableDrivers()))->toBe([
         'android',
@@ -73,6 +77,8 @@ test('sms manager resolves all five drivers by name and rejects unknown drivers'
         'twilio',
         'custom_http',
         'clicksend',
+        'whatsapp_cloud',
+        'twilio_whatsapp',
     ]);
 
     expect(fn () => $manager->driver('pigeon'))->toThrow(InvalidArgumentException::class, 'Unsupported SMS gateway driver [pigeon].');

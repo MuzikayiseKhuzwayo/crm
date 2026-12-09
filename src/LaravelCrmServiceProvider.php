@@ -47,6 +47,7 @@ use VentureDrake\LaravelCrm\Console\LaravelCrmLabels;
 use VentureDrake\LaravelCrm\Console\LaravelCrmLeadSources;
 use VentureDrake\LaravelCrm\Console\LaravelCrmMonitorCheck;
 use VentureDrake\LaravelCrm\Console\LaravelCrmOrganizationTypes;
+use VentureDrake\LaravelCrm\Console\LaravelCrmOutreachEmailDispatch;
 use VentureDrake\LaravelCrm\Console\LaravelCrmPermissions;
 use VentureDrake\LaravelCrm\Console\LaravelCrmPruneTemplateLeads;
 use VentureDrake\LaravelCrm\Console\LaravelCrmReminders;
@@ -994,6 +995,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
                 LaravelCrmV2::class,
                 LaravelCrmSampleData::class,
                 LaravelCrmEmailCampaignsDispatch::class,
+                LaravelCrmOutreachEmailDispatch::class,
                 AnalyzeConversations::class,
                 BackfillEmailHistory::class,
                 DispatchPreCallTouchpoints::class,
@@ -1311,6 +1313,11 @@ class LaravelCrmServiceProvider extends ServiceProvider
 
                 $schedule->command('laravelcrm:email-campaigns-dispatch')
                     ->name('laravelCrmEmailCampaignsDispatch')
+                    ->everyMinute()
+                    ->withoutOverlapping();
+
+                $schedule->command('laravelcrm:outreach-email-dispatch')
+                    ->name('laravelCrmOutreachEmailDispatch')
                     ->everyMinute()
                     ->withoutOverlapping();
 

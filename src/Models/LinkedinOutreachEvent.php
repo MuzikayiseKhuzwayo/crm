@@ -14,6 +14,8 @@ class LinkedinOutreachEvent extends Model
 
     public const ACTION_DM_SENT = 'dm_sent';
 
+    public const ACTION_EMAIL_SENT = 'email_sent';
+
     public const ACTION_FOLLOW_SENT = 'follow_sent';
 
     public const ACTION_LIKES_SENT = 'likes_sent';
@@ -38,6 +40,7 @@ class LinkedinOutreachEvent extends Model
         self::ACTION_CONNECT_SENT,
         self::ACTION_ACCEPTED,
         self::ACTION_DM_SENT,
+        self::ACTION_EMAIL_SENT,
         self::ACTION_FOLLOW_SENT,
         self::ACTION_LIKES_SENT,
         self::ACTION_COMMENT_SENT,

@@ -20,6 +20,25 @@
         />
     </div>
 
+    <div class="grid md:grid-cols-2 gap-4 items-end">
+        <x-mary-select
+            wire:model="email_account_id"
+            :options="$emailAccounts ?? []"
+            option-label="name"
+            option-value="id"
+            label="Email Sending Account (for Email steps)"
+            placeholder="Default active email account"
+            :disabled="$rotation_enabled ?? false"
+        />
+        <div class="pb-1">
+            <x-mary-toggle
+                wire:model.live="rotation_enabled"
+                label="Enable Inbox Rotation for Email Steps"
+                hint="Rotates across active warmed email accounts respecting daily caps"
+            />
+        </div>
+    </div>
+
     <div class="grid md:grid-cols-3 gap-4 items-end">
         <x-mary-input
             wire:model="community_url"

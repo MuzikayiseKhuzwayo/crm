@@ -25,6 +25,8 @@ class SmsCampaignCreate extends Component
 
     public ?string $from = null;
 
+    public ?string $driver = null;
+
     public ?string $body = null;
 
     public string $send_mode = 'now';
@@ -56,6 +58,7 @@ class SmsCampaignCreate extends Component
         return [
             'name' => 'required|string|max:255',
             'from' => 'nullable|string|max:32',
+            'driver' => 'nullable|string|in:android,telnyx,twilio,custom_http,clicksend,whatsapp_cloud,twilio_whatsapp',
             'body' => 'required|string|max:1530',
             'send_mode' => 'required|in:now,schedule',
             'scheduled_at' => 'required_if:send_mode,schedule|nullable|date|after:now',
@@ -93,6 +96,7 @@ class SmsCampaignCreate extends Component
         $campaign = $service->create([
             'name' => $this->name,
             'from' => $this->from,
+            'driver' => $this->driver ?: null,
             'body' => $this->body,
             'sms_template_id' => $this->sms_template_id,
             'audience_filters' => $this->buildAudienceFilters(),
@@ -134,10 +138,16 @@ class SmsCampaignCreate extends Component
         ];
     }
 
-    public function render(SmsCampaignService $service)
+    public function render(SmsCampaignService $service, SmsManager $smsManager)
     {
+        $driverOptions = collect($smsManager->availableDrivers())
+            ->map(fn (string $label, string $key): array => ['id' => $key, 'name' => $label])
+            ->values()
+            ->all();
+
         return view('laravel-crm::livewire.sms-campaigns.sms-campaign-create', [
             'templates' => $this->templates(),
+            'driverOptions' => $driverOptions,
             'placeholders' => SmsCampaignMessage::availablePlaceholders(),
             'labels' => Label::orderBy('name')->get()->map(fn (Label $l) => ['id' => $l->id, 'name' => $l->name])->values()->all(),
             'leadSources' => LeadSource::orderBy('name')->get()->map(fn (LeadSource $s) => ['id' => $s->id, 'name' => $s->name])->values()->all(),

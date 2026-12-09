@@ -13,6 +13,7 @@
             <x-mary-button label="+ Like Posts" wire:click="addStep('like_posts')" class="btn-xs btn-outline" type="button" />
             <x-mary-button label="+ Comment" wire:click="addStep('comment')" class="btn-xs btn-outline" type="button" />
             <x-mary-button label="+ DM" wire:click="addStep('dm')" class="btn-xs btn-outline" type="button" />
+            <x-mary-button label="+ Email" wire:click="addStep('send_email')" class="btn-xs btn-outline" type="button" />
             <x-mary-button label="+ Follow-up" wire:click="addStep('follow_up')" class="btn-xs btn-primary text-white" type="button" />
         </div>
     </div>
@@ -97,6 +98,16 @@
                         label="LinkedIn Template (optional)"
                     />
                 </div>
+
+                @if($stepAction === 'send_email')
+                    <div>
+                        <x-mary-input
+                            wire:model="sequence_steps.{{ $index }}.subject"
+                            label="Email Subject"
+                            placeholder="e.g. Quick question about @{{company}}"
+                        />
+                    </div>
+                @endif
 
                 @if($stepAction === 'like_posts')
                     <div class="grid md:grid-cols-3 gap-4">

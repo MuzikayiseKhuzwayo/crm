@@ -20,7 +20,62 @@ class EmailAccountSelectorService
 
     public function hasExplicitAccountConfig(EmailCampaign $campaign): bool
     {
-        return (bool) ($campaign->rotation_enabled || $campaign->email_account_id);
+        return $this->hasExplicitConfig($campaign->email_account_id, (bool) $campaign->rotation_enabled);
+    }
+
+    public function hasExplicitConfig(?int $emailAccountId, bool $rotationEnabled): bool
+    {
+        return (bool) ($rotationEnabled || $emailAccountId);
+    }
+
+    public function selectForConfig(
+        ?int $teamId,
+        ?int $emailAccountId,
+        bool $rotationEnabled,
+        string $rotationCacheKey,
+        ?CarbonInterface $now = null
+    ): ?EmailAccount {
+        $timestamp = $now ?? now();
+
+        if ($rotationEnabled) {
+            $eligible = EmailAccount::withoutGlobalScopes()
+                ->where('is_active', true)
+                ->where('circuit_broken', false)
+                ->when($teamId !== null, fn ($q) => $q->where('team_id', $teamId))
+                ->orderBy('id')
+                ->get()
+                ->filter(fn (EmailAccount $account) => $this->governor->canSend($account, $timestamp))
+                ->values();
+
+            if ($eligible->isEmpty()) {
+                return null;
+            }
+
+            $lastAccountId = Cache::get($rotationCacheKey);
+            $selected = $lastAccountId !== null
+                ? ($eligible->first(fn (EmailAccount $account) => $account->id > (int) $lastAccountId) ?? $eligible->first())
+                : $eligible->first();
+
+            Cache::put($rotationCacheKey, $selected->id, now()->addDays(7));
+
+            return $selected;
+        }
+
+        if ($emailAccountId) {
+            $pinned = EmailAccount::withoutGlobalScopes()->find($emailAccountId);
+
+            return ($pinned && $this->governor->canSend($pinned, $timestamp)) ? $pinned : null;
+        }
+
+        $default = EmailAccount::withoutGlobalScopes()
+            ->where('is_active', true)
+            ->where('circuit_broken', false)
+            ->when($teamId !== null, fn ($q) => $q->where('team_id', $teamId))
+            ->where('is_default', true)
+            ->orderBy('id')
+            ->first();
+
+        return ($default && $this->governor->canSend($default, $timestamp)) ? $default : null;
     }
 
     public function selectForCampaign(EmailCampaign $campaign, ?CarbonInterface $now = null): ?EmailAccount

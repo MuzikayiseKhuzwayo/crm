@@ -285,8 +285,27 @@ class Lead extends Model
             LinkedinCampaign::PLATFORM_FACEBOOK => $this->facebook_url,
             LinkedinCampaign::PLATFORM_X => $this->x_url,
             LinkedinCampaign::PLATFORM_SKOOL => $this->skool_url,
+            LinkedinCampaign::PLATFORM_EMAIL => $this->primarySubscribedEmailAddress(),
             default => $this->linkedin_url,
         };
+    }
+
+    public function primarySubscribedEmailAddress(): ?string
+    {
+        $this->loadMissing('person.emails');
+
+        $emails = $this->person?->emails;
+        if (! $emails || $emails->isEmpty()) {
+            return null;
+        }
+
+        $subscribed = $emails
+            ->filter(fn ($email) => (bool) ($email->subscribed ?? true) && trim((string) $email->address) !== '')
+            ->sortByDesc(fn ($email) => (int) ($email->primary ?? 0));
+
+        $first = $subscribed->first();
+
+        return $first ? trim((string) $first->address) : null;
     }
 
     protected static function formatSocialUrl(?string $value, string $baseUrl): ?string

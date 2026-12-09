@@ -23,12 +23,15 @@ class LinkedinCampaign extends Model
 
     public const PLATFORM_FACEBOOK = 'facebook';
 
+    public const PLATFORM_EMAIL = 'email';
+
     public const PLATFORMS = [
         self::PLATFORM_LINKEDIN,
         self::PLATFORM_SKOOL,
         self::PLATFORM_X,
         self::PLATFORM_INSTAGRAM,
         self::PLATFORM_FACEBOOK,
+        self::PLATFORM_EMAIL,
     ];
 
     public const PERSONA_DUBSTRATA = 'dubstrata';
@@ -86,6 +89,7 @@ class LinkedinCampaign extends Model
     protected $casts = [
         'sequence_steps' => 'array',
         'active_days' => 'array',
+        'rotation_enabled' => 'boolean',
         'warmup_enabled' => 'boolean',
         'warmup_cap_percent' => 'integer',
         'daily_connect_limit' => 'integer',
@@ -135,6 +139,11 @@ class LinkedinCampaign extends Model
     public function recipients()
     {
         return $this->hasMany(LinkedinCampaignRecipient::class, 'linkedin_campaign_id');
+    }
+
+    public function emailAccount()
+    {
+        return $this->belongsTo(EmailAccount::class, 'email_account_id');
     }
 
     public function events()

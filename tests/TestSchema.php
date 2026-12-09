@@ -1249,6 +1249,7 @@ class TestSchema
             $table->string('name');
             $table->text('body')->nullable();
             $table->string('from')->nullable();
+            $table->string('driver', 32)->nullable()->index();
             $table->unsignedBigInteger('sms_template_id')->nullable();
             $table->json('audience_filters')->nullable();
             $table->string('status')->default('draft');
@@ -1662,6 +1663,8 @@ class TestSchema
                 $table->unsignedBigInteger('team_id')->nullable()->index();
                 $table->string('platform', 32)->default('linkedin')->index();
                 $table->string('account_key', 64)->default('default')->index();
+                $table->unsignedBigInteger('email_account_id')->nullable()->index();
+                $table->boolean('rotation_enabled')->default(false);
                 $table->string('brand_persona', 64)->nullable();
                 $table->string('community_url')->nullable();
                 $table->string('reply_booking_url', 500)->nullable();

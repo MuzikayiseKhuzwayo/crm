@@ -11,6 +11,7 @@ use VentureDrake\LaravelCrm\Models\EmailCampaign;
 use VentureDrake\LaravelCrm\Models\EmailTemplate;
 use VentureDrake\LaravelCrm\Models\Label;
 use VentureDrake\LaravelCrm\Models\LeadSource;
+use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\Organization;
 use VentureDrake\LaravelCrm\Models\PipelineStage;
 use VentureDrake\LaravelCrm\Services\EmailCampaignService;
@@ -51,6 +52,9 @@ class EmailCampaignCreate extends Component
     /** @var array<int, int|string> */
     public array $organization_ids = [];
 
+    /** @var array<int, int|string> */
+    public array $outreach_campaign_ids = [];
+
     public bool $showPreview = false;
 
     public string $previewHtml = '';
@@ -71,6 +75,7 @@ class EmailCampaignCreate extends Component
             'lead_source_ids' => 'array',
             'pipeline_stage_ids' => 'array',
             'organization_ids' => 'array',
+            'outreach_campaign_ids' => 'array',
         ];
     }
 
@@ -157,6 +162,7 @@ class EmailCampaignCreate extends Component
             'lead_source_ids' => $this->lead_source_ids,
             'pipeline_stage_ids' => $this->pipeline_stage_ids,
             'organization_ids' => $this->organization_ids,
+            'outreach_campaign_ids' => $this->outreach_campaign_ids,
         ];
     }
 
@@ -173,6 +179,10 @@ class EmailCampaignCreate extends Component
                 'name' => ($ps->pipeline ? $ps->pipeline->name.' · ' : '').$ps->name,
             ])->values()->all(),
             'organizations' => Organization::all()->map(fn (Organization $o) => ['id' => $o->id, 'name' => $o->name])->sortBy('name')->values()->all(),
+            'outreachCampaigns' => LinkedinCampaign::orderBy('name')->get()->map(fn (LinkedinCampaign $c) => [
+                'id' => $c->id,
+                'name' => $c->name.' ('.ucfirst($c->effectivePlatform()).')',
+            ])->values()->all(),
             'matchedRecipientsCount' => app(EmailCampaignService::class)->countMatchingRecipients($this->buildAudienceFilters()),
         ]);
     }

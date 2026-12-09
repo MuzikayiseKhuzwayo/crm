@@ -10,8 +10,16 @@
                        label="{{ ucfirst(__('laravel-crm::lang.sms_template')) }}"
                        placeholder="-" />
     </div>
-    <div class="lg:col-span-2">
+    <div>
         <x-mary-input wire:model="from" label="{{ ucfirst(__('laravel-crm::lang.sender_id')) }}" hint="{{ __('laravel-crm::lang.sender_id_hint') }}" />
+    </div>
+    <div>
+        <x-mary-select wire:model="driver"
+                       :options="$driverOptions ?? []"
+                       option-label="name"
+                       option-value="id"
+                       label="Delivery Channel / Provider"
+                       placeholder="Default active SMS/WhatsApp provider" />
     </div>
     <div class="lg:col-span-2 grid lg:grid-cols-6 gap-5">
         <div class="lg:col-span-5">

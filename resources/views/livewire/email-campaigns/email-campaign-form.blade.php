@@ -91,6 +91,13 @@
                     placeholder="Any organization"
                     searchable
                 />
+                <x-mary-choices-offline
+                    wire:model.live="outreach_campaign_ids"
+                    :options="$outreachCampaigns ?? []"
+                    label="Outreach campaigns"
+                    placeholder="Any outreach campaign"
+                    searchable
+                />
             </div>
         @endif
     </div>

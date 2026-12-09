@@ -343,6 +343,7 @@ test('email campaign create and edit forms preview live matched count and persis
         'lead_source_ids' => [],
         'pipeline_stage_ids' => [$hotStage->id],
         'organization_ids' => [],
+        'outreach_campaign_ids' => [],
     ]);
     expect($created->total_recipients)->toBe(1);
     expect($created->recipients()->pluck('person_id')->all())->toBe([$p1->id]);

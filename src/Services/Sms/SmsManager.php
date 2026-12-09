@@ -11,6 +11,8 @@ use VentureDrake\LaravelCrm\Services\Sms\Drivers\ClickSendDriver;
 use VentureDrake\LaravelCrm\Services\Sms\Drivers\CustomHttpDriver;
 use VentureDrake\LaravelCrm\Services\Sms\Drivers\TelnyxDriver;
 use VentureDrake\LaravelCrm\Services\Sms\Drivers\TwilioDriver;
+use VentureDrake\LaravelCrm\Services\Sms\Drivers\TwilioWhatsAppDriver;
+use VentureDrake\LaravelCrm\Services\Sms\Drivers\WhatsAppCloudDriver;
 use VentureDrake\LaravelCrm\Support\Sms\SmsSendResult;
 use VentureDrake\LaravelCrm\Support\Sms\SmsVerifyResult;
 
@@ -25,6 +27,10 @@ class SmsManager
     public const DRIVER_CUSTOM_HTTP = 'custom_http';
 
     public const DRIVER_CLICKSEND = 'clicksend';
+
+    public const DRIVER_WHATSAPP_CLOUD = 'whatsapp_cloud';
+
+    public const DRIVER_TWILIO_WHATSAPP = 'twilio_whatsapp';
 
     /**
      * @var array<string, SmsGatewayInterface>
@@ -47,6 +53,8 @@ class SmsManager
             self::DRIVER_TWILIO => 'Twilio',
             self::DRIVER_CUSTOM_HTTP => 'Custom HTTP Webhook',
             self::DRIVER_CLICKSEND => 'ClickSend',
+            self::DRIVER_WHATSAPP_CLOUD => 'WhatsApp Cloud API (Meta)',
+            self::DRIVER_TWILIO_WHATSAPP => 'Twilio WhatsApp',
         ];
     }
 
@@ -146,6 +154,8 @@ class SmsManager
             self::DRIVER_TWILIO => new TwilioDriver($this->settingService),
             self::DRIVER_CUSTOM_HTTP => new CustomHttpDriver($this->settingService),
             self::DRIVER_CLICKSEND => new ClickSendDriver($this->clickSendService),
+            self::DRIVER_WHATSAPP_CLOUD => new WhatsAppCloudDriver($this->settingService),
+            self::DRIVER_TWILIO_WHATSAPP => new TwilioWhatsAppDriver($this->settingService),
             default => throw new InvalidArgumentException("Unsupported SMS gateway driver [{$key}]."),
         };
     }

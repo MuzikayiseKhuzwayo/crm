@@ -57,9 +57,10 @@ class SendSmsCampaignRecipient implements ShouldQueue
         }
 
         $campaign = $recipient->campaign;
+        $driver = $campaign?->driver ?: null;
 
         $from = $campaign->from
-            ?: $smsManager->defaultFrom();
+            ?: $smsManager->defaultFrom($driver);
 
         $body = SmsCampaignMessage::renderBody($recipient);
 
@@ -68,6 +69,7 @@ class SendSmsCampaignRecipient implements ShouldQueue
             $body,
             $from,
             ['custom_string' => $recipient->tracking_token],
+            $driver,
         );
 
         $providerAttributes = [

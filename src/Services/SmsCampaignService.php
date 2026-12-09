@@ -28,6 +28,7 @@ class SmsCampaignService
             'name' => $data['name'],
             'body' => $data['body'],
             'from' => $data['from'] ?? null,
+            'driver' => ! empty($data['driver']) ? trim((string) $data['driver']) : null,
             'sms_template_id' => $data['sms_template_id'] ?? null,
             'audience_filters' => $this->normalizeAudienceFilters($data['audience_filters'] ?? null),
             'status' => 'draft',
@@ -45,6 +46,7 @@ class SmsCampaignService
             'name' => $data['name'],
             'body' => $data['body'],
             'from' => $data['from'] ?? null,
+            'driver' => ! empty($data['driver']) ? trim((string) $data['driver']) : null,
             'sms_template_id' => $data['sms_template_id'] ?? null,
             'audience_filters' => $this->normalizeAudienceFilters($data['audience_filters'] ?? null),
         ]);

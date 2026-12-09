@@ -177,8 +177,20 @@ class LinkedinCampaignRecipient extends Model
                 ['skool.com'],
                 ['discovery', 'login', 'signup', 'settings', 'pricing', 'about']
             ),
+            LinkedinCampaign::PLATFORM_EMAIL => self::normalizeEmailAddress($trimmed),
             default => null,
         };
+    }
+
+    public static function normalizeEmailAddress(string $input): ?string
+    {
+        $normalized = strtolower(trim($input));
+
+        if ($normalized === '' || ! filter_var($normalized, FILTER_VALIDATE_EMAIL)) {
+            return null;
+        }
+
+        return $normalized;
     }
 
     protected static function isValidNormalizedHandle(string $handle): bool
