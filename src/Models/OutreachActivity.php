@@ -44,6 +44,8 @@ class OutreachActivity extends Model
 
     public const DIRECTION_INBOUND = 'inbound';
 
+    public const PLATFORM_EMAIL = 'email';
+
     public const SOURCE_WORKER = 'worker';
 
     public const SOURCE_THREAD_SCRAPE = 'thread_scrape';
@@ -51,6 +53,8 @@ class OutreachActivity extends Model
     public const SOURCE_INBOX_SYNC = 'inbox_sync';
 
     public const SOURCE_THREAD_RECONCILE = 'thread_reconcile';
+
+    public const SOURCE_IMAP_BACKFILL = 'imap_backfill';
 
     public const SOURCE_MANUAL = 'manual';
 
@@ -102,6 +106,7 @@ class OutreachActivity extends Model
     public function platformLabel(): string
     {
         return match (strtolower((string) $this->platform)) {
+            self::PLATFORM_EMAIL => 'Email',
             LinkedinCampaign::PLATFORM_SKOOL => 'Skool',
             LinkedinCampaign::PLATFORM_X => 'X',
             LinkedinCampaign::PLATFORM_INSTAGRAM => 'Instagram',
@@ -112,6 +117,14 @@ class OutreachActivity extends Model
 
     public function activityTypeLabel(): string
     {
+        if (strtolower((string) $this->platform) === self::PLATFORM_EMAIL) {
+            return match ($this->activity_type) {
+                self::TYPE_MESSAGE_SENT => 'Email Sent',
+                self::TYPE_MESSAGE_RECEIVED => 'Email Received',
+                default => ucwords(str_replace('_', ' ', (string) $this->activity_type)),
+            };
+        }
+
         return match ($this->activity_type) {
             self::TYPE_MESSAGE_SENT => 'DM Sent',
             self::TYPE_MESSAGE_RECEIVED => 'Reply Received',
@@ -129,6 +142,14 @@ class OutreachActivity extends Model
         $platform = $this->platformLabel();
         $isLead = $this->actor === self::ACTOR_LEAD;
         $subject = $actorName ?: ($isLead ? ($this->sender_name ?: ($this->person?->name ?? 'Lead')) : 'You');
+
+        if (strtolower((string) $this->platform) === self::PLATFORM_EMAIL) {
+            return match ($this->activity_type) {
+                self::TYPE_MESSAGE_SENT,
+                self::TYPE_MESSAGE_RECEIVED => "{$subject} sent an {$platform}",
+                default => "{$subject} logged {$platform} outreach",
+            };
+        }
 
         return match ($this->activity_type) {
             self::TYPE_MESSAGE_SENT => "{$subject} sent a {$platform} DM",

@@ -21,6 +21,7 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\View;
 use Illuminate\Support\ServiceProvider;
 use Livewire\Livewire;
+use VentureDrake\LaravelCrm\Console\BackfillEmailHistory;
 use VentureDrake\LaravelCrm\Console\Commands\IssueApiToken;
 use VentureDrake\LaravelCrm\Console\DispatchPreCallTouchpoints;
 use VentureDrake\LaravelCrm\Console\EmailHealthCheck;
@@ -992,6 +993,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
                 LaravelCrmV2::class,
                 LaravelCrmSampleData::class,
                 LaravelCrmEmailCampaignsDispatch::class,
+                BackfillEmailHistory::class,
                 DispatchPreCallTouchpoints::class,
                 EmailHealthCheck::class,
                 EmailWarmupTick::class,
@@ -1313,6 +1315,11 @@ class LaravelCrmServiceProvider extends ServiceProvider
                 $schedule->command('crm:dispatch-precall-touchpoints')
                     ->name('laravelCrmDispatchPreCallTouchpoints')
                     ->everyFiveMinutes()
+                    ->withoutOverlapping();
+
+                $schedule->command('crm:backfill-email-history --since=2d')
+                    ->name('laravelCrmBackfillEmailHistory')
+                    ->everyThirtyMinutes()
                     ->withoutOverlapping();
 
                 $schedule->command('laravelcrm:sms-campaigns-dispatch')

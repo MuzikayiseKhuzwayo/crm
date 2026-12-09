@@ -82,8 +82,13 @@ class OutreachActivityService
         }
 
         $occurredAt = $this->parseTimestamp($attributes['occurred_at'] ?? null) ?? now();
+        $messageId = $platform === OutreachActivity::PLATFORM_EMAIL
+            ? trim((string) ($metadata['message_id'] ?? ''))
+            : '';
         $fallbackKey = ($recipient?->id ?? $lead?->id ?? $person?->id ?? $senderHandle ?? '0').'|'.($step ?? 0);
-        $contentHash = OutreachActivity::computeContentHash($activityType, $body, $fallbackKey);
+        $contentHash = $messageId !== ''
+            ? hash('sha256', 'email|'.strtolower($messageId))
+            : OutreachActivity::computeContentHash($activityType, $body, $fallbackKey);
 
         $existing = $this->findExistingDuplicate(
             $teamId ?? $campaign?->team_id ?? $recipient?->team_id ?? $target->team_id,
@@ -93,7 +98,8 @@ class OutreachActivityService
             $platform,
             $activityType,
             $contentHash,
-            $body
+            $body,
+            $messageId !== '' ? $messageId : null
         );
 
         if ($existing) {
@@ -340,6 +346,10 @@ class OutreachActivityService
             );
         }
 
+        if ($lead && ($counts['created'] > 0 || $counts['upgraded'] > 0)) {
+            ConversationIntelligenceService::dispatchDebounced($lead->id);
+        }
+
         return $counts;
     }
 
@@ -430,7 +440,8 @@ class OutreachActivityService
         string $platform,
         string $activityType,
         string $contentHash,
-        ?string $body
+        ?string $body,
+        ?string $messageId = null
     ): ?OutreachActivity {
         $baseQuery = OutreachActivity::withoutGlobalScope(BelongsToTeamsScope::class)
             ->when($teamId !== null, fn (Builder $q) => $q->where('team_id', $teamId))
@@ -451,6 +462,11 @@ class OutreachActivityService
         $exact = (clone $baseQuery)->where('content_hash', $contentHash)->first();
         if ($exact) {
             return $exact;
+        }
+
+        // Distinct RFC-5322 Message-IDs are distinct emails; never collapse them via fuzzy body prefix matching.
+        if ($messageId !== null && $messageId !== '') {
+            return null;
         }
 
         if ($body !== null && mb_strlen($body, 'UTF-8') >= 20) {
@@ -495,7 +511,11 @@ class OutreachActivityService
 
         if ($body !== null && mb_strlen($body, 'UTF-8') > mb_strlen((string) $existing->body, 'UTF-8')) {
             $updates['body'] = $body;
-            $updates['content_hash'] = OutreachActivity::computeContentHash($existing->activity_type, $body);
+            $hasEmailMessageId = $existing->platform === OutreachActivity::PLATFORM_EMAIL
+                && trim((string) ($existing->metadata['message_id'] ?? $metadata['message_id'] ?? '')) !== '';
+            if (! $hasEmailMessageId) {
+                $updates['content_hash'] = OutreachActivity::computeContentHash($existing->activity_type, $body);
+            }
             if ($source === OutreachActivity::SOURCE_THREAD_SCRAPE) {
                 $updates['source'] = $source;
             }

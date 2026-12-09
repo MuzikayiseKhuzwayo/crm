@@ -35,10 +35,10 @@ abstract class TestCase extends OrchestraTestCase
 
         Cache::flush();
 
-        // Scope php-flasher's manifest path per ParaTest worker so parallel processes
+        // Scope php-flasher's manifest path per ParaTest worker + PID so parallel processes
         // never race reading/writing the shared testbench public/vendor/flasher/manifest.json.
         $testToken = getenv('TEST_TOKEN');
-        $workerSuffix = ($testToken !== false && $testToken !== '') ? '_'.$testToken : '';
+        $workerSuffix = (($testToken !== false && $testToken !== '') ? '_'.$testToken : '').'_p'.getmypid();
         $flasherDir = sys_get_temp_dir().'/testbench_flasher'.$workerSuffix;
         if (! is_dir($flasherDir)) {
             @mkdir($flasherDir, 0777, true);
@@ -124,10 +124,10 @@ abstract class TestCase extends OrchestraTestCase
         // Livewire component tests can render views that reference <x-mary-form>/<x-mary-badge>.
         $app['config']->set('mary.prefix', 'mary-');
 
-        // Scope compiled views and DomPDF font/temp caches per ParaTest worker (TEST_TOKEN)
+        // Scope compiled views and DomPDF font/temp caches per ParaTest worker + PID
         // to avoid parallel file races on Windows/Linux.
         $testToken = getenv('TEST_TOKEN');
-        $workerSuffix = ($testToken !== false && $testToken !== '') ? '_'.$testToken : '';
+        $workerSuffix = (($testToken !== false && $testToken !== '') ? '_'.$testToken : '').'_p'.getmypid();
 
         $compiledViewsPath = sys_get_temp_dir().'/testbench_compiled_views'.$workerSuffix;
         if (! is_dir($compiledViewsPath)) {

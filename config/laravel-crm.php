@@ -441,4 +441,23 @@ return [
         'imap_password' => env('LARAVEL_CRM_PRE_CALL_IMAP_PASSWORD', env('MAIL_PASSWORD', '')),
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Historical Email (IMAP) Backfill Fallback Mailbox
+    |--------------------------------------------------------------------------
+    |
+    | Optional fallback IMAP credentials used by `crm:backfill-email-history`
+    | when no active EmailAccount record provides IMAP credentials.
+    |
+    */
+
+    'email_backfill' => [
+        'imap_host' => env('LARAVEL_CRM_EMAIL_BACKFILL_IMAP_HOST', env('LARAVEL_CRM_PRE_CALL_IMAP_HOST', '')),
+        'imap_port' => (int) env('LARAVEL_CRM_EMAIL_BACKFILL_IMAP_PORT', env('LARAVEL_CRM_PRE_CALL_IMAP_PORT', 993)),
+        'imap_encryption' => env('LARAVEL_CRM_EMAIL_BACKFILL_IMAP_ENCRYPTION', 'ssl'),
+        'imap_username' => env('LARAVEL_CRM_EMAIL_BACKFILL_IMAP_USERNAME', env('LARAVEL_CRM_PRE_CALL_IMAP_USERNAME', '')),
+        'imap_password' => env('LARAVEL_CRM_EMAIL_BACKFILL_IMAP_PASSWORD', env('LARAVEL_CRM_PRE_CALL_IMAP_PASSWORD', '')),
+        'email' => env('LARAVEL_CRM_EMAIL_BACKFILL_EMAIL', env('LARAVEL_CRM_PRE_CALL_SENDER_EMAIL', '')),
+    ],
+
 ];

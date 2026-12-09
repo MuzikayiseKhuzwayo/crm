@@ -161,10 +161,11 @@ composer format      # alias for pint -v
 composer format-test # dry-run formatting check
 
 # Tests
-composer test                   # Pest (uses testbench, SQLite in-memory) — runs vendor/bin/pest
-.\vendor\bin\pest.bat --parallel # Windows PowerShell direct wrapper (when composer is not on PATH)
-vendor/bin/phpunit --testsuite Unit     # PHPUnit unit tests only
-vendor/bin/phpunit --testsuite Feature  # PHPUnit feature tests only
+composer test                                    # Pest (uses testbench, SQLite in-memory) — runs vendor/bin/pest
+.\vendor\bin\pest.bat --parallel --processes=4   # Windows PowerShell bounded-concurrency wrapper (avoids 16-worker compiled-view races; fall back to --processes=2 or sequential .\vendor\bin\pest.bat if contention occurs)
+vendor/bin/phpunit --testsuite Unit              # PHPUnit unit tests only
+vendor/bin/phpunit --testsuite Feature           # PHPUnit feature tests only
+# Note: Test doubles declared inside Pest test files execute in global scope due to Pest closure wrapping — return anonymous classes from helper functions or use FQCNs for interfaces/models.
 
 # Key artisan commands (run from a host app)
 php artisan laravelcrm:install              # initial setup
@@ -186,6 +187,7 @@ php artisan laravelcrm:xero products        # sync Xero products
 php artisan laravelcrm:reminders            # send activity reminders (scheduled every minute)
 php artisan laravelcrm:archive              # archive old records (scheduled daily)
 php artisan laravelcrm:email-campaigns-dispatch  # queue due email campaign sends (scheduled every minute)
+php artisan crm:backfill-email-history           # backfill historical IMAP Sent & Received emails into OutreachActivity timelines (scheduled every 30 min with --since=2d)
 php artisan laravelcrm:sms-campaigns-dispatch    # queue due SMS campaign sends (scheduled every minute)
 php artisan laravelcrm:import-linkedin-leads {file.json} # import LinkedIn profile search dataset (deduplicates on LinkedIn URL)
 php artisan laravelcrm:sync-lead-stages          # auto-advance Lead stages & status based on completed tasks
