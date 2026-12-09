@@ -287,7 +287,7 @@ test('POST linkedin/tasks/{recipient}/fail trips circuit breaker on captcha_dete
     expect($status['circuit_broken'])->toBeTrue();
     expect($status['circuit_broken_reason'])->toBe('captcha_detected');
 
-    // Reset without resume -> paused
+    // Reset without resume -> paused (and clears stale circuit-breaker error fields on queued recipients)
     $resetPaused = $this->withHeaders(linkedinApiHeaders($user))
         ->postJson('/crm/api/v2/linkedin/circuit-breaker/reset');
 
@@ -296,6 +296,8 @@ test('POST linkedin/tasks/{recipient}/fail trips circuit breaker on captcha_dete
     expect($resetPaused->json('data.status'))->toBe(LinkedinCampaign::STATUS_PAUSED);
     expect($campaign->fresh()->status)->toBe(LinkedinCampaign::STATUS_PAUSED);
     expect($campaign->fresh()->circuit_broken_reason)->toBeNull();
+    expect($recipient->fresh()->last_error_code)->toBeNull();
+    expect($recipient->fresh()->last_error_message)->toBeNull();
 
     // Trip again and reset with resume: true -> active
     $campaign->update([

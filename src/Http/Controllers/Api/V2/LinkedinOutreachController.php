@@ -6,6 +6,7 @@ use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use RuntimeException;
 use VentureDrake\LaravelCrm\Contracts\OutreachCommentDrafterInterface;
 use VentureDrake\LaravelCrm\Http\Requests\Api\V2\ClaimLinkedinTaskRequest;
@@ -817,11 +818,7 @@ class LinkedinOutreachController extends ApiController
         $campaigns = $query->get();
 
         foreach ($campaigns as $campaign) {
-            $campaign->update([
-                'status' => $targetStatus,
-                'circuit_broken_at' => null,
-                'circuit_broken_reason' => null,
-            ]);
+            $this->outreachService->resetCampaignCircuitBreaker($campaign, $resume);
         }
 
         return response()->json([
@@ -1234,16 +1231,16 @@ class LinkedinOutreachController extends ApiController
     }
 
     /**
-     * @param  \Illuminate\Support\Collection<int, LinkedinCampaign>  $activeCampaigns
-     * @param  \Illuminate\Support\Collection<int, LinkedinCampaign>  $circuitBrokenCampaigns
+     * @param  Collection<int, LinkedinCampaign>  $activeCampaigns
+     * @param  Collection<int, LinkedinCampaign>  $circuitBrokenCampaigns
      * @return array<string, array<string, mixed>>
      */
     protected function resolvePlatformHealthMap(
         ?int $teamId,
         ?string $accountKey,
         ?array $requestedPlatforms,
-        \Illuminate\Support\Collection $activeCampaigns,
-        \Illuminate\Support\Collection $circuitBrokenCampaigns,
+        Collection $activeCampaigns,
+        Collection $circuitBrokenCampaigns,
         Carbon $now
     ): array {
         $effectiveAccountKey = $accountKey ?: 'default';

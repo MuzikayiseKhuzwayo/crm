@@ -14,6 +14,7 @@ use VentureDrake\LaravelCrm\Livewire\LinkedinCampaigns\Traits\GeneratesExtension
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachEvent;
+use VentureDrake\LaravelCrm\Services\LinkedinOutreachService;
 
 class LinkedinCampaignIndex extends Component
 {
@@ -219,18 +220,11 @@ class LinkedinCampaignIndex extends Component
             return;
         }
 
-        $targetStatus = $resume
-            ? LinkedinCampaign::STATUS_ACTIVE
-            : LinkedinCampaign::STATUS_PAUSED;
-
+        $outreachService = app(LinkedinOutreachService::class);
         foreach ($trippedCampaigns as $campaign) {
             $this->authorize('update', $campaign);
 
-            $campaign->update([
-                'status' => $targetStatus,
-                'circuit_broken_at' => null,
-                'circuit_broken_reason' => null,
-            ]);
+            $outreachService->resetCampaignCircuitBreaker($campaign, $resume);
         }
 
         $count = $trippedCampaigns->count();

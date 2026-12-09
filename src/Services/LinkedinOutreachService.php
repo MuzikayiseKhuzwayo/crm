@@ -661,6 +661,36 @@ class LinkedinOutreachService
     }
 
     /**
+     * Reset a circuit-broken campaign (to active or paused) and clear any circuit-breaker
+     * error markers on active/queued recipients so stale block errors do not linger.
+     */
+    public function resetCampaignCircuitBreaker(LinkedinCampaign $campaign, bool $resume = true): LinkedinCampaign
+    {
+        $targetStatus = $resume
+            ? LinkedinCampaign::STATUS_ACTIVE
+            : LinkedinCampaign::STATUS_PAUSED;
+
+        DB::transaction(function () use ($campaign, $targetStatus): void {
+            $campaign->update([
+                'status' => $targetStatus,
+                'circuit_broken_at' => null,
+                'circuit_broken_reason' => null,
+            ]);
+
+            LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->where('linkedin_campaign_id', $campaign->id)
+                ->whereIn('status', LinkedinCampaignRecipient::ACTIVE_STATUSES)
+                ->whereIn('last_error_code', self::CIRCUIT_BREAKER_ERROR_CODES)
+                ->update([
+                    'last_error_code' => null,
+                    'last_error_message' => null,
+                ]);
+        });
+
+        return $campaign->refresh();
+    }
+
+    /**
      * Mark a leased task as completed, record the outreach event, update counters,
      * schedule the next step (or wait for acceptance / complete), and log CRM Note + Activity.
      *

@@ -285,6 +285,24 @@ it('displays telemetry, toggles campaign status, resets circuit breaker, and gen
         'circuit_broken_reason' => 'captcha_detected',
     ]);
 
+    $trippedRecipient = LinkedinCampaignRecipient::create([
+        'linkedin_campaign_id' => $trippedCampaign->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/tripped-prospect',
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+        'current_step' => 0,
+        'last_error_code' => 'captcha_detected',
+        'last_error_message' => 'Challenge detected on profile.',
+    ]);
+
+    $skippedRecipient = LinkedinCampaignRecipient::create([
+        'linkedin_campaign_id' => $trippedCampaign->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/skipped-prospect',
+        'status' => LinkedinCampaignRecipient::STATUS_SKIPPED,
+        'current_step' => 0,
+        'last_error_code' => 'cannot_message',
+        'last_error_message' => 'Message button disabled.',
+    ]);
+
     LinkedinOutreachEvent::create([
         'linkedin_campaign_id' => $activeCampaign->id,
         'action' => LinkedinOutreachEvent::ACTION_CONNECT_SENT,
@@ -321,7 +339,10 @@ it('displays telemetry, toggles campaign status, resets circuit breaker, and gen
     $trippedCampaign->refresh();
     expect($trippedCampaign->status)->toBe(LinkedinCampaign::STATUS_ACTIVE)
         ->and($trippedCampaign->circuit_broken_at)->toBeNull()
-        ->and($trippedCampaign->circuit_broken_reason)->toBeNull();
+        ->and($trippedCampaign->circuit_broken_reason)->toBeNull()
+        ->and($trippedRecipient->fresh()->last_error_code)->toBeNull()
+        ->and($trippedRecipient->fresh()->last_error_message)->toBeNull()
+        ->and($skippedRecipient->fresh()->last_error_code)->toBe('cannot_message');
 
     // Generate Sanctum extension token
     $index->set('apiTokenName', 'my-chrome-ext')

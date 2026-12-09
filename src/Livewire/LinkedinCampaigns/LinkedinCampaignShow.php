@@ -162,17 +162,8 @@ class LinkedinCampaignShow extends Component
     {
         $this->authorize('update', $this->campaign);
 
-        $targetStatus = $resume
-            ? LinkedinCampaign::STATUS_ACTIVE
-            : LinkedinCampaign::STATUS_PAUSED;
-
-        $this->campaign->update([
-            'status' => $targetStatus,
-            'circuit_broken_at' => null,
-            'circuit_broken_reason' => null,
-        ]);
-
-        $this->campaign->refresh();
+        $this->campaign = app(LinkedinOutreachService::class)
+            ->resetCampaignCircuitBreaker($this->campaign, $resume);
         $this->status = $this->campaign->status;
 
         $this->success($resume ? 'Circuit breaker reset and campaign resumed.' : 'Circuit breaker reset (campaign paused).');
