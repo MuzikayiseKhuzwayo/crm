@@ -21,6 +21,7 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\View;
 use Illuminate\Support\ServiceProvider;
 use Livewire\Livewire;
+use VentureDrake\LaravelCrm\Console\AnalyzeConversations;
 use VentureDrake\LaravelCrm\Console\BackfillEmailHistory;
 use VentureDrake\LaravelCrm\Console\Commands\IssueApiToken;
 use VentureDrake\LaravelCrm\Console\DispatchPreCallTouchpoints;
@@ -993,6 +994,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
                 LaravelCrmV2::class,
                 LaravelCrmSampleData::class,
                 LaravelCrmEmailCampaignsDispatch::class,
+                AnalyzeConversations::class,
                 BackfillEmailHistory::class,
                 DispatchPreCallTouchpoints::class,
                 EmailHealthCheck::class,

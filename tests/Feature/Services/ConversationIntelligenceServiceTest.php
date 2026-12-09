@@ -493,3 +493,90 @@ test('LeadShow renders Conversation Intelligence panel, supports Re-Analyze Now,
 
     expect(Person::where('first_name', 'Chris')->where('last_name', 'Kariuki')->exists())->toBeTrue();
 });
+
+test('laravelcrm:analyze-conversations supports --dry-run, --stale-only queued dispatch, and --sync profiling', function () {
+    Queue::fake();
+
+    $freshFixture = createConversationLeadFixture();
+    $freshLead = $freshFixture['lead'];
+    $freshLead->forceFill([
+        'conversation_intelligence_synced_at' => now(),
+    ])->saveQuietly();
+
+    OutreachActivity::create([
+        'external_id' => Uuid::uuid4()->toString(),
+        'content_hash' => hash('sha256', 'fresh-msg'),
+        'lead_id' => $freshLead->id,
+        'person_id' => $freshFixture['person']->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'activity_type' => OutreachActivity::TYPE_MESSAGE_RECEIVED,
+        'actor' => OutreachActivity::ACTOR_LEAD,
+        'direction' => OutreachActivity::DIRECTION_INBOUND,
+        'body' => 'Already analyzed message.',
+        'occurred_at' => now()->subHour(),
+    ]);
+
+    $staleFixture = createConversationLeadFixture();
+    $staleLead = $staleFixture['lead'];
+    $staleLead->update(['title' => 'Stale Lead - CTO']);
+    $staleLead->forceFill([
+        'conversation_intelligence_synced_at' => now()->subDays(2),
+    ])->saveQuietly();
+
+    OutreachActivity::create([
+        'external_id' => Uuid::uuid4()->toString(),
+        'content_hash' => hash('sha256', 'stale-msg'),
+        'lead_id' => $staleLead->id,
+        'person_id' => $staleFixture['person']->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'activity_type' => OutreachActivity::TYPE_MESSAGE_RECEIVED,
+        'actor' => OutreachActivity::ACTOR_LEAD,
+        'direction' => OutreachActivity::DIRECTION_INBOUND,
+        'body' => 'New reply arrived after last analysis — reach me at cto@numidatech.com.',
+        'occurred_at' => now()->subMinutes(10),
+    ]);
+
+    // 1. --dry-run should not queue any jobs
+    $this->artisan('laravelcrm:analyze-conversations', ['--stale-only' => true, '--dry-run' => true])
+        ->expectsOutputToContain('[DRY RUN] Conversation intelligence backfill scan complete: candidates=1')
+        ->assertExitCode(0);
+
+    Queue::assertNothingPushed();
+
+    // 2. --stale-only without --sync queues only the stale lead
+    $this->artisan('laravelcrm:analyze-conversations', ['--stale-only' => true])
+        ->expectsOutputToContain('queued=1')
+        ->assertExitCode(0);
+
+    Queue::assertPushed(ExtractConversationContextJob::class, 1);
+    Queue::assertPushed(ExtractConversationContextJob::class, fn ($job) => $job->leadId === $staleLead->id);
+
+    // 3. --sync --lead={id} runs inline with latency + llm_status output
+    Http::fake([
+        'http://127.0.0.1:8080/v1/chat/completions' => Http::response([
+            'choices' => [[
+                'message' => [
+                    'content' => json_encode([
+                        'summary_bullets' => ['CTO shared direct email for follow-up.'],
+                        'stakeholders' => [['name' => 'CTO', 'role' => 'CTO', 'email' => 'cto@numidatech.com', 'phone' => null]],
+                        'company_details' => ['name' => 'Numida Technologies', 'domain' => 'numidatech.com', 'industry' => 'Fintech', 'size' => null],
+                        'pain_points' => ['Manual follow-up'],
+                        'objections' => [],
+                        'buying_signals' => ['Shared direct email'],
+                        'committed_next_step' => 'Send proposal',
+                        'preferred_channel' => 'email',
+                    ]),
+                ],
+            ]],
+        ], 200),
+    ]);
+
+    $this->artisan('laravelcrm:analyze-conversations', ['--lead' => $staleLead->id, '--sync' => true])
+        ->expectsOutputToContain('llm_status=ok')
+        ->expectsOutputToContain('analyzed=1')
+        ->assertExitCode(0);
+
+    $staleLead->refresh();
+    expect($staleLead->conversation_intelligence['llm_status'] ?? null)->toBe('ok')
+        ->and($staleLead->conversation_intelligence['summary_bullets'] ?? [])->toContain('CTO shared direct email for follow-up.');
+});

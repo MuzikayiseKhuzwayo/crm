@@ -155,7 +155,7 @@ npm install
 npm run build
 npm run dev          # watch mode
 
-# Code style (Laravel preset)
+# Code style (Laravel preset) — always run BEFORE the final full Pest suite to avoid double-running tests
 ./vendor/bin/pint
 composer format      # alias for pint -v
 composer format-test # dry-run formatting check
@@ -187,6 +187,7 @@ php artisan laravelcrm:xero products        # sync Xero products
 php artisan laravelcrm:reminders            # send activity reminders (scheduled every minute)
 php artisan laravelcrm:archive              # archive old records (scheduled daily)
 php artisan laravelcrm:email-campaigns-dispatch  # queue due email campaign sends (scheduled every minute)
+php artisan laravelcrm:analyze-conversations     # backfill/refresh Qwen3-4B conversation intelligence (--stale-only, --sync, --limit=50, --dry-run)
 php artisan crm:backfill-email-history           # backfill historical IMAP Sent & Received emails into OutreachActivity timelines (scheduled every 30 min with --since=2d)
 php artisan laravelcrm:sms-campaigns-dispatch    # queue due SMS campaign sends (scheduled every minute)
 php artisan laravelcrm:import-linkedin-leads {file.json} # import LinkedIn profile search dataset (deduplicates on LinkedIn URL)

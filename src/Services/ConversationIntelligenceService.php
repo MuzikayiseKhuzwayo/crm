@@ -466,7 +466,7 @@ PROMPT;
         return $this->llmClient->chatJson($system, implode("\n\n", $userParts), [
             'temperature' => 0.1,
             'max_tokens' => 900,
-            'timeout_seconds' => 30,
+            'timeout_seconds' => max(45, (int) config('laravel-crm.outreach_ai.timeout_seconds', 45)),
         ]);
     }
 
