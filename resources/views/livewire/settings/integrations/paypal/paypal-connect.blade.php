@@ -84,6 +84,9 @@
                 <div class="flex flex-wrap gap-2">
                     <x-mary-button label="Save &amp; Test Connection" class="btn-primary text-white" type="submit" spinner="save" />
                     <x-mary-button label="Test Connection" wire:click="testConnection" class="btn-outline" spinner="testConnection" />
+                    @if($verified)
+                        <x-mary-button label="Sync PayPal Revenue (31d)" wire:click="syncTransactions" class="btn-outline btn-success" spinner="syncTransactions" />
+                    @endif
                     @if($stored_in_db)
                         <x-mary-button
                             label="Clear Stored Credentials"

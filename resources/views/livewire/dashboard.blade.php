@@ -77,12 +77,18 @@
     {{-- KPI STATS ROW 2 --}}
     <div class="grid lg:grid-cols-4 gap-4 mb-6">
         @hasinvoicesenabled
+            @php
+                $revenueDescription = $this->invoicesPaidCount.' '.strtolower(__('laravel-crm::lang.paid')).' '.strtolower(__('laravel-crm::lang.invoices'));
+                if ($this->payPalDirectRevenueCount > 0) {
+                    $revenueDescription .= ' · '.$this->payPalDirectRevenueCount.' PayPal';
+                }
+            @endphp
             <x-mary-stat
-                title="{{ ucfirst(__('laravel-crm::lang.invoices')) }} {{ ucfirst(__('laravel-crm::lang.paid')) }}"
-                value="{{ money($this->invoicesPaidValue, $this->getCurrency()) }}"
+                title="{{ ucfirst(__('laravel-crm::lang.revenue')) }}"
+                value="{{ money($this->totalRevenueValue, $this->getCurrency()) }}"
                 icon="o-banknotes"
                 color="text-success"
-                description="{{ $this->invoicesPaidCount }} {{ strtolower(__('laravel-crm::lang.invoices')) }}"
+                description="{{ $revenueDescription }}"
                 class="shadow-sm"
             />
         @endhasinvoicesenabled

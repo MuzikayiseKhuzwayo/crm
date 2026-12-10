@@ -6,6 +6,7 @@ use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
 use Mary\Traits\Toast;
+use Throwable;
 use VentureDrake\LaravelCrm\Models\Setting;
 use VentureDrake\LaravelCrm\Services\PayPalService;
 use VentureDrake\LaravelCrm\Services\SettingService;
@@ -131,6 +132,22 @@ class PayPalConnect extends Component
             $this->success('PayPal connection verified ('.strtoupper((string) $this->verified_mode).').');
         } else {
             $this->error($this->errorMessage ?? 'PayPal connection verification failed.');
+        }
+    }
+
+    public function syncTransactions(PayPalService $payPal): void
+    {
+        $this->authorize('update', Setting::class);
+
+        try {
+            $summary = $payPal->syncTransactions(31);
+            $this->success(sprintf(
+                'Synced %d PayPal transactions (%d incoming payments).',
+                $summary['synced'],
+                $summary['incoming']
+            ));
+        } catch (Throwable $e) {
+            $this->error('PayPal sync failed: '.$e->getMessage());
         }
     }
 

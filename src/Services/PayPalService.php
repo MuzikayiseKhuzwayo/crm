@@ -7,9 +7,13 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Ramsey\Uuid\Uuid;
 use RuntimeException;
 use Throwable;
+use VentureDrake\LaravelCrm\Models\Email;
 use VentureDrake\LaravelCrm\Models\Invoice;
+use VentureDrake\LaravelCrm\Models\PayPalTransaction;
+use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Support\InvoiceActivityLogger;
 
 class PayPalService
@@ -369,7 +373,254 @@ class PayPalService
                 payerName: $details['payer_name'] ?? null,
             );
 
+            $txId = $captureId ?: ($details['order_id'] ?? null);
+            if ($txId) {
+                $this->upsertTransaction([
+                    'transaction_id' => (string) $txId,
+                    'order_id' => $details['order_id'] ?? $locked->paypal_order_id,
+                    'status' => 'S',
+                    'direction' => 'incoming',
+                    'gross_amount' => (int) round($paidMajor * 100),
+                    'fee_amount' => 0,
+                    'net_amount' => (int) round($paidMajor * 100),
+                    'currency' => strtoupper((string) ($details['currency'] ?? $locked->currency ?? 'USD')),
+                    'payer_email' => $details['payer_email'] ?? null,
+                    'payer_name' => $details['payer_name'] ?? null,
+                    'subject' => 'Invoice '.$locked->invoice_id,
+                    'invoice_id' => $locked->id,
+                    'person_id' => $locked->person_id,
+                    'source' => $details['source'] ?? 'paypal',
+                    'transacted_at' => Carbon::now(),
+                ]);
+            }
+
             return $locked->fresh();
         });
+    }
+
+    /**
+     * Pull transactions from PayPal Transaction Search API and upsert into crm_paypal_transactions.
+     * Automatically chunks ranges > 31 days to satisfy PayPal's 31-day window limit.
+     *
+     * @return array{synced: int, incoming: int, linked: int, unlinked_revenue_cents: int}
+     */
+    public function syncTransactions(int $days = 31): array
+    {
+        if (! $this->isConfigured()) {
+            throw new RuntimeException('PayPal credentials are not configured.');
+        }
+
+        $days = max(1, min(365, $days));
+        $token = $this->accessToken();
+        $windowEnd = Carbon::now('UTC');
+        $earliest = $windowEnd->copy()->subDays($days);
+
+        $synced = 0;
+        $incoming = 0;
+        $linked = 0;
+        $unlinkedRevenueCents = 0;
+
+        $nonRevenueCodes = ['T0007', 'T0300', 'T0301', 'T0400', 'T0401', 'T1107', 'T1108', 'T1501', 'T1503'];
+
+        while ($windowEnd->greaterThan($earliest)) {
+            $windowStart = $windowEnd->copy()->subDays(30);
+            if ($windowStart->lessThan($earliest)) {
+                $windowStart = $earliest->copy();
+            }
+
+            $page = 1;
+            do {
+                $response = Http::withToken($token)
+                    ->acceptJson()
+                    ->timeout(20)
+                    ->get($this->baseUrl().'/v1/reporting/transactions', [
+                        'start_date' => $windowStart->format('Y-m-d\TH:i:s\Z'),
+                        'end_date' => $windowEnd->format('Y-m-d\TH:i:s\Z'),
+                        'fields' => 'transaction_info,payer_info',
+                        'page_size' => 100,
+                        'page' => $page,
+                    ]);
+
+                if (! $response->successful()) {
+                    throw new RuntimeException('PayPal Transaction Search failed: '.$response->status().' '.$response->body());
+                }
+
+                $items = (array) $response->json('transaction_details', []);
+                $totalPages = (int) $response->json('total_pages', 1);
+
+                foreach ($items as $item) {
+                    $info = (array) ($item['transaction_info'] ?? []);
+                    $payer = (array) ($item['payer_info'] ?? []);
+                    $txId = $info['transaction_id'] ?? null;
+
+                    if (! is_string($txId) || $txId === '') {
+                        continue;
+                    }
+
+                    $eventCode = (string) ($info['transaction_event_code'] ?? '');
+                    $status = (string) ($info['transaction_status'] ?? 'S');
+                    $grossFloat = (float) ($info['transaction_amount']['value'] ?? 0);
+                    $feeFloat = (float) ($info['fee_amount']['value'] ?? 0);
+                    $grossCents = (int) round($grossFloat * 100);
+                    $feeCents = (int) round(abs($feeFloat) * 100);
+                    $currency = strtoupper((string) ($info['transaction_amount']['currency_code'] ?? 'USD'));
+                    $direction = ($grossCents > 0 && ! in_array($eventCode, $nonRevenueCodes, true))
+                        ? 'incoming'
+                        : 'outgoing';
+
+                    $payerEmail = $payer['email_address'] ?? null;
+                    $payerName = $payer['payer_name']['alternate_full_name']
+                        ?? trim((string) (($payer['payer_name']['given_name'] ?? '').' '.($payer['payer_name']['surname'] ?? '')))
+                        ?: null;
+
+                    $invoice = $this->findMatchingInvoiceForTransaction($txId, $info['paypal_reference_id'] ?? null, $info['custom_field'] ?? null, $info['invoice_id'] ?? null);
+                    $personId = $invoice?->person_id ?? $this->findPersonIdByPayer($payerEmail, $payerName);
+
+                    $transactedAt = ! empty($info['transaction_initiation_date'])
+                        ? Carbon::parse($info['transaction_initiation_date'])
+                        : Carbon::now();
+
+                    $tx = $this->upsertTransaction([
+                        'transaction_id' => $txId,
+                        'order_id' => $info['paypal_reference_id'] ?? null,
+                        'event_code' => $eventCode ?: null,
+                        'status' => $status,
+                        'direction' => $direction,
+                        'gross_amount' => abs($grossCents),
+                        'fee_amount' => $feeCents,
+                        'net_amount' => max(0, abs($grossCents) - $feeCents),
+                        'currency' => $currency,
+                        'payer_email' => $payerEmail,
+                        'payer_name' => $payerName,
+                        'subject' => $info['transaction_subject'] ?? null,
+                        'invoice_id' => $invoice?->id,
+                        'person_id' => $personId,
+                        'source' => 'sync',
+                        'transacted_at' => $transactedAt,
+                        'raw_payload' => $item,
+                    ]);
+
+                    $synced++;
+                    if ($tx->direction === 'incoming' && $tx->status === 'S' && $tx->gross_amount > 0) {
+                        $incoming++;
+                        if ($tx->invoice_id) {
+                            $linked++;
+                        } else {
+                            $unlinkedRevenueCents += $tx->gross_amount;
+                        }
+                    }
+                }
+
+                $page++;
+            } while ($page <= $totalPages);
+
+            $windowEnd = $windowStart->copy()->subSecond();
+        }
+
+        return [
+            'synced' => $synced,
+            'incoming' => $incoming,
+            'linked' => $linked,
+            'unlinked_revenue_cents' => $unlinkedRevenueCents,
+        ];
+    }
+
+    public function upsertTransaction(array $data): PayPalTransaction
+    {
+        $existing = PayPalTransaction::withoutGlobalScopes()
+            ->where('transaction_id', $data['transaction_id'])
+            ->first();
+
+        $attributes = [
+            'order_id' => $data['order_id'] ?? $existing?->order_id,
+            'event_code' => $data['event_code'] ?? $existing?->event_code,
+            'status' => $data['status'] ?? $existing?->status ?? 'S',
+            'direction' => $data['direction'] ?? $existing?->direction ?? 'incoming',
+            'gross_amount' => $data['gross_amount'] ?? $existing?->gross_amount ?? 0,
+            'fee_amount' => $data['fee_amount'] ?? $existing?->fee_amount ?? 0,
+            'net_amount' => $data['net_amount'] ?? $existing?->net_amount ?? 0,
+            'currency' => $data['currency'] ?? $existing?->currency ?? 'USD',
+            'payer_email' => $data['payer_email'] ?? $existing?->payer_email,
+            'payer_name' => $data['payer_name'] ?? $existing?->payer_name,
+            'subject' => $data['subject'] ?? $existing?->subject,
+            'invoice_id' => $data['invoice_id'] ?? $existing?->invoice_id,
+            'person_id' => $data['person_id'] ?? $existing?->person_id,
+            'source' => $existing ? $existing->source : ($data['source'] ?? 'sync'),
+            'transacted_at' => $data['transacted_at'] ?? $existing?->transacted_at ?? Carbon::now(),
+            'raw_payload' => $data['raw_payload'] ?? $existing?->raw_payload,
+        ];
+
+        if ($existing) {
+            $existing->update($attributes);
+
+            return $existing->fresh();
+        }
+
+        return PayPalTransaction::create(array_merge([
+            'external_id' => Uuid::uuid4()->toString(),
+            'transaction_id' => $data['transaction_id'],
+        ], $attributes));
+    }
+
+    protected function findMatchingInvoiceForTransaction(?string $txId, ?string $orderId, ?string $customId, ?string $invoiceNumber): ?Invoice
+    {
+        if (filled($txId)) {
+            $inv = Invoice::withoutGlobalScopes()->where('paypal_capture_id', $txId)->first();
+            if ($inv) {
+                return $inv;
+            }
+        }
+
+        if (filled($orderId)) {
+            $inv = Invoice::withoutGlobalScopes()->where('paypal_order_id', $orderId)->first();
+            if ($inv) {
+                return $inv;
+            }
+        }
+
+        if (filled($customId)) {
+            $inv = Invoice::withoutGlobalScopes()->where('external_id', $customId)->first();
+            if ($inv) {
+                return $inv;
+            }
+        }
+
+        if (filled($invoiceNumber)) {
+            return Invoice::withoutGlobalScopes()->where('invoice_id', $invoiceNumber)->first();
+        }
+
+        return null;
+    }
+
+    protected function findPersonIdByPayer(?string $email, ?string $name): ?int
+    {
+        if (filled($email)) {
+            $match = Email::withoutGlobalScopes()
+                ->where('emailable_type', Person::class)
+                ->whereRaw('LOWER(address) = ?', [strtolower(trim((string) $email))])
+                ->first();
+
+            if ($match) {
+                return (int) $match->emailable_id;
+            }
+        }
+
+        if (filled($name)) {
+            $parts = preg_split('/\s+/', trim((string) $name));
+            if (is_array($parts) && count($parts) >= 2) {
+                $first = strtolower($parts[0]);
+                $last = strtolower($parts[count($parts) - 1]);
+                $person = Person::withoutGlobalScopes()
+                    ->whereRaw('LOWER(first_name) = ?', [$first])
+                    ->whereRaw('LOWER(last_name) = ?', [$last])
+                    ->first();
+
+                if ($person) {
+                    return (int) $person->id;
+                }
+            }
+        }
+
+        return null;
     }
 }

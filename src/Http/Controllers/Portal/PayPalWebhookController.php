@@ -34,14 +34,39 @@ class PayPalWebhookController extends Controller
             $invoice = $this->resolveInvoiceFromCapture($resource);
 
             if (! $invoice) {
-                Log::info('PayPal webhook PAYMENT.CAPTURE.COMPLETED did not match any CRM invoice.', [
+                $captureId = $resource['id'] ?? null;
+                $amountMajor = isset($resource['amount']['value']) ? (float) $resource['amount']['value'] : 0.0;
+                $currency = strtoupper((string) ($resource['amount']['currency_code'] ?? 'USD'));
+                $orderId = $resource['supplementary_data']['related_ids']['order_id'] ?? null;
+                $payerEmail = $resource['payer']['email_address'] ?? null;
+                $payerName = trim((string) (($resource['payer']['name']['given_name'] ?? '').' '.($resource['payer']['name']['surname'] ?? ''))) ?: null;
+
+                if (is_string($captureId) && $captureId !== '' && $amountMajor > 0) {
+                    $cents = (int) round($amountMajor * 100);
+                    $this->payPalService->upsertTransaction([
+                        'transaction_id' => $captureId,
+                        'order_id' => $orderId,
+                        'status' => 'S',
+                        'direction' => 'incoming',
+                        'gross_amount' => $cents,
+                        'fee_amount' => 0,
+                        'net_amount' => $cents,
+                        'currency' => $currency,
+                        'payer_email' => $payerEmail,
+                        'payer_name' => $payerName,
+                        'source' => 'webhook',
+                        'raw_payload' => $resource,
+                    ]);
+                }
+
+                Log::info('PayPal webhook PAYMENT.CAPTURE.COMPLETED recorded as direct PayPal revenue (no matching CRM invoice).', [
                     'event_id' => $eventId,
-                    'capture_id' => $resource['id'] ?? null,
+                    'capture_id' => $captureId,
                     'custom_id' => $resource['custom_id'] ?? null,
                     'invoice_id' => $resource['invoice_id'] ?? null,
                 ]);
 
-                return response()->json(['status' => 'ignored_unmatched']);
+                return response()->json(['status' => 'recorded_direct_revenue']);
             }
 
             $amountMajor = isset($resource['amount']['value']) ? (float) $resource['amount']['value'] : null;

@@ -13,6 +13,7 @@ use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\Meeting;
 use VentureDrake\LaravelCrm\Models\Order;
 use VentureDrake\LaravelCrm\Models\Organization;
+use VentureDrake\LaravelCrm\Models\PayPalTransaction;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\PipelineStage;
 use VentureDrake\LaravelCrm\Models\PurchaseOrder;
@@ -56,6 +57,7 @@ class Dashboard extends Component
             'today' => [today()->startOfDay(), today()->endOfDay()],
             'yesterday' => [today()->subDay()->startOfDay(), today()->subDay()->endOfDay()],
             'last_7_days' => [today()->subDays(6)->startOfDay(), now()],
+            'last_30_days' => [today()->subDays(29)->startOfDay(), now()],
             'this_month' => [today()->startOfMonth()->startOfDay(), now()],
             'last_month' => [today()->subMonth()->startOfMonth()->startOfDay(), today()->subMonth()->endOfMonth()->endOfDay()],
             'this_quarter' => [today()->startOfQuarter()->startOfDay(), now()],
@@ -216,6 +218,31 @@ class Dashboard extends Component
         return (int) Invoice::whereNotNull('fully_paid_at')
             ->whereBetween('fully_paid_at', [$start, $end])
             ->sum('total');
+    }
+
+    public function getPayPalDirectRevenueCountProperty(): int
+    {
+        [$start, $end] = $this->getDateRange();
+
+        return PayPalTransaction::settledIncoming()
+            ->unlinked()
+            ->whereBetween('transacted_at', [$start, $end])
+            ->count();
+    }
+
+    public function getPayPalDirectRevenueValueProperty(): int
+    {
+        [$start, $end] = $this->getDateRange();
+
+        return (int) PayPalTransaction::settledIncoming()
+            ->unlinked()
+            ->whereBetween('transacted_at', [$start, $end])
+            ->sum('gross_amount');
+    }
+
+    public function getTotalRevenueValueProperty(): int
+    {
+        return $this->invoicesPaidValue + $this->payPalDirectRevenueValue;
     }
 
     public function getNewPeopleCountProperty(): int
@@ -455,6 +482,14 @@ class Dashboard extends Component
         // Convert from cents to dollars
         $invoicePaidData = array_map(fn ($v) => round($v / 100, 2), $invoicePaidData);
 
+        $paypalData = $this->groupByGranularity(
+            PayPalTransaction::settledIncoming()->select('*'),
+            'transacted_at',
+            'sum',
+            'gross_amount'
+        );
+        $paypalData = array_map(fn ($v) => round($v / 100, 2), $paypalData);
+
         $orderData = $this->groupByGranularity(
             Order::select('*'),
             'created_at',
@@ -473,6 +508,14 @@ class Dashboard extends Component
                         'data' => $invoicePaidData,
                         'borderColor' => '#05b3a9',
                         'backgroundColor' => 'rgba(5, 179, 169, 0.1)',
+                        'fill' => true,
+                        'tension' => 0.3,
+                    ],
+                    [
+                        'label' => 'PayPal (Received)',
+                        'data' => $paypalData,
+                        'borderColor' => '#0070ba',
+                        'backgroundColor' => 'rgba(0, 112, 186, 0.1)',
                         'fill' => true,
                         'tension' => 0.3,
                     ],

@@ -62,6 +62,7 @@ use VentureDrake\LaravelCrm\Console\LaravelCrmUpdate;
 use VentureDrake\LaravelCrm\Console\LaravelCrmUpgrade;
 use VentureDrake\LaravelCrm\Console\LaravelCrmV2;
 use VentureDrake\LaravelCrm\Console\LaravelCrmXero;
+use VentureDrake\LaravelCrm\Console\PayPalSyncTransactions;
 use VentureDrake\LaravelCrm\Console\SyncCalendars;
 use VentureDrake\LaravelCrm\Contracts\DnsResolverInterface;
 use VentureDrake\LaravelCrm\Contracts\OutreachCommentDrafterInterface;
@@ -1026,6 +1027,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
                 LaravelCrmAgentHeartbeat::class,
                 LaravelCrmAgentTelegramPoll::class,
                 LaravelCrmAgentTelegramWebhook::class,
+                PayPalSyncTransactions::class,
             ]);
 
         }
@@ -1345,6 +1347,11 @@ class LaravelCrmServiceProvider extends ServiceProvider
                 $schedule->command('crm:sync-calendars')
                     ->name('laravelCrmSyncCalendars')
                     ->everyFifteenMinutes()
+                    ->withoutOverlapping();
+
+                $schedule->command('laravelcrm:paypal-sync-transactions --days=7')
+                    ->name('laravelCrmPayPalSyncTransactions')
+                    ->hourly()
                     ->withoutOverlapping();
 
                 $schedule->command('laravelcrm:sms-campaigns-dispatch')
