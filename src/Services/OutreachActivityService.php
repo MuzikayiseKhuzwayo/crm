@@ -293,7 +293,7 @@ class OutreachActivityService
         $threadUrl = isset($context['thread_url']) ? trim((string) $context['thread_url']) : null;
 
         if (! $lead && ! $person) {
-            if ($isBackfill || $backfillCursorId !== null) {
+            if ($backfillCursorId !== null) {
                 app(OutreachBackfillService::class)->markSynced(
                     $teamId,
                     $platform,

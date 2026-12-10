@@ -682,6 +682,7 @@ class LinkedinOutreachService
                     'person_name' => $personName,
                     'company_name' => $companyName,
                     'lead_stage' => $lead?->pipelineStage?->name,
+                    'has_connect_note' => $recipient->connect_sent_at !== null,
                     'outbound_messages_count' => $outboundCount,
                     'step_messages' => $stepMessages,
                     'metadata' => $recipientMetadata,
@@ -790,7 +791,11 @@ class LinkedinOutreachService
                     }
                 }
 
-                if ($priorOutboundCount !== null) {
+                $hasExplicitCopilotVariant = is_string($result['selected_variant'] ?? null)
+                    && trim((string) $result['selected_variant']) !== ''
+                    && isset($result['completed_step']);
+
+                if ($priorOutboundCount !== null && ! $hasExplicitCopilotVariant) {
                     // LinkedIn displays a Step 1 connect note as an outbound message in the thread.
                     $priorDmCount = $priorOutboundCount;
                     if ($recipient->connect_sent_at !== null && $priorDmCount > 0) {

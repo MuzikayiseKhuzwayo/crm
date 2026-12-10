@@ -2561,3 +2561,91 @@ test('syncInboxEvents ignores participant-name-only snippets and empty snippets 
         Carbon::setTestNow();
     }
 });
+
+test('claimNextTask exposes has_connect_note and completeTask honors explicit Co-Pilot selected_variant step without skipping', function () {
+    $now = Carbon::parse('2026-12-10 09:30:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    try {
+        $service = new LinkedinOutreachService;
+
+        $campaign = LinkedinCampaign::create([
+            'team_id' => 1,
+            'name' => 'CoPilot Step Parity Campaign',
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'account_key' => 'techfusion_automata',
+            'status' => LinkedinCampaign::STATUS_ACTIVE,
+            'daily_connect_limit' => 50,
+            'daily_dm_limit' => 50,
+            'min_delay_seconds' => 0,
+            'max_delay_seconds' => 0,
+            'active_days' => [1, 2, 3, 4, 5, 6, 7],
+            'active_start_hour' => 0,
+            'active_end_hour' => 23,
+            'timezone' => 'UTC',
+            'sequence_steps' => [
+                ['step' => 1, 'action' => 'connect', 'body' => 'Connect {{first_name}}', 'delay_hours' => 0],
+                ['step' => 2, 'action' => 'dm', 'body' => 'Audit briefing for {{first_name}}', 'delay_hours' => 4],
+                ['step' => 3, 'action' => 'follow_up', 'body' => 'Phase 1 fix sheet for {{first_name}}', 'delay_hours' => 72],
+                ['step' => 4, 'action' => 'follow_up', 'body' => 'Phase 2 tracking guide for {{first_name}}', 'delay_hours' => 72],
+            ],
+        ]);
+
+        // Already-connected recipient (connect_sent_at = null) with 1 prior casual DM in thread.
+        $alreadyConnected = LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'linkedin_url' => 'https://www.linkedin.com/in/zak-copilot/',
+            'normalized_linkedin_slug' => 'zak-copilot',
+            'status' => LinkedinCampaignRecipient::STATUS_CONNECTED,
+            'current_step' => 1,
+            'connect_sent_at' => null,
+            'connected_at' => $now->copy()->subDays(2),
+            'next_action_at' => $now->copy()->subMinute(),
+        ]);
+
+        $claimed = $service->claimNextTask(1, 'worker-1', 300, null, 'techfusion_automata', ['linkedin']);
+        expect($claimed)->not->toBeNull()
+            ->and($claimed['has_connect_note'])->toBeFalse();
+
+        // Operator explicitly picks DM 1 (CRM) (step 2) even though 1 prior casual outbound exists.
+        $service->completeTask($alreadyConnected->fresh(), $claimed['lease_token'], [
+            'sent_text' => 'Audit briefing for Zak',
+            'completed_step' => 2,
+            'prior_outbound_count' => 1,
+            'selected_variant' => 'DM 1 (CRM)',
+        ]);
+
+        $alreadyConnected->refresh();
+        expect($alreadyConnected->current_step)->toBe(2)
+            ->and($alreadyConnected->status)->toBe(LinkedinCampaignRecipient::STATUS_IN_SEQUENCE)
+            ->and(LinkedinOutreachEvent::where('linkedin_campaign_recipient_id', $alreadyConnected->id)
+                ->where('action', LinkedinOutreachEvent::ACTION_DM_SENT)
+                ->value('step'))->toBe(2)
+            ->and(LinkedinOutreachMessage::where('linkedin_campaign_recipient_id', $alreadyConnected->id)
+                ->where('source', LinkedinOutreachMessage::SOURCE_WORKER)
+                ->value('step'))->toBe(2);
+
+        // Recipient who DID receive Step 1 connect note exposes has_connect_note=true.
+        $withConnectNote = LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'linkedin_url' => 'https://www.linkedin.com/in/with-note/',
+            'normalized_linkedin_slug' => 'with-note',
+            'status' => LinkedinCampaignRecipient::STATUS_CONNECTED,
+            'current_step' => 1,
+            'connect_sent_at' => $now->copy()->subDays(3),
+            'connected_at' => $now->copy()->subDay(),
+            'next_action_at' => $now->copy()->subMinute(),
+        ]);
+
+        $claimedWithNote = $service->claimNextTask(1, 'worker-1', 300, null, 'techfusion_automata', ['linkedin']);
+        expect($claimedWithNote)->not->toBeNull()
+            ->and($claimedWithNote['recipient_external_id'])->toBe($withConnectNote->external_id)
+            ->and($claimedWithNote['has_connect_note'])->toBeTrue();
+    } finally {
+        Carbon::setTestNow();
+    }
+});

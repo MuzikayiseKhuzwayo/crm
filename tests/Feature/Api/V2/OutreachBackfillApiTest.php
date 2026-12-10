@@ -881,3 +881,32 @@ test('OutreachBackfillService::claimNext reclaims stale leases outside the trans
         ->and($claimed->first()->id)->toBe($stale->id)
         ->and($claimed->first()->status)->toBe(OutreachBackfillCursor::STATUS_IN_PROGRESS);
 });
+
+test('POST outreach/activities/sync in backfill mode without backfill_cursor_id does not create orphan cursors for unmatched handles', function () {
+    $user = bfApiUser(['current_team_id' => 19]);
+    $headers = bfApiHeaders($user);
+
+    $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/outreach/activities/sync', [
+            'platform' => 'linkedin',
+            'account_key' => 'techfusion_automata',
+            'mode' => 'backfill',
+            'reached_thread_start' => true,
+            'conversations' => [
+                [
+                    'platform' => 'linkedin',
+                    'account_key' => 'techfusion_automata',
+                    'handle' => 'acoaaaswbakbeatlywdd8xrnnxzcngevb0ila9k',
+                    'thread_url' => 'https://www.linkedin.com/messaging/thread/new/?recipientUrns=List%28ACoAAASwBakB%29',
+                    'reached_thread_start' => true,
+                    'messages' => [],
+                ],
+            ],
+        ])
+        ->assertOk();
+
+    expect(OutreachBackfillCursor::withoutGlobalScopes()
+        ->where('team_id', 19)
+        ->where('normalized_handle', 'acoaaaswbakbeatlywdd8xrnnxzcngevb0ila9k')
+        ->exists())->toBeFalse();
+});

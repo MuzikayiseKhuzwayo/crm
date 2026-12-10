@@ -301,7 +301,17 @@ class OutreachBackfillService
                 ->first();
         }
 
-        if (! $cursor && $normalizedHandle !== null && $normalizedHandle !== '') {
+        if (
+            ! $cursor
+            && $normalizedHandle !== null
+            && $normalizedHandle !== ''
+            && (
+                ! empty($context['lead_id'])
+                || ! empty($context['person_id'])
+                || ! empty($context['recipient_id'])
+                || $messagesCreatedCount > 0
+            )
+        ) {
             $cursor = OutreachBackfillCursor::create([
                 'team_id' => $teamId,
                 'lead_id' => $context['lead_id'] ?? null,
