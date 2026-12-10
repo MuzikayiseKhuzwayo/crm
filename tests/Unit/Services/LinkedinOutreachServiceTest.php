@@ -2930,3 +2930,76 @@ test('live syncThreadTranscript transitions active recipient to replied and clai
         Carbon::setTestNow();
     }
 });
+
+test('claimNextTask prioritizes due follow-ups (in_sequence) ahead of first DMs (connected) and new connects (queued)', function () {
+    $now = Carbon::parse('2026-12-10 15:00:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    try {
+        $campaign = LinkedinCampaign::create([
+            'team_id' => 1,
+            'name' => 'Priority Ordering Campaign',
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'account_key' => 'default',
+            'status' => LinkedinCampaign::STATUS_ACTIVE,
+            'min_delay_seconds' => 0,
+            'max_delay_seconds' => 0,
+            'active_days' => [1, 2, 3, 4, 5, 6, 7],
+            'active_start_hour' => 0,
+            'active_end_hour' => 23,
+            'timezone' => 'UTC',
+            'sequence_steps' => [
+                ['step' => 1, 'action' => 'connect', 'body' => 'Connect', 'delay_hours' => 0],
+                ['step' => 2, 'action' => 'dm', 'body' => 'DM 1', 'delay_hours' => 4],
+                ['step' => 3, 'action' => 'follow_up', 'body' => 'DM 2', 'delay_hours' => 72],
+            ],
+        ]);
+
+        $queued = LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'linkedin_url' => 'https://www.linkedin.com/in/queued-first',
+            'normalized_linkedin_slug' => 'queued-first',
+            'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+            'current_step' => 0,
+            'next_action_at' => $now->copy()->subHours(5),
+        ]);
+
+        $connected = LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'linkedin_url' => 'https://www.linkedin.com/in/connected-dm1',
+            'normalized_linkedin_slug' => 'connected-dm1',
+            'status' => LinkedinCampaignRecipient::STATUS_CONNECTED,
+            'current_step' => 1,
+            'connect_sent_at' => $now->copy()->subDay(),
+            'connected_at' => $now->copy()->subHours(5),
+            'next_action_at' => $now->copy()->subHour(),
+        ]);
+
+        $followUp = LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'linkedin_url' => 'https://www.linkedin.com/in/followup-dm2',
+            'normalized_linkedin_slug' => 'followup-dm2',
+            'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+            'current_step' => 2,
+            'connect_sent_at' => $now->copy()->subDays(5),
+            'connected_at' => $now->copy()->subDays(4),
+            'last_dm_sent_at' => $now->copy()->subDays(3),
+            'next_action_at' => $now->copy()->subMinutes(10),
+        ]);
+
+        $service = new LinkedinOutreachService;
+
+        $first = $service->claimNextTask(1, 'w-1');
+        $second = $service->claimNextTask(1, 'w-2');
+        $third = $service->claimNextTask(1, 'w-3');
+
+        expect($first['recipient_external_id'])->toBe($followUp->external_id)
+            ->and($second['recipient_external_id'])->toBe($connected->external_id)
+            ->and($third['recipient_external_id'])->toBe($queued->external_id);
+    } finally {
+        Carbon::setTestNow();
+    }
+});

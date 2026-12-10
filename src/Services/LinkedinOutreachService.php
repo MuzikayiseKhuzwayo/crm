@@ -535,7 +535,7 @@ class LinkedinOutreachService
 
             $candidatesQuery
                 ->orderByRaw('CASE WHEN attempt_count = 0 THEN 0 ELSE 1 END')
-                ->orderByRaw("CASE status WHEN 'connected' THEN 1 WHEN 'in_sequence' THEN 2 WHEN 'queued' THEN 3 ELSE 4 END")
+                ->orderByRaw("CASE status WHEN 'in_sequence' THEN 1 WHEN 'connected' THEN 2 WHEN 'queued' THEN 3 ELSE 4 END")
                 ->orderByRaw('CASE WHEN next_action_at IS NULL THEN 1 ELSE 0 END')
                 ->orderBy('next_action_at', 'asc')
                 ->orderBy('created_at', 'asc')
