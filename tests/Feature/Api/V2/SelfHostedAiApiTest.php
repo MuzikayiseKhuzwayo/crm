@@ -7,6 +7,8 @@ use VentureDrake\LaravelCrm\Models\LeadStatus;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\Person;
+use VentureDrake\LaravelCrm\Services\Ai\OutreachLlmClient;
+use VentureDrake\LaravelCrm\Services\OutreachCommentDrafter;
 use VentureDrake\LaravelCrm\Tests\Stubs\User;
 
 function selfHostedAiTestUser(): User
@@ -236,4 +238,63 @@ test('GET /crm/api/v2/system/health reports unreachable self_hosted_ai when loca
             'reachable' => false,
             'latency_ms' => null,
         ]);
+});
+
+test('OutreachCommentDrafter allows >=60s timeout for queued local_openai requests and varies IG/FB fallback across posts', function () {
+    config()->set('laravel-crm.outreach_ai', [
+        'provider' => 'local_openai',
+        'api_key' => '',
+        'model' => 'Qwen3-4B-Instruct-2507-Q4_0',
+        'base_url' => 'http://127.0.0.1:8080/v1',
+        'timeout_seconds' => 30,
+    ]);
+
+    $campaign = LinkedinCampaign::create([
+        'name' => 'IG Warmup Timeout Guard',
+        'platform' => LinkedinCampaign::PLATFORM_INSTAGRAM,
+        'account_key' => 'techfusion_automata',
+        'brand_persona' => LinkedinCampaign::PERSONA_TECHFUSION_AUTOMATA,
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+    ]);
+
+    $recipient = LinkedinCampaignRecipient::create([
+        'linkedin_campaign_id' => $campaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_INSTAGRAM,
+        'linkedin_url' => '',
+        'profile_url' => 'https://www.instagram.com/brightsmile/',
+        'normalized_handle' => 'brightsmile',
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+    ]);
+
+    $capturedOptions = null;
+    $mockClient = Mockery::mock(OutreachLlmClient::class);
+    $mockClient->shouldReceive('isConfigured')->andReturn(true);
+    $mockClient->shouldReceive('chatText')
+        ->once()
+        ->andReturnUsing(function (string $system, string $user, array $options) use (&$capturedOptions): ?string {
+            $capturedOptions = $options;
+
+            return 'Love seeing those smile transformations!';
+        });
+
+    $drafter = new OutreachCommentDrafter($mockClient);
+    $live = $drafter->draft($recipient, 'instagram', 'Full arch smiles in 24h', 'Bright Smile', 'https://www.instagram.com/p/abc1/');
+
+    expect($live['source'])->toBe('live')
+        ->and($capturedOptions['timeout_seconds'])->toBeGreaterThanOrEqual(60)
+        ->and($capturedOptions['max_tokens'])->toBeLessThanOrEqual(80);
+
+    // When local_openai fails across distinct posts, fallback should vary rather than repeat one string.
+    $failingClient = Mockery::mock(OutreachLlmClient::class);
+    $failingClient->shouldReceive('isConfigured')->andReturn(false);
+    $fallbackDrafter = new OutreachCommentDrafter($failingClient);
+
+    $drafts = collect([
+        ['url' => 'https://www.instagram.com/p/post-1/', 'text' => 'Dental implants in 24h!'],
+        ['url' => 'https://www.instagram.com/p/post-2/', 'text' => 'Happy Friday from the clinic!'],
+        ['url' => 'https://www.instagram.com/p/post-3/', 'text' => 'Free whitening consultation this week.'],
+        ['url' => 'https://www.instagram.com/p/post-4/', 'text' => 'Meet Dr Smith our lead prosthodontist.'],
+    ])->map(fn (array $p) => $fallbackDrafter->draft($recipient, 'instagram', $p['text'], 'Bright Smile', $p['url'])['draft']);
+
+    expect($drafts->unique()->count())->toBeGreaterThan(1);
 });

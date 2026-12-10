@@ -47,12 +47,18 @@ class OutreachCommentDrafter implements OutreachCommentDrafterInterface
         if ($this->llmClient->isConfigured()) {
             try {
                 $isReplyBridge = str_contains($postText, '[Reply to @');
+                $isShortSocialPlatform = in_array(
+                    $leadContext['platform'],
+                    [LinkedinCampaign::PLATFORM_INSTAGRAM, LinkedinCampaign::PLATFORM_FACEBOOK],
+                    true
+                );
                 $liveDraft = $this->llmClient->chatText(
                     $this->buildSystemPrompt($persona, $leadContext['platform'], $isReplyBridge),
                     $this->buildUserPrompt($postText, $leadContext),
                     [
                         'temperature' => 0.5,
-                        'max_tokens' => 120,
+                        'max_tokens' => $isShortSocialPlatform ? 80 : 120,
+                        'timeout_seconds' => max(60, (int) config('laravel-crm.outreach_ai.timeout_seconds', 30)),
                     ]
                 );
 
@@ -157,7 +163,16 @@ class OutreachCommentDrafter implements OutreachCommentDrafterInterface
     protected function deterministicFallback(string $persona, string $postText, array $leadContext): string
     {
         if (in_array($leadContext['platform'] ?? '', [LinkedinCampaign::PLATFORM_INSTAGRAM, LinkedinCampaign::PLATFORM_FACEBOOK], true)) {
-            return 'Really appreciate you sharing this — great post!';
+            $variants = [
+                'Really appreciate you sharing this — great post!',
+                'Thanks for sharing this update with everyone!',
+                'Love seeing what your team has been sharing lately.',
+                'Great update — appreciate you posting this!',
+            ];
+            $seed = ($leadContext['post_url'] ?? '').'|'.$postText;
+            $index = abs(crc32($seed)) % count($variants);
+
+            return $variants[$index];
         }
 
         $topic = $this->extractTopicPhrase($postText);
