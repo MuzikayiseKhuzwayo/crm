@@ -4,7 +4,10 @@ use Carbon\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
+use Livewire\Livewire;
 use VentureDrake\LaravelCrm\Jobs\SendEmailCampaignRecipient;
+use VentureDrake\LaravelCrm\Livewire\EmailCampaigns\EmailCampaignCreate;
+use VentureDrake\LaravelCrm\Livewire\LinkedinCampaigns\LinkedinCampaignCreate;
 use VentureDrake\LaravelCrm\Models\Email;
 use VentureDrake\LaravelCrm\Models\EmailAccount;
 use VentureDrake\LaravelCrm\Models\EmailCampaign;
@@ -241,4 +244,53 @@ test('outreach email campaigns enroll leads by email, dispatch multi-step sequen
     expect($laterSummary['sent'])->toBe(0);
 
     Carbon::setTestNow();
+});
+
+test('EmailCampaignCreate and LinkedinCampaignCreate Livewire forms persist outreach_campaign_ids, send_email steps, and inbox rotation', function () {
+    $this->actingAsUserWithPermissions([
+        'create crm email-campaigns',
+        'view crm email-campaigns',
+        'create crm linkedin-campaigns',
+        'view crm linkedin-campaigns',
+    ]);
+
+    $existingOutreach = LinkedinCampaign::create([
+        'name' => 'Existing Social Campaign',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'sequence_steps' => [['step' => 1, 'action' => 'connect', 'delay_hours' => 0]],
+    ]);
+
+    Livewire::test(EmailCampaignCreate::class)
+        ->set('name', 'Targeted Outreach Email Blast')
+        ->set('subject', 'Follow up from LinkedIn')
+        ->set('body', '<p>Hello there!</p>')
+        ->set('audience_mode', 'filtered')
+        ->set('outreach_campaign_ids', [$existingOutreach->id])
+        ->call('save')
+        ->assertHasNoErrors();
+
+    $emailCampaign = EmailCampaign::where('name', 'Targeted Outreach Email Blast')->firstOrFail();
+    expect($emailCampaign->audience_filters['outreach_campaign_ids'])->toBe([$existingOutreach->id]);
+
+    Livewire::test(LinkedinCampaignCreate::class)
+        ->set('name', 'Cold Email Sequence UI')
+        ->set('platform', LinkedinCampaign::PLATFORM_EMAIL)
+        ->set('rotation_enabled', true)
+        ->set('sequence_steps', [[
+            'step' => 1,
+            'action' => 'send_email',
+            'delay_hours' => 0,
+            'template_id' => null,
+            'subject' => 'Quick question for {{first_name}}',
+            'body' => 'Hi {{first_name}}, would love to connect.',
+        ]])
+        ->call('save')
+        ->assertHasNoErrors();
+
+    $outreachEmailCampaign = LinkedinCampaign::where('name', 'Cold Email Sequence UI')->firstOrFail();
+    expect($outreachEmailCampaign->platform)->toBe(LinkedinCampaign::PLATFORM_EMAIL);
+    expect($outreachEmailCampaign->rotation_enabled)->toBeTrue();
+    expect($outreachEmailCampaign->sequence_steps[0]['action'])->toBe('send_email');
+    expect($outreachEmailCampaign->sequence_steps[0]['subject'])->toBe('Quick question for {{first_name}}');
 });

@@ -262,4 +262,17 @@ mysql -u "$DB_USER" -p"$DB_PASS" "$DB_NAME" -t -e "SELECT linkedin_campaign_id, 
 grep '/crm/api/v2/outreach/' /var/log/nginx/access.log | tail -n 25
 ```
 
+### Production Verification (`crm-prod-server`)
+- **Nginx vhost:** `/etc/nginx/sites-available/default`
+- **Canonical HTTPS domain:** `https://crm.techfusion-alchemy.xyz` (login: `/crm/login`)
+- **Single-shot health probe (PowerShell base64 SSH):**
+```powershell
+$s = @'
+curl -ksS -o /dev/null -w "LOGIN=%{http_code}\n" --resolve crm.techfusion-alchemy.xyz:443:127.0.0.1 https://crm.techfusion-alchemy.xyz/crm/login
+curl -ksS -o /dev/null -w "EMAIL=%{http_code}\n" --resolve crm.techfusion-alchemy.xyz:443:127.0.0.1 https://crm.techfusion-alchemy.xyz/crm/email-campaigns
+curl -ksS -o /dev/null -w "SMS=%{http_code}\n" --resolve crm.techfusion-alchemy.xyz:443:127.0.0.1 https://crm.techfusion-alchemy.xyz/crm/sms-campaigns
+curl -ksS -o /dev/null -w "OUTREACH=%{http_code}\n" --resolve crm.techfusion-alchemy.xyz:443:127.0.0.1 https://crm.techfusion-alchemy.xyz/crm/linkedin-campaigns
+'@; $b = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($s)); ssh crm-prod-server "echo $b | base64 -d | bash"
+```
+
 

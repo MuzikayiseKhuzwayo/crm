@@ -1,9 +1,14 @@
 <?php
 
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
+use Livewire\Livewire;
 use VentureDrake\LaravelCrm\Jobs\SendSmsCampaignRecipient;
+use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\Sms\SmsProviderConnect;
+use VentureDrake\LaravelCrm\Livewire\SmsCampaigns\SmsCampaignCreate;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\Phone;
+use VentureDrake\LaravelCrm\Models\Setting;
 use VentureDrake\LaravelCrm\Models\SmsCampaign;
 use VentureDrake\LaravelCrm\Models\SmsCampaignRecipient;
 use VentureDrake\LaravelCrm\Services\SettingService;
@@ -154,4 +159,51 @@ test('SendSmsCampaignRecipient respects per-campaign WhatsApp driver override ov
     expect($recipient->status)->toBe('sent');
     expect($recipient->provider)->toBe(SmsManager::DRIVER_WHATSAPP_CLOUD);
     expect($recipient->provider_message_id)->toBe('wamid.campaign.1');
+});
+
+test('SmsCampaignCreate and SmsProviderConnect Livewire forms persist WhatsApp driver, presets, and encrypted token', function () {
+    Queue::fake();
+    $this->actingAsUserWithPermissions([
+        'create crm sms-campaigns',
+        'view crm sms-campaigns',
+        'view crm integrations',
+        'edit crm settings',
+    ]);
+
+    Http::fake([
+        'https://graph.facebook.com/v21.0/555444333*' => Http::response([
+            'verified_name' => 'Techfusion WhatsApp',
+            'display_phone_number' => '+27 82 555 4444',
+            'quality_rating' => 'GREEN',
+        ], 200),
+    ]);
+
+    Livewire::test(SmsProviderConnect::class)
+        ->call('applyWhatsAppWebhookPreset', 'evolution')
+        ->assertSet('driver', SmsManager::DRIVER_CUSTOM_HTTP)
+        ->assertSet('custom_http_message_id_path', 'key.id')
+        ->set('driver', SmsManager::DRIVER_WHATSAPP_CLOUD)
+        ->set('whatsapp_cloud_phone_number_id', '555444333')
+        ->set('whatsapp_cloud_access_token_input', 'EAAG_SECRET_TOKEN_7788')
+        ->set('whatsapp_cloud_template_name', 'outreach_intro')
+        ->call('save')
+        ->assertHasNoErrors()
+        ->assertSet('whatsapp_cloud_access_token_input', null)
+        ->assertSet('has_whatsapp_cloud_access_token', true)
+        ->assertSet('whatsapp_cloud_access_token_mask', '••••••••7788')
+        ->assertSet('verified', true);
+
+    $rawToken = Setting::where('name', 'sms_whatsapp_cloud_access_token')->value('value');
+    expect($rawToken)->toStartWith(SettingService::ENCRYPTED_PREFIX);
+    expect($rawToken)->not->toContain('EAAG_SECRET_TOKEN_7788');
+
+    Livewire::test(SmsCampaignCreate::class)
+        ->set('name', 'WhatsApp UI Launch')
+        ->set('driver', SmsManager::DRIVER_WHATSAPP_CLOUD)
+        ->set('body', 'Hello from WhatsApp UI!')
+        ->call('save')
+        ->assertHasNoErrors();
+
+    $campaign = SmsCampaign::where('name', 'WhatsApp UI Launch')->firstOrFail();
+    expect($campaign->driver)->toBe(SmsManager::DRIVER_WHATSAPP_CLOUD);
 });
