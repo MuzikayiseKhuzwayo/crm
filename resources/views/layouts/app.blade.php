@@ -174,6 +174,7 @@
 
                 @hasemailmarketingenabled
                     @can('view crm email-campaigns')
+                        <x-mary-menu-item title="Channels" icon="o-signal" link="{{ url(route('laravel-crm.channels.index')) }}" />
                         <x-mary-menu-item title="{{ ucfirst(__('laravel-crm::lang.email')) }}" icon="fas.envelope" link="{{ url(route('laravel-crm.email-campaigns.index')) }}" />
                     @endcan
                 @endhasemailmarketingenabled

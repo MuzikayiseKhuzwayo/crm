@@ -3,6 +3,7 @@
 namespace VentureDrake\LaravelCrm\Services;
 
 use Carbon\Carbon;
+use VentureDrake\LaravelCrm\Models\ChannelWarmupLog;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachEvent;
@@ -167,7 +168,14 @@ class SocialAccountHealthService
 
         $score = max(0, min(100, $trust['score'] + $velocity['score'] + $engagement['score'] + $friction['score']));
         $status = $this->determineStatus($score, $hasActiveCircuitBreaker, $probationActive);
-        $mode = $existing?->mode ?: SocialAccountHealth::MODE_ADVISORY;
+
+        // Policy (Decision 5A): auto-enforce safe pacing on critical (<50) or active probation,
+        // and restore advisory mode automatically once auto-enforced conditions clear.
+        $shouldAutoEnforce = $score < 50 || $status === SocialAccountHealth::STATUS_CRITICAL || $probationActive;
+        $wasAutoEnforced = (bool) ($existing?->auto_enforced ?? false);
+        $mode = $shouldAutoEnforce
+            ? SocialAccountHealth::MODE_ENFORCED
+            : ($wasAutoEnforced ? SocialAccountHealth::MODE_ADVISORY : ($existing?->mode ?: SocialAccountHealth::MODE_ADVISORY));
 
         $pacingPolicy = $this->buildPacingPolicy(
             $normalizedPlatform,
@@ -176,6 +184,17 @@ class SocialAccountHealthService
             $probationActive,
             $probationUntil
         );
+
+        if ($existing?->warmup_enabled) {
+            $stagePolicy = SocialWarmupService::stagePolicy((int) ($existing->warmup_stage ?: 1));
+            $pacingPolicy['warmup_enabled'] = true;
+            $pacingPolicy['warmup_stage'] = $stagePolicy['stage'];
+            $pacingPolicy['allow_dm'] = $stagePolicy['allow_dm'];
+            $pacingPolicy['daily_cap_percent'] = min(
+                (int) ($pacingPolicy['daily_cap_percent'] ?? 100),
+                $stagePolicy['daily_cap_percent']
+            );
+        }
 
         $recommendations = array_values(array_filter([
             $trust['fix'] ?? null,
@@ -202,6 +221,7 @@ class SocialAccountHealthService
             'score' => $score,
             'status' => $status,
             'mode' => $mode,
+            'auto_enforced' => $shouldAutoEnforce,
             'trust_score' => $trust['score'],
             'velocity_score' => $velocity['score'],
             'engagement_score' => $engagement['score'],
@@ -216,11 +236,29 @@ class SocialAccountHealthService
         if ($existing) {
             $existing->fill($attributes);
             $existing->save();
-
-            return $existing->refresh();
+            $record = $existing->refresh();
+        } else {
+            $record = SocialAccountHealth::create($attributes);
         }
 
-        return SocialAccountHealth::create($attributes);
+        if ($shouldAutoEnforce && ! $wasAutoEnforced) {
+            ChannelWarmupLog::create([
+                'team_id' => $teamId,
+                'channel_type' => ChannelWarmupLog::TYPE_SOCIAL,
+                'channel_id' => $record->id,
+                'action' => ChannelWarmupLog::ACTION_AUTO_ENFORCE,
+                'status' => 'enforced',
+                'metadata' => [
+                    'platform' => $normalizedPlatform,
+                    'account_key' => $normalizedAccountKey,
+                    'score' => $score,
+                    'probation_active' => $probationActive,
+                ],
+                'occurred_at' => $now,
+            ]);
+        }
+
+        return $record;
     }
 
     public function recordIncident(

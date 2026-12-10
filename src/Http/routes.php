@@ -29,7 +29,13 @@ Route::get('dashboard', 'VentureDrake\LaravelCrm\Http\Controllers\DashboardContr
     ->middleware('auth.laravel-crm')
     ->name('laravel-crm.dashboard');
 
-/* Email Accounts */
+/* Channels Hub & Email Accounts */
+
+Route::group(['prefix' => 'channels', 'middleware' => 'auth.laravel-crm'], function () {
+    Route::get('', 'VentureDrake\LaravelCrm\Http\Controllers\ChannelController@index')
+        ->name('laravel-crm.channels.index')
+        ->middleware(['can:viewAny,VentureDrake\LaravelCrm\Models\EmailAccount']);
+});
 
 Route::group(['prefix' => 'email-accounts', 'middleware' => 'auth.laravel-crm'], function () {
     Route::get('', 'VentureDrake\LaravelCrm\Http\Controllers\EmailAccountController@index')

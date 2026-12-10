@@ -1,6 +1,3 @@
-<x-crm::app-layout title="{{ ucfirst(__('laravel-crm::lang.email_accounts')) }}">
-    <livewire:crm-email-account-index />
-    <div class="crm-content pt-0">
-        <livewire:crm-channel-health-panel />
-    </div>
+<x-crm::app-layout title="Channels & Reputation">
+    <livewire:crm-channel-hub />
 </x-crm::app-layout>

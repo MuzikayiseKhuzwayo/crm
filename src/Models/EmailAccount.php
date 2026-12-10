@@ -42,6 +42,9 @@ class EmailAccount extends Model
         'warmup_start_limit' => 5,
         'warmup_daily_increment' => 5,
         'warmup_max_limit' => 50,
+        'cross_warmup_enabled' => false,
+        'cross_warmup_daily_target' => 5,
+        'cross_warmup_sent_today' => 0,
         'min_delay_seconds' => 30,
         'max_delay_seconds' => 120,
         'consecutive_failures' => 0,
@@ -60,6 +63,10 @@ class EmailAccount extends Model
         'warmup_start_limit' => 'integer',
         'warmup_daily_increment' => 'integer',
         'warmup_max_limit' => 'integer',
+        'cross_warmup_enabled' => 'boolean',
+        'cross_warmup_daily_target' => 'integer',
+        'cross_warmup_sent_today' => 'integer',
+        'cross_warmup_sent_date' => 'date',
         'min_delay_seconds' => 'integer',
         'max_delay_seconds' => 'integer',
         'consecutive_failures' => 'integer',
@@ -78,6 +85,11 @@ class EmailAccount extends Model
     public function ownerUser()
     {
         return $this->belongsTo(User::class, 'user_owner_id');
+    }
+
+    public function channelIdentity()
+    {
+        return $this->belongsTo(ChannelIdentity::class, 'channel_identity_id');
     }
 
     public function campaigns()

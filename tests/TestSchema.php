@@ -1211,10 +1211,48 @@ class TestSchema
             $table->timestamps();
         });
 
+        Schema::create($prefix.'channel_identities', function (Blueprint $table) {
+            $table->bigIncrements('id');
+            $table->string('external_id')->index();
+            $table->unsignedBigInteger('team_id')->nullable()->index();
+            $table->string('slug', 64)->index();
+            $table->string('name');
+            $table->unsignedBigInteger('brand_voice_id')->nullable()->index();
+            $table->unsignedTinyInteger('composite_score')->default(100);
+            $table->string('reputation_tier', 24)->default('building')->index();
+            $table->string('status', 16)->default('healthy')->index();
+            $table->boolean('has_critical_spillover')->default(false);
+            $table->boolean('public_proof_enabled')->default(false)->index();
+            $table->string('signing_secret', 128)->nullable();
+            $table->json('metadata')->nullable();
+            $table->timestamp('last_scored_at')->nullable();
+            $table->unsignedBigInteger('user_owner_id')->nullable();
+            $table->unsignedBigInteger('user_created_id')->nullable();
+            $table->unsignedBigInteger('user_updated_id')->nullable();
+            $table->timestamps();
+            $table->softDeletes();
+        });
+
+        Schema::create($prefix.'channel_warmup_logs', function (Blueprint $table) {
+            $table->bigIncrements('id');
+            $table->string('external_id')->index();
+            $table->unsignedBigInteger('team_id')->nullable()->index();
+            $table->string('channel_type', 16)->index();
+            $table->unsignedBigInteger('channel_id')->index();
+            $table->unsignedBigInteger('peer_account_id')->nullable();
+            $table->string('action', 32)->index();
+            $table->string('message_id', 255)->nullable()->index();
+            $table->string('status', 24)->default('sent');
+            $table->json('metadata')->nullable();
+            $table->timestamp('occurred_at')->nullable()->index();
+            $table->timestamps();
+        });
+
         Schema::create($prefix.'email_accounts', function (Blueprint $table) {
             $table->bigIncrements('id');
             $table->string('external_id')->index();
             $table->unsignedBigInteger('team_id')->nullable()->index();
+            $table->unsignedBigInteger('channel_identity_id')->nullable()->index();
             $table->unsignedBigInteger('user_owner_id')->nullable()->index();
             $table->unsignedBigInteger('user_created_id')->nullable();
             $table->unsignedBigInteger('user_updated_id')->nullable();
@@ -1233,6 +1271,10 @@ class TestSchema
             $table->unsignedInteger('warmup_start_limit')->default(5);
             $table->unsignedInteger('warmup_daily_increment')->default(5);
             $table->unsignedInteger('warmup_max_limit')->default(50);
+            $table->boolean('cross_warmup_enabled')->default(false);
+            $table->unsignedInteger('cross_warmup_daily_target')->default(5);
+            $table->unsignedInteger('cross_warmup_sent_today')->default(0);
+            $table->date('cross_warmup_sent_date')->nullable();
             $table->unsignedInteger('min_delay_seconds')->default(30);
             $table->unsignedInteger('max_delay_seconds')->default(120);
             $table->unsignedInteger('consecutive_failures')->default(0);
@@ -1251,6 +1293,7 @@ class TestSchema
             $table->bigIncrements('id');
             $table->string('external_id')->index();
             $table->unsignedBigInteger('team_id')->nullable()->index();
+            $table->unsignedBigInteger('channel_identity_id')->nullable()->index();
             $table->string('domain')->index();
             $table->string('dkim_selector')->nullable();
             $table->unsignedTinyInteger('score')->default(0);
@@ -1269,11 +1312,18 @@ class TestSchema
             $table->bigIncrements('id');
             $table->string('external_id')->index();
             $table->unsignedBigInteger('team_id')->nullable()->index();
+            $table->unsignedBigInteger('channel_identity_id')->nullable()->index();
             $table->string('platform', 16)->index();
             $table->string('account_key', 64)->default('default');
             $table->unsignedTinyInteger('score')->default(100);
             $table->string('status', 16)->default('healthy')->index();
             $table->string('mode', 16)->default('advisory');
+            $table->boolean('warmup_enabled')->default(false);
+            $table->unsignedTinyInteger('warmup_stage')->default(1);
+            $table->timestamp('warmup_started_at')->nullable();
+            $table->unsignedInteger('warmup_daily_cap_override')->nullable();
+            $table->unsignedInteger('warmup_target_cap')->nullable();
+            $table->boolean('auto_enforced')->default(false);
             $table->unsignedTinyInteger('trust_score')->default(35);
             $table->unsignedTinyInteger('velocity_score')->default(25);
             $table->unsignedTinyInteger('engagement_score')->default(25);
@@ -1740,6 +1790,7 @@ class TestSchema
                 $table->unsignedTinyInteger('warmup_cap_percent')->default(40);
                 $table->string('name');
                 $table->string('status')->default('draft')->index();
+                $table->integer('priority')->default(0)->index();
                 $table->json('sequence_steps')->nullable();
                 $table->unsignedInteger('daily_connect_limit')->default(15);
                 $table->unsignedInteger('daily_dm_limit')->default(30);

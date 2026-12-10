@@ -7,6 +7,7 @@ use Closure;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Log;
 use Throwable;
+use VentureDrake\LaravelCrm\Models\ChannelWarmupLog;
 use VentureDrake\LaravelCrm\Models\Email;
 use VentureDrake\LaravelCrm\Models\EmailAccount;
 use VentureDrake\LaravelCrm\Models\Lead;
@@ -195,6 +196,7 @@ class EmailHistoryBackfillService
         $messageId = $this->normalizeHeaderValue($headers['message-id'] ?? null);
         $inReplyTo = $this->normalizeHeaderValue($headers['in-reply-to'] ?? null);
         $references = $this->normalizeHeaderValue($headers['references'] ?? null);
+        $isWarmupHeader = trim((string) ($headers['x-crm-warmup'] ?? '')) !== '';
 
         $occurredAt = $this->parseRfc5322Date($headers['date'] ?? null);
 
@@ -210,6 +212,7 @@ class EmailHistoryBackfillService
             'message_id' => $messageId,
             'in_reply_to' => $inReplyTo,
             'references' => $references,
+            'is_warmup' => $isWarmupHeader,
             'subject' => trim($subject),
             'from_email' => $fromParsed[0]['email'] ?? null,
             'from_name' => $fromParsed[0]['name'] ?? null,
@@ -279,6 +282,10 @@ class EmailHistoryBackfillService
      */
     protected function ingestParsedMessage(array $parsed, array $mailbox, bool $dryRun): string
     {
+        if (! empty($parsed['is_warmup']) || $this->isKnownWarmupMessage($parsed)) {
+            return 'skipped';
+        }
+
         $ownEmail = strtolower(trim((string) ($mailbox['email'] ?? $mailbox['username'] ?? '')));
         $ownDomain = $this->extractDomain($ownEmail);
 
@@ -960,5 +967,25 @@ class EmailHistoryBackfillService
         $text = html_entity_decode(strip_tags($text), ENT_QUOTES | ENT_HTML5, 'UTF-8');
 
         return trim($text);
+    }
+
+    /**
+     * @param  array<string, mixed>  $parsed
+     */
+    protected function isKnownWarmupMessage(array $parsed): bool
+    {
+        $candidates = array_values(array_filter([
+            trim((string) ($parsed['message_id'] ?? '')),
+            trim((string) ($parsed['in_reply_to'] ?? '')),
+        ]));
+
+        if ($candidates === []) {
+            return false;
+        }
+
+        return ChannelWarmupLog::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->where('channel_type', ChannelWarmupLog::TYPE_EMAIL)
+            ->whereIn('message_id', $candidates)
+            ->exists();
     }
 }

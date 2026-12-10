@@ -48,3 +48,13 @@ Route::group(['prefix' => 'p/assets'], function () {
         ->middleware('throttle:120,1')
         ->name('laravel-crm.portal.outreach-assets.events');
 });
+
+Route::group(['prefix' => 'p/identity'], function () {
+    Route::get('{slug}.json', 'VentureDrake\LaravelCrm\Http\Controllers\Portal\IdentityProofController@json')
+        ->middleware('throttle:60,1')
+        ->name('laravel-crm.identity-proof.json');
+
+    Route::get('{slug}', 'VentureDrake\LaravelCrm\Http\Controllers\Portal\IdentityProofController@show')
+        ->middleware('throttle:60,1')
+        ->name('laravel-crm.identity-proof.show');
+});

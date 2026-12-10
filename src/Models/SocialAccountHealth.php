@@ -32,6 +32,12 @@ class SocialAccountHealth extends Model
         'velocity_score' => 'integer',
         'engagement_score' => 'integer',
         'friction_score' => 'integer',
+        'warmup_enabled' => 'boolean',
+        'warmup_stage' => 'integer',
+        'warmup_started_at' => 'datetime',
+        'warmup_daily_cap_override' => 'integer',
+        'warmup_target_cap' => 'integer',
+        'auto_enforced' => 'boolean',
         'probation_until' => 'datetime',
         'last_incident_at' => 'datetime',
         'details' => 'array',
@@ -41,6 +47,11 @@ class SocialAccountHealth extends Model
     public function getTable()
     {
         return config('laravel-crm.db_table_prefix').'social_account_healths';
+    }
+
+    public function channelIdentity()
+    {
+        return $this->belongsTo(ChannelIdentity::class, 'channel_identity_id');
     }
 
     public function isProbationActive(): bool

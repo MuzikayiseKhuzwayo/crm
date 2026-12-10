@@ -6,6 +6,7 @@
         <x-slot:actions>
             <x-mary-select wire:model.live="platform" :options="$platforms" placeholder="All Platforms" placeholder-value="" />
             <x-mary-select wire:model.live="status" :options="$statuses" placeholder="{{ ucfirst(__('laravel-crm::lang.status')) }}" placeholder-value="" />
+            <x-mary-button label="Channel Health" link="{{ route('laravel-crm.channels.index') }}" icon="o-shield-check" class="btn-outline" responsive />
             <x-mary-button label="Analytics" link="{{ route('laravel-crm.outreach-analytics.index') }}" icon="o-chart-bar" class="btn-outline" responsive />
             <x-mary-button label="Connect Extension" wire:click="$set('showTokenModal', true)" icon="o-key" class="btn-outline" responsive />
             <x-mary-button label="Scheduled Posts" link="{{ route('laravel-crm.outreach-posts.index') }}" icon="o-calendar-days" class="btn-outline" responsive />
@@ -101,6 +102,184 @@
     {{-- Live Outreach Conversion & Booking Analytics Strip --}}
     <livewire:crm-outreach-analytics :compact="true" />
 
+    {{-- Tackle Next — Overdue Task Priority Queue --}}
+    <section
+        data-slot="tackle-next-queue"
+        aria-labelledby="tackle-next-heading"
+        class="mb-5 rounded-box border border-base-300 bg-base-100"
+    >
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-base-200 px-4 py-3">
+            <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                    <h2 id="tackle-next-heading" class="text-base font-semibold text-base-content">
+                        Tackle Next
+                    </h2>
+                    @if($overdueSummary['total_overdue_tasks'] > 0)
+                        <span class="badge badge-error badge-sm text-white tabular-nums font-medium">
+                            {{ number_format($overdueSummary['total_overdue_tasks']) }} overdue {{ \Illuminate\Support\Str::plural('task', $overdueSummary['total_overdue_tasks']) }}
+                        </span>
+                    @else
+                        <span class="badge badge-success badge-sm text-white font-medium">
+                            Backlog clear
+                        </span>
+                    @endif
+                    <span class="text-xs text-base-content/70 tabular-nums">
+                        {{ number_format($overdueSummary['enrolled_overdue_tasks']) }} in {{ $overdueSummary['campaigns_with_overdue'] }} {{ \Illuminate\Support\Str::plural('campaign', $overdueSummary['campaigns_with_overdue']) }}
+                    </span>
+                    @if($overdueSummary['unenrolled_overdue_tasks'] > 0)
+                        <a
+                            href="{{ route('laravel-crm.tasks.index', ['status' => 'overdue']) }}"
+                            class="text-xs link link-hover text-base-content/70 tabular-nums"
+                        >
+                            · {{ number_format($overdueSummary['unenrolled_overdue_tasks']) }} not yet in a campaign
+                        </a>
+                    @endif
+                </div>
+                <p class="mt-0.5 text-xs text-base-content/65">
+                    Campaigns ranked by overdue CRM tasks. Pushing up moves overdue campaigns and leads to the front of the outreach worker and email dispatch queues.
+                </p>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2" data-slot="tackle-next-controls">
+                <button
+                    type="button"
+                    wire:click="$toggle('onlyOverdue')"
+                    aria-pressed="{{ $onlyOverdue ? 'true' : 'false' }}"
+                    class="btn btn-sm {{ $onlyOverdue ? 'bg-base-content text-base-100 border-base-content hover:bg-base-content/90' : 'btn-outline border-base-300' }}"
+                >
+                    Overdue Only
+                </button>
+                <x-mary-button
+                    label="Push Up by Overdue Tasks"
+                    wire:click="pushUpByOverdueTasks"
+                    icon="o-arrow-trending-up"
+                    class="btn-sm btn-primary text-white"
+                    spinner="pushUpByOverdueTasks"
+                />
+            </div>
+        </div>
+
+        @if($nextUp->isEmpty())
+            <div class="flex min-h-[3.5rem] items-center justify-between px-4 py-3 text-sm text-base-content/70">
+                <span>No overdue CRM tasks are currently linked to active, paused, or draft campaigns.</span>
+                @if($overdueSummary['unenrolled_overdue_tasks'] > 0)
+                    <a href="{{ route('laravel-crm.tasks.index', ['status' => 'overdue']) }}" class="btn btn-xs btn-outline">
+                        Review Overdue Tasks
+                    </a>
+                @endif
+            </div>
+        @else
+            <ol class="divide-y divide-base-200" aria-label="Campaigns to tackle next">
+                @foreach($nextUp as $item)
+                    @php
+                        $nextCampaign = $item['campaign'];
+                        $nextPlatformBadge = match ($nextCampaign->effectivePlatform()) {
+                            'skool' => 'badge-secondary text-white',
+                            'x' => 'badge-neutral text-white',
+                            'instagram' => 'badge-accent text-white',
+                            'facebook' => 'badge-info text-white',
+                            'email' => 'badge-warning text-warning-content',
+                            default => 'badge-primary text-white',
+                        };
+                        $nextStatusBadge = match ($nextCampaign->status) {
+                            \VentureDrake\LaravelCrm\Models\LinkedinCampaign::STATUS_ACTIVE => 'badge-success text-white',
+                            \VentureDrake\LaravelCrm\Models\LinkedinCampaign::STATUS_PAUSED => 'badge-warning text-warning-content',
+                            \VentureDrake\LaravelCrm\Models\LinkedinCampaign::STATUS_CIRCUIT_BROKEN => 'badge-error text-white',
+                            default => 'badge-neutral text-white',
+                        };
+                    @endphp
+                    <li class="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
+                        <div class="flex min-w-0 items-center gap-3">
+                            <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-base-300 bg-base-200 text-xs font-semibold tabular-nums text-base-content">
+                                #{{ $item['rank'] }}
+                            </span>
+                            <div class="min-w-0">
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                    <a href="{{ route('laravel-crm.linkedin-campaigns.show', $nextCampaign) }}" class="truncate font-medium link link-hover text-base-content">
+                                        {{ $nextCampaign->name }}
+                                    </a>
+                                    <x-mary-badge :value="strtoupper($nextCampaign->effectivePlatform())" :class="'badge-xs '.$nextPlatformBadge" />
+                                    <x-mary-badge :value="ucfirst(str_replace('_', ' ', $nextCampaign->status))" :class="'badge-xs '.$nextStatusBadge" />
+                                    @if((int) $nextCampaign->priority > 0)
+                                        <span class="badge badge-xs badge-outline border-primary text-primary tabular-nums font-medium">
+                                            Priority {{ $nextCampaign->priority }}
+                                        </span>
+                                    @endif
+                                </div>
+                                <div class="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-base-content/70 tabular-nums">
+                                    <span class="font-semibold text-error">
+                                        {{ number_format($item['overdue_tasks_count']) }} overdue {{ \Illuminate\Support\Str::plural('task', $item['overdue_tasks_count']) }}
+                                    </span>
+                                    <span>
+                                        {{ number_format($item['actionable_overdue_count']) }} actionable {{ \Illuminate\Support\Str::plural('lead', $item['actionable_overdue_count']) }}
+                                    </span>
+                                    <span>
+                                        {{ number_format($item['due_now_overdue_count']) }} ready now
+                                    </span>
+                                    @if($item['oldest_overdue_at'])
+                                        <span>
+                                            Oldest due {{ $item['oldest_overdue_at']->diffForHumans() }}
+                                        </span>
+                                    @endif
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="flex shrink-0 items-center gap-2">
+                            @if($item['recommended_action'] === 'activate')
+                                @can('update', $nextCampaign)
+                                    <x-mary-button
+                                        wire:click="toggleStatus({{ $nextCampaign->id }})"
+                                        label="Activate"
+                                        icon="o-play"
+                                        aria-label="Activate {{ $nextCampaign->name }}"
+                                        class="btn-xs btn-success text-white"
+                                        spinner="toggleStatus({{ $nextCampaign->id }})"
+                                    />
+                                @endcan
+                            @elseif($item['recommended_action'] === 'reset_circuit_breaker')
+                                @can('update', $nextCampaign)
+                                    <x-mary-button
+                                        wire:click="resetCircuitBreaker(true)"
+                                        label="Reset & Resume"
+                                        icon="o-shield-exclamation"
+                                        aria-label="Reset circuit breaker for {{ $nextCampaign->name }}"
+                                        class="btn-xs btn-error text-white"
+                                        spinner="resetCircuitBreaker"
+                                    />
+                                @endcan
+                            @elseif($item['recommended_action'] === 'boost')
+                                @can('update', $nextCampaign)
+                                    <x-mary-button
+                                        wire:click="boostCampaign({{ $nextCampaign->id }})"
+                                        label="Push Up"
+                                        icon="o-arrow-up-circle"
+                                        aria-label="Push up {{ $nextCampaign->name }}"
+                                        class="btn-xs btn-primary text-white"
+                                        spinner="boostCampaign({{ $nextCampaign->id }})"
+                                    />
+                                @endcan
+                            @else
+                                <span class="badge badge-xs badge-success badge-outline font-medium">
+                                    In Priority Queue
+                                </span>
+                            @endif
+
+                            @can('view', $nextCampaign)
+                                <x-mary-button
+                                    label="Open"
+                                    link="{{ route('laravel-crm.linkedin-campaigns.show', $nextCampaign) }}"
+                                    aria-label="Open {{ $nextCampaign->name }}"
+                                    class="btn-xs btn-outline"
+                                />
+                            @endcan
+                        </div>
+                    </li>
+                @endforeach
+            </ol>
+        @endif
+    </section>
+
     {{-- Campaigns Table --}}
     <x-mary-card shadow>
         <x-mary-table :headers="$headers" :rows="$campaigns" with-pagination :sort-by="$sortBy" class="whitespace-nowrap">
@@ -124,6 +303,7 @@
                         'x' => 'badge-neutral text-white',
                         'instagram' => 'badge-accent text-white',
                         'facebook' => 'badge-info text-white',
+                        'email' => 'badge-warning text-warning-content',
                         default => 'badge-primary text-white',
                     };
                 @endphp
@@ -141,6 +321,32 @@
                     };
                 @endphp
                 <x-mary-badge :value="ucfirst(str_replace('_', ' ', $campaign->status))" :class="$statusBadge" />
+            @endscope
+
+            @scope('cell_overdue_tasks_count', $campaign)
+                @php
+                    $overdueCount = (int) ($campaign->overdue_tasks_count ?? 0);
+                    $oldestAt = ! empty($campaign->oldest_overdue_at) ? \Carbon\Carbon::parse((string) $campaign->oldest_overdue_at) : null;
+                @endphp
+                <div class="flex items-center gap-1.5">
+                    @if($overdueCount > 0)
+                        <span class="badge badge-error badge-sm text-white tabular-nums font-medium">
+                            {{ number_format($overdueCount) }}
+                        </span>
+                    @else
+                        <span class="tabular-nums text-base-content/50">0</span>
+                    @endif
+                    @if((int) $campaign->priority > 0)
+                        <span class="badge badge-outline badge-xs border-primary text-primary tabular-nums" title="Queue Priority">
+                            P{{ $campaign->priority }}
+                        </span>
+                    @endif
+                </div>
+                @if($oldestAt)
+                    <div class="text-xs text-base-content/60">
+                        Oldest {{ $oldestAt->diffForHumans() }}
+                    </div>
+                @endif
             @endscope
 
             @scope('cell_total_recipients', $campaign)
@@ -168,24 +374,35 @@
             @scope('actions', $campaign)
                 <div class="flex gap-1 justify-end items-center">
                     @can('update', $campaign)
+                        @if($campaign->status !== \VentureDrake\LaravelCrm\Models\LinkedinCampaign::STATUS_COMPLETED)
+                            <x-mary-button
+                                wire:click="boostCampaign({{ $campaign->id }})"
+                                icon="o-arrow-up-circle"
+                                aria-label="Push up {{ $campaign->name }}"
+                                class="btn-sm btn-square btn-outline"
+                                spinner="boostCampaign({{ $campaign->id }})"
+                                tooltip="Push up in outreach queue"
+                            />
+                        @endif
                         @if(! $campaign->isCircuitBroken() && $campaign->status !== \VentureDrake\LaravelCrm\Models\LinkedinCampaign::STATUS_COMPLETED)
                             <x-mary-button
                                 wire:click="toggleStatus({{ $campaign->id }})"
                                 :label="$campaign->isActive() ? 'Pause' : 'Activate'"
                                 :icon="$campaign->isActive() ? 'o-pause' : 'o-play'"
+                                aria-label="{{ $campaign->isActive() ? 'Pause' : 'Activate' }} {{ $campaign->name }}"
                                 :class="$campaign->isActive() ? 'btn-sm btn-warning' : 'btn-sm btn-success text-white'"
                                 spinner="toggleStatus({{ $campaign->id }})"
                             />
                         @endif
                     @endcan
                     @can('view', $campaign)
-                        <x-mary-button icon="o-eye" link="{{ route('laravel-crm.linkedin-campaigns.show', $campaign) }}" class="btn-sm btn-square btn-outline" tooltip="Open Campaign Builder" />
+                        <x-mary-button icon="o-eye" link="{{ route('laravel-crm.linkedin-campaigns.show', $campaign) }}" aria-label="Open {{ $campaign->name }}" class="btn-sm btn-square btn-outline" tooltip="Open Campaign Builder" />
                     @endcan
                     @can('update', $campaign)
-                        <x-mary-button icon="o-pencil-square" link="{{ route('laravel-crm.linkedin-campaigns.edit', $campaign) }}" class="btn-sm btn-square btn-outline" tooltip="{{ ucfirst(__('laravel-crm::lang.edit')) }}" />
+                        <x-mary-button icon="o-pencil-square" link="{{ route('laravel-crm.linkedin-campaigns.edit', $campaign) }}" aria-label="Edit {{ $campaign->name }}" class="btn-sm btn-square btn-outline" tooltip="{{ ucfirst(__('laravel-crm::lang.edit')) }}" />
                     @endcan
                     @can('delete', $campaign)
-                        <x-mary-button wire:click="delete({{ $campaign->id }})" wire:confirm="Delete this LinkedIn campaign?" icon="o-trash" class="btn-sm btn-square btn-error text-white" spinner tooltip="{{ ucfirst(__('laravel-crm::lang.delete')) }}" />
+                        <x-mary-button wire:click="delete({{ $campaign->id }})" wire:confirm="Delete this LinkedIn campaign?" icon="o-trash" aria-label="Delete {{ $campaign->name }}" class="btn-sm btn-square btn-error text-white" spinner tooltip="{{ ucfirst(__('laravel-crm::lang.delete')) }}" />
                     @endcan
                 </div>
             @endscope

@@ -35,6 +35,11 @@ class EmailDomainHealth extends Model
         return config('laravel-crm.db_table_prefix').'email_domain_healths';
     }
 
+    public function channelIdentity()
+    {
+        return $this->belongsTo(ChannelIdentity::class, 'channel_identity_id');
+    }
+
     /**
      * @return list<array<string, mixed>>
      */

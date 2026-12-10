@@ -23,8 +23,10 @@ use Illuminate\Support\ServiceProvider;
 use Livewire\Livewire;
 use VentureDrake\LaravelCrm\Console\AnalyzeConversations;
 use VentureDrake\LaravelCrm\Console\BackfillEmailHistory;
+use VentureDrake\LaravelCrm\Console\ChannelWarmupTickCommand;
 use VentureDrake\LaravelCrm\Console\Commands\IssueApiToken;
 use VentureDrake\LaravelCrm\Console\DispatchPreCallTouchpoints;
+use VentureDrake\LaravelCrm\Console\EmailCrossWarmupCommand;
 use VentureDrake\LaravelCrm\Console\EmailHealthCheck;
 use VentureDrake\LaravelCrm\Console\EmailWarmupTick;
 use VentureDrake\LaravelCrm\Console\LaravelCrmAddressTypes;
@@ -137,6 +139,7 @@ use VentureDrake\LaravelCrm\Livewire\BusinessDevelopment\DeriskingPlaybookWidget
 use VentureDrake\LaravelCrm\Livewire\BusinessDevelopment\HandoffGateModal;
 use VentureDrake\LaravelCrm\Livewire\Calls\CallItem;
 use VentureDrake\LaravelCrm\Livewire\Calls\CallRelated;
+use VentureDrake\LaravelCrm\Livewire\Channels\ChannelHub;
 use VentureDrake\LaravelCrm\Livewire\Chat\ChatIndex;
 use VentureDrake\LaravelCrm\Livewire\Chat\ChatShow;
 use VentureDrake\LaravelCrm\Livewire\Dashboard;
@@ -326,6 +329,7 @@ use VentureDrake\LaravelCrm\Livewire\Users\UserInvite;
 use VentureDrake\LaravelCrm\Livewire\Users\UserShow;
 use VentureDrake\LaravelCrm\Models\Activity;
 use VentureDrake\LaravelCrm\Models\Call;
+use VentureDrake\LaravelCrm\Models\ChannelIdentity;
 use VentureDrake\LaravelCrm\Models\ChatConversation;
 use VentureDrake\LaravelCrm\Models\ChatMessage;
 use VentureDrake\LaravelCrm\Models\ChatVisitor;
@@ -393,6 +397,7 @@ use VentureDrake\LaravelCrm\Models\XeroPerson;
 use VentureDrake\LaravelCrm\Models\XeroPurchaseOrder;
 use VentureDrake\LaravelCrm\Observers\ActivityObserver;
 use VentureDrake\LaravelCrm\Observers\CallObserver;
+use VentureDrake\LaravelCrm\Observers\ChannelIdentityObserver;
 use VentureDrake\LaravelCrm\Observers\ChatConversationObserver;
 use VentureDrake\LaravelCrm\Observers\ChatMessageObserver;
 use VentureDrake\LaravelCrm\Observers\ChatVisitorObserver;
@@ -463,6 +468,7 @@ use VentureDrake\LaravelCrm\Observers\XeroPurchaseOrderObserver;
 use VentureDrake\LaravelCrm\Observers\XeroTokenObserver;
 use VentureDrake\LaravelCrm\Policies\ActivityPolicy;
 use VentureDrake\LaravelCrm\Policies\CallPolicy;
+use VentureDrake\LaravelCrm\Policies\ChannelIdentityPolicy;
 use VentureDrake\LaravelCrm\Policies\ChatConversationPolicy;
 use VentureDrake\LaravelCrm\Policies\ChatWidgetPolicy;
 use VentureDrake\LaravelCrm\Policies\ContactPolicy;
@@ -581,6 +587,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
         'VentureDrake\LaravelCrm\Models\ChatConversation' => ChatConversationPolicy::class,
         'VentureDrake\LaravelCrm\Models\ChatWidget' => ChatWidgetPolicy::class,
         'VentureDrake\LaravelCrm\Models\EmailAccount' => EmailAccountPolicy::class,
+        'VentureDrake\LaravelCrm\Models\ChannelIdentity' => ChannelIdentityPolicy::class,
         'VentureDrake\LaravelCrm\Models\EmailDomainHealth' => EmailDomainHealthPolicy::class,
         'VentureDrake\LaravelCrm\Models\SocialAccountHealth' => SocialAccountHealthPolicy::class,
         'VentureDrake\LaravelCrm\Models\EmailCampaign' => EmailCampaignPolicy::class,
@@ -745,6 +752,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
         ChatMessage::observe(ChatMessageObserver::class);
 
         EmailAccount::observe(EmailAccountObserver::class);
+        ChannelIdentity::observe(ChannelIdentityObserver::class);
         EmailDomainHealth::observe(EmailDomainHealthObserver::class);
         SocialAccountHealth::observe(SocialAccountHealthObserver::class);
         EmailCampaign::observe(EmailCampaignObserver::class);
@@ -1010,6 +1018,8 @@ class LaravelCrmServiceProvider extends ServiceProvider
                 SyncCalendars::class,
                 DispatchPreCallTouchpoints::class,
                 EmailHealthCheck::class,
+                EmailCrossWarmupCommand::class,
+                ChannelWarmupTickCommand::class,
                 EmailWarmupTick::class,
                 LaravelCrmSmsCampaignsDispatch::class,
                 LaravelCrmMonitorCheck::class,
@@ -1132,6 +1142,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
 
         // Email Marketing
         Livewire::component('crm-email-account-index', EmailAccountIndex::class);
+        Livewire::component('crm-channel-hub', ChannelHub::class);
         Livewire::component('crm-email-domain-health-panel', EmailDomainHealthPanel::class);
         Livewire::component('crm-channel-health-panel', EmailDomainHealthPanel::class);
         Livewire::component('crm-email-campaign-index', EmailCampaignIndex::class);
@@ -1366,6 +1377,16 @@ class LaravelCrmServiceProvider extends ServiceProvider
 
                 $schedule->command('laravelcrm:email-health-check')
                     ->name('laravelCrmEmailHealthCheck')
+                    ->daily()
+                    ->withoutOverlapping();
+
+                $schedule->command('laravelcrm:email-cross-warmup')
+                    ->name('laravelCrmEmailCrossWarmup')
+                    ->hourly()
+                    ->withoutOverlapping();
+
+                $schedule->command('laravelcrm:channel-warmup-tick')
+                    ->name('laravelCrmChannelWarmupTick')
                     ->daily()
                     ->withoutOverlapping();
 
