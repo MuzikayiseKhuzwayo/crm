@@ -41,13 +41,13 @@
                     @isset($order->person)
                         {{ $order->person->name }}<br />
                     @endisset
-                    @if($address && $address->contact)
+                    @if(! empty($address) && $address->contact)
                         <strong>{{ ucwords(__('laravel-crm::lang.contact')) }}:</strong> {{ $address->contact }}<br />
                     @endif
-                    @if($address && $address->phone)
+                    @if(! empty($address) && $address->phone)
                         <strong>{{ ucwords(__('laravel-crm::lang.phone')) }}:</strong> {{ $address->phone }}<br />
                     @endif
-                    @if($address)
+                    @if(! empty($address))
                         {{ $address->line1 }}<br />
                         @if($address->line2){{ $address->line2 }}<br />@endif
                         @if($address->line3){{ $address->line3 }}<br />@endif

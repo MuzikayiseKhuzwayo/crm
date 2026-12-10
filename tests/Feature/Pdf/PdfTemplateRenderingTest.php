@@ -307,3 +307,33 @@ test('classic template renders the existing pdf.blade.php content via @include p
     $response->assertHeader('Content-Type', 'application/pdf');
     expect(strlen($response->getContent()))->toBeGreaterThan(0);
 });
+
+test('new PDF templates render cleanly when $address and $organization_address are omitted from view data', function () {
+    $newSlugs = ['modern', 'bold', 'compact', 'professional'];
+    $perDocType = [
+        'invoice' => ['invoice' => PdfSampleData::invoice()],
+        'order' => ['order' => PdfSampleData::order()],
+        'purchase-order' => ['purchaseOrder' => PdfSampleData::purchaseOrder()],
+        'quote' => ['quote' => PdfSampleData::quote()],
+    ];
+
+    $minimalCommon = [
+        'dateFormat' => 'M j, Y',
+        'taxName' => 'Tax',
+        'contactDetails' => null,
+        'paymentInstructions' => null,
+        'fromName' => 'Sample Organization',
+        'logo' => null,
+        'email' => null,
+        'phone' => null,
+    ];
+
+    foreach ($perDocType as $docType => $entityData) {
+        foreach ($newSlugs as $slug) {
+            $view = PdfTemplateRegistry::viewFor($docType, $slug);
+            $html = View::make($view, array_merge($minimalCommon, $entityData))->render();
+
+            expect($html)->toContain('Sample product A');
+        }
+    }
+});

@@ -45,7 +45,7 @@
                             {{ $organization_address->city }} {{ $organization_address->state }} {{ $organization_address->postcode }}<br />
                         @endif
                         {{ $organization_address->country }}
-                    @elseif($address)
+                    @elseif(! empty($address))
                         {{ $address->line1 }}<br />
                         @if($address->line2){{ $address->line2 }}<br />@endif
                         @if($address->line3){{ $address->line3 }}<br />@endif

@@ -77,7 +77,7 @@ class PurchaseOrderSend extends Component
 
         $pdfLocation = 'laravel-crm/'.strtolower(class_basename($this->purchaseOrder)).'/'.$this->purchaseOrder->id.'/';
 
-        File::ensureDirectoryExists(storage_path('app/'.$pdfLocation));
+        File::ensureDirectoryExists(storage_path('app/'.$pdfLocation), 0775, true);
 
         $this->pdf = 'app/'.$pdfLocation.'purchase-order-'.strtolower($this->purchaseOrder->purchase_order_id).'.pdf';
 

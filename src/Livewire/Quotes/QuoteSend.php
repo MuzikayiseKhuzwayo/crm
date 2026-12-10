@@ -87,7 +87,7 @@ class QuoteSend extends Component
 
         $pdfLocation = 'laravel-crm/'.strtolower(class_basename($this->quote)).'/'.$this->quote->id.'/';
 
-        File::ensureDirectoryExists(storage_path('app/'.$pdfLocation));
+        File::ensureDirectoryExists(storage_path('app/'.$pdfLocation), 0775, true);
 
         $this->pdf = 'app/'.$pdfLocation.'quote-'.strtolower($this->quote->quote_id).'.pdf';
 

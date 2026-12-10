@@ -79,7 +79,7 @@ class InvoiceSend extends Component
 
         $pdfLocation = 'laravel-crm/'.strtolower(class_basename($this->invoice)).'/'.$this->invoice->id.'/';
 
-        File::ensureDirectoryExists(storage_path('app/'.$pdfLocation));
+        File::ensureDirectoryExists(storage_path('app/'.$pdfLocation), 0775, true);
 
         $this->pdf = 'app/'.$pdfLocation.'invoice-'.strtolower($this->invoice->invoice_id).'.pdf';
 
