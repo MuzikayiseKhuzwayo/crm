@@ -2,6 +2,7 @@
 
 use Illuminate\Support\Facades\Http;
 use Livewire\Livewire;
+use VentureDrake\LaravelCrm\Jobs\ProcessInboundOutreachReplyJob;
 use VentureDrake\LaravelCrm\Livewire\LinkedinCampaigns\LinkedinCampaignCreate;
 use VentureDrake\LaravelCrm\Livewire\LinkedinCampaigns\LinkedinCampaignEdit;
 use VentureDrake\LaravelCrm\Models\Lead;
@@ -13,6 +14,7 @@ use VentureDrake\LaravelCrm\Models\LinkedinOutreachMessage;
 use VentureDrake\LaravelCrm\Models\OutreachReplyDraft;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\Setting;
+use VentureDrake\LaravelCrm\Services\Ai\OutreachLlmClient;
 use VentureDrake\LaravelCrm\Services\OutreachReplyTriageService;
 
 beforeEach(function () {
@@ -511,4 +513,61 @@ test('LinkedinCampaignCreate and LinkedinCampaignEdit persist and update owner-s
 
     expect($campaign->reply_booking_url)->toBe('https://cal.com/muzi/30min-demo')
         ->and($campaign->reply_knowledge_snippet)->toBe('Updated sovereign AI offer with live Numida case study.');
+});
+
+test('ProcessInboundOutreachReplyJob skips separator-only and punctuation-only snippets without creating drafts or alerting Telegram', function () {
+    $fixture = createTriageFixture([], [
+        'platform' => LinkedinCampaign::PLATFORM_FACEBOOK,
+        'linkedin_url' => '',
+        'profile_url' => 'https://www.facebook.com/828556283874126/',
+        'normalized_handle' => '828556283874126',
+    ]);
+
+    Http::fake();
+
+    $triageService = app(OutreachReplyTriageService::class);
+    foreach (['·', '•', '...', '   ', '—'] as $junk) {
+        (new ProcessInboundOutreachReplyJob(
+            $fixture['recipient']->id,
+            $junk
+        ))->handle($triageService);
+    }
+
+    expect(OutreachReplyDraft::count())->toBe(0);
+    Http::assertNothingSent();
+});
+
+test('OutreachReplyTriageService passes at least 120s timeout_seconds to OutreachLlmClient for local CPU inference', function () {
+    config()->set('laravel-crm.outreach_ai.timeout_seconds', 30);
+
+    $capturedOptions = null;
+    $mockClient = Mockery::mock(OutreachLlmClient::class);
+    $mockClient->shouldReceive('chatJson')
+        ->once()
+        ->withArgs(function (string $system, string $user, array $options) use (&$capturedOptions): bool {
+            $capturedOptions = $options;
+
+            return true;
+        })
+        ->andReturn([
+            'intent' => 'INTERESTED',
+            'confidence' => 0.95,
+            'requires_escalation' => false,
+            'draft_text' => 'Happy to share a quick walkthrough.',
+        ]);
+    $mockClient->shouldReceive('model')->andReturn('Qwen3-4B-Instruct-2507-Q4_0');
+
+    Http::fake([
+        'https://api.telegram.org/*' => Http::response(['ok' => true], 200),
+    ]);
+
+    $fixture = createTriageFixture();
+    app()->instance(OutreachLlmClient::class, $mockClient);
+    $service = app(OutreachReplyTriageService::class);
+    $draft = $service->triageInboundReply($fixture['recipient'], 'Yes, please send over the deck.');
+
+    expect($capturedOptions)->toBeArray()
+        ->and($capturedOptions['timeout_seconds'])->toBeGreaterThanOrEqual(120)
+        ->and($draft->intent)->toBe(OutreachReplyDraft::INTENT_INTERESTED)
+        ->and($draft->escalation_reason)->toBeNull();
 });

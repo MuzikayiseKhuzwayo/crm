@@ -161,6 +161,17 @@ class OutreachReplyTriageService
         return max(0.0, min(1.0, $rate));
     }
 
+    public function isSubstantiveInboundText(string $text): bool
+    {
+        $trimmed = trim($text);
+        if ($trimmed === '') {
+            return false;
+        }
+
+        // Reject UI separator dots ("·", "•") and punctuation-only artifacts before LLM triage or Telegram alerts.
+        return preg_match('/[\p{L}\p{N}\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}]/u', $trimmed) === 1;
+    }
+
     /**
      * Triage a new inbound prospect reply, apply deterministic guardrails, persist an
      * OutreachReplyDraft idempotently, and route through Graduated Autonomy.
@@ -593,6 +604,7 @@ PROMPT;
         return $this->llmClient->chatJson($system, $userPrompt, [
             'temperature' => 0.2,
             'max_tokens' => 400,
+            'timeout_seconds' => max(120, (int) config('laravel-crm.outreach_ai.timeout_seconds', 120)),
         ]);
     }
 

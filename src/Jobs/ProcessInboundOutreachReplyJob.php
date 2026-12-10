@@ -28,6 +28,11 @@ class ProcessInboundOutreachReplyJob implements ShouldQueue
 
     public function handle(OutreachReplyTriageService $triageService): void
     {
+        $cleanText = trim($this->inboundText);
+        if (! $triageService->isSubstantiveInboundText($cleanText)) {
+            return;
+        }
+
         $recipient = LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
             ->find($this->recipientId);
 
@@ -35,6 +40,6 @@ class ProcessInboundOutreachReplyJob implements ShouldQueue
             return;
         }
 
-        $triageService->triageInboundReply($recipient, $this->inboundText, $this->inboundMessageHash);
+        $triageService->triageInboundReply($recipient, $cleanText, $this->inboundMessageHash);
     }
 }
