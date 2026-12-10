@@ -6,6 +6,7 @@ use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Livewire\Component;
 use Mary\Traits\Toast;
 use VentureDrake\LaravelCrm\Models\Task;
+use VentureDrake\LaravelCrm\Services\TaskService;
 
 class TaskItem extends Component
 {
@@ -125,7 +126,7 @@ class TaskItem extends Component
     {
         $this->authorize('update', $this->task);
 
-        $taskService = app(\VentureDrake\LaravelCrm\Services\TaskService::class);
+        $taskService = app(TaskService::class);
         $taskService->rebaseDeadline($this->task, $days);
 
         $this->task->refresh();

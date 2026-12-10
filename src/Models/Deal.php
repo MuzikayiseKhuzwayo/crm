@@ -158,4 +158,3 @@ class Deal extends Model
         return $this->belongsTo(PartnerProfile::class, 'partner_id');
     }
 }
-

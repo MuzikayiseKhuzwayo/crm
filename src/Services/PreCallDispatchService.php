@@ -9,10 +9,10 @@ use Illuminate\Support\Facades\Mail;
 use Ramsey\Uuid\Uuid;
 use Symfony\Component\Mime\Email;
 use Throwable;
+use VentureDrake\LaravelCrm\Mail\PreCallTouchpointMail;
 use VentureDrake\LaravelCrm\Models\EmailAccount;
 use VentureDrake\LaravelCrm\Models\PreCallBooking;
 use VentureDrake\LaravelCrm\Models\PreCallTouchpoint;
-use VentureDrake\LaravelCrm\Mail\PreCallTouchpointMail;
 
 class PreCallDispatchService
 {
@@ -61,6 +61,7 @@ class PreCallDispatchService
 
             if ($claimedRows !== 1) {
                 $stats['skipped']++;
+
                 continue;
             }
 
@@ -68,6 +69,7 @@ class PreCallDispatchService
             $touchpoint = $candidate->fresh(['booking.lead', 'booking.emailAccount']);
             if (! $touchpoint || ! $touchpoint->booking) {
                 $stats['skipped']++;
+
                 continue;
             }
 

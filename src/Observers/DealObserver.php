@@ -4,6 +4,7 @@ namespace VentureDrake\LaravelCrm\Observers;
 
 use Ramsey\Uuid\Uuid;
 use VentureDrake\LaravelCrm\Models\Deal;
+use VentureDrake\LaravelCrm\Services\BusinessDevelopment\HandoffGateService;
 use VentureDrake\LaravelCrm\Services\NumberGeneratorService;
 use VentureDrake\LaravelCrm\Services\SettingService;
 
@@ -46,7 +47,7 @@ class DealObserver
     public function created(Deal $deal)
     {
         if (config('laravel-crm.stage_gates_enabled', true)) {
-            app(\VentureDrake\LaravelCrm\Services\BusinessDevelopment\HandoffGateService::class)->initializeDefaultGates($deal);
+            app(HandoffGateService::class)->initializeDefaultGates($deal);
         }
     }
 
@@ -62,7 +63,7 @@ class DealObserver
         }
 
         if (config('laravel-crm.stage_gates_enabled', true) && $deal->isDirty('closed_status') && $deal->closed_status === 'won') {
-            app(\VentureDrake\LaravelCrm\Services\BusinessDevelopment\HandoffGateService::class)->assertCanAdvanceToWon($deal);
+            app(HandoffGateService::class)->assertCanAdvanceToWon($deal);
         }
     }
 

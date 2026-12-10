@@ -71,9 +71,9 @@ class EmailWarmupTick extends Command
             $html = '<p>Hi '.e($recipient->from_name ?: $recipient->name).',</p>'
                 .'<p>Quick automated deliverability check-in from '.e($sender->name).' to keep our sending reputation healthy.</p>'
                 .'<p>Have a great day!</p>';
-            $text = "Hi ".($recipient->from_name ?: $recipient->name).",\n\n"
+            $text = 'Hi '.($recipient->from_name ?: $recipient->name).",\n\n"
                 ."Quick automated deliverability check-in from {$sender->name} to keep our sending reputation healthy.\n\n"
-                ."Have a great day!";
+                .'Have a great day!';
 
             try {
                 $mailer->sendRaw(
