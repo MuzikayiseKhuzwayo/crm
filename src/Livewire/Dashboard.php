@@ -33,6 +33,8 @@ class Dashboard extends Component
 
     public array $dealStatusChart = [];
 
+    protected ?string $resolvedCurrency = null;
+
     public function updatedPeriod(): void
     {
         $this->loadChartData();
@@ -71,7 +73,45 @@ class Dashboard extends Component
 
     public function getCurrency(): string
     {
-        return app('laravel-crm.settings')->get('currency') ?? 'USD';
+        if ($this->resolvedCurrency !== null) {
+            return $this->resolvedCurrency;
+        }
+
+        $counts = [];
+
+        $sources = [
+            Deal::query()->whereNotNull('currency')->where('currency', '!=', ''),
+            Invoice::query()->whereNotNull('currency')->where('currency', '!=', ''),
+            PayPalTransaction::settledIncoming()->whereNotNull('currency')->where('currency', '!=', ''),
+            Quote::query()->whereNotNull('currency')->where('currency', '!=', ''),
+            Order::query()->whereNotNull('currency')->where('currency', '!=', ''),
+        ];
+
+        foreach ($sources as $query) {
+            $rows = $query
+                ->selectRaw('currency, COUNT(*) as total')
+                ->groupBy('currency')
+                ->get();
+
+            foreach ($rows as $row) {
+                $code = strtoupper(trim((string) $row->currency));
+                if ($code !== '') {
+                    $counts[$code] = ($counts[$code] ?? 0) + (int) $row->total;
+                }
+            }
+        }
+
+        if ($counts !== []) {
+            arsort($counts);
+
+            return $this->resolvedCurrency = (string) array_key_first($counts);
+        }
+
+        $configured = app('laravel-crm.settings')->get('currency');
+
+        return $this->resolvedCurrency = (is_string($configured) && trim($configured) !== '')
+            ? strtoupper(trim($configured))
+            : 'USD';
     }
 
     protected function formatMoney(int $amountInCents): string
@@ -538,8 +578,9 @@ class Dashboard extends Component
                 'scales' => [
                     'y' => [
                         'beginAtZero' => true,
-                        'ticks' => [
-                            'callback' => '__CURRENCY_PREFIX__',
+                        'title' => [
+                            'display' => true,
+                            'text' => $this->getCurrency(),
                         ],
                     ],
                 ],
@@ -586,7 +627,13 @@ class Dashboard extends Component
                     'legend' => ['display' => false],
                 ],
                 'scales' => [
-                    'y' => ['beginAtZero' => true],
+                    'y' => [
+                        'beginAtZero' => true,
+                        'title' => [
+                            'display' => true,
+                            'text' => $this->getCurrency(),
+                        ],
+                    ],
                 ],
             ],
         ];

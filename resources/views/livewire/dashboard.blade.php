@@ -340,7 +340,7 @@
                             </div>
                             <div class="text-right">
                                 <div class="font-bold text-sm text-warning">
-                                    {{ money($invoice->amount_due, $invoice->currency) }}
+                                    {{ money($invoice->amount_due, $invoice->currency ?: $this->getCurrency()) }}
                                 </div>
                                 <div class="text-[11px] text-base-content/50">
                                     {{ $invoice->due_date ? 'Due '.$invoice->due_date->format('M j') : 'Unpaid' }}
@@ -393,7 +393,7 @@
                             <div class="text-right">
                                 @if($lead->amount)
                                     <div class="font-bold text-sm">
-                                        {{ money($lead->amount, $lead->currency) }}
+                                        {{ money($lead->amount, $lead->currency ?: $this->getCurrency()) }}
                                     </div>
                                 @endif
                                 <div class="text-[11px] text-base-content/50">
