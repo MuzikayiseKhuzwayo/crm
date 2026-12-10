@@ -25,7 +25,9 @@ class Invoice extends Model
     protected $casts = [
         'issue_date' => 'datetime',
         'due_date' => 'datetime',
+        'sent_at' => 'datetime',
         'fully_paid_at' => 'datetime',
+        'payment_metadata' => 'array',
     ];
 
     protected $searchable = [
@@ -169,6 +171,11 @@ class Invoice extends Model
     public function assignedToUser()
     {
         return $this->belongsTo(User::class, 'user_assigned_id');
+    }
+
+    public function sentByUser()
+    {
+        return $this->belongsTo(User::class, 'sent_by_user_id');
     }
 
     /**

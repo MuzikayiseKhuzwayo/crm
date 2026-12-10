@@ -3,6 +3,7 @@
 namespace VentureDrake\LaravelCrm\Livewire\Invoices;
 
 use Barryvdh\DomPDF\Facade\Pdf;
+use Carbon\Carbon;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Mail;
@@ -10,6 +11,7 @@ use Livewire\Component;
 use Mary\Traits\Toast;
 use VentureDrake\LaravelCrm\Mail\SendInvoice;
 use VentureDrake\LaravelCrm\Models\Invoice;
+use VentureDrake\LaravelCrm\Support\InvoiceActivityLogger;
 use VentureDrake\LaravelCrm\Support\PdfContactDetails;
 use VentureDrake\LaravelCrm\Support\PdfLogo;
 use VentureDrake\LaravelCrm\Support\PdfTemplateRegistry;
@@ -106,6 +108,32 @@ class InvoiceSend extends Component
             'onlineInvoiceLink' => $this->signedUrl,
             'pdf' => $this->pdf,
         ]));
+
+        $sentAt = Carbon::now();
+        $ccEmail = $this->cc ? auth()->user()?->email : null;
+
+        $this->invoice->update([
+            'sent' => 1,
+            'sent_at' => $sentAt,
+            'sent_to' => $this->to,
+            'sent_cc' => $ccEmail,
+            'sent_by_user_id' => auth()->id(),
+        ]);
+
+        InvoiceActivityLogger::logSent(
+            invoice: $this->invoice->fresh(),
+            to: (string) $this->to,
+            subject: $this->subject,
+            cc: $ccEmail,
+            portalUrl: $this->signedUrl,
+            paymentUrl: $this->invoice->payment_url,
+            userId: auth()->id(),
+            userMorphClass: auth()->user()?->getMorphClass(),
+        );
+
+        $this->dispatch('activity-logged');
+        $this->dispatch('note-added');
+        $this->dispatch('refreshInvoice');
 
         $this->success(
             ucfirst(trans('laravel-crm::lang.invoice_sent'))

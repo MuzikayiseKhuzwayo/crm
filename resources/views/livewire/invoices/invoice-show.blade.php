@@ -3,7 +3,7 @@
     <x-crm-header class="mb-5" progress-indicator >
         <x-slot:title>
             {{ $invoice->title }}
-            @if($invoice->sent != 1)
+            @if($invoice->sent == 1)
                 <x-mary-badge value="{{ ucfirst(__('laravel-crm::lang.sent')) }}" class="badge badge-sm badge-success text-white" />
             @endif
             @if($invoice->fully_paid_at)
@@ -130,6 +130,33 @@
                         {{ $invoice->terms }}
                         </span>
                     </div>
+                    @if($invoice->sent_to || $invoice->sent_at)
+                        <div class="flex flex-row gap-5">
+                            <strong>Sent</strong>
+                            <span>
+                                @if($invoice->sent_to)
+                                    {{ $invoice->sent_to }}
+                                @endif
+                                @if($invoice->sent_at)
+                                    ({{ $invoice->sent_at->timezone($timezone)->format(app('laravel-crm.settings')->get('date_format', 'Y-m-d').' H:i') }})
+                                @endif
+                            </span>
+                        </div>
+                    @endif
+                    @if($invoice->payment_url)
+                        <div class="flex flex-row gap-5">
+                            <strong>Payment link</strong>
+                            <span>
+                                <a href="{{ $invoice->payment_url }}" target="_blank" rel="noopener noreferrer" class="link link-hover link-primary break-all">{{ $invoice->payment_url }}</a>
+                            </span>
+                        </div>
+                    @endif
+                    @if($invoice->paypal_capture_id)
+                        <div class="flex flex-row gap-5">
+                            <strong>PayPal transaction</strong>
+                            <span>{{ $invoice->paypal_capture_id }}</span>
+                        </div>
+                    @endif
                     <x-crm-custom-field-values :model="$invoice" />
                 </div>
             </x-mary-card>

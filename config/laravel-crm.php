@@ -480,4 +480,11 @@ return [
         'skip_routine_recurring' => (bool) env('LARAVEL_CRM_CALENDAR_SKIP_ROUTINE_RECURRING', true),
     ],
 
+    'paypal' => [
+        'mode' => env('PAYPAL_MODE', 'live'),
+        'client_id' => env('PAYPAL_CLIENT_ID', ''),
+        'client_secret' => env('PAYPAL_CLIENT_SECRET', ''),
+        'webhook_id' => env('PAYPAL_WEBHOOK_ID', ''),
+    ],
+
 ];

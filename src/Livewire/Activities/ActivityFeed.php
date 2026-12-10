@@ -12,6 +12,7 @@ use VentureDrake\LaravelCrm\Models\Activity;
 use VentureDrake\LaravelCrm\Models\Call;
 use VentureDrake\LaravelCrm\Models\Deal;
 use VentureDrake\LaravelCrm\Models\File;
+use VentureDrake\LaravelCrm\Models\Invoice;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\Lunch;
 use VentureDrake\LaravelCrm\Models\Meeting;
@@ -99,6 +100,7 @@ class ActivityFeed extends Component
             ['id' => Deal::class, 'name' => 'Deals'],
             ['id' => Person::class, 'name' => 'People'],
             ['id' => Organization::class, 'name' => 'Organizations'],
+            ['id' => Invoice::class, 'name' => 'Invoices'],
             ['id' => Task::class, 'name' => 'Tasks'],
         ];
     }

@@ -92,6 +92,13 @@
                 <x-mary-datetime wire:model="due_date" label="{{ ucfirst(__('laravel-crm::lang.due_date')) }}" />
             </div>
             <x-mary-textarea wire:model="terms" label="{{ ucfirst(__('laravel-crm::lang.terms')) }}" rows="5" />
+            <x-mary-input
+                wire:model="payment_url"
+                type="url"
+                label="Payment link (optional)"
+                placeholder="https://www.paypal.com/ncp/payment/..."
+                hint="Leave blank to use dynamic PayPal checkout automatically."
+            />
             <x-mary-select label="{{ ucfirst(__('laravel-crm::lang.template')) }}" wire:model="pdf_template" :options="$this->pdfTemplateOptions()" :placeholder="$this->pdfTemplateDefaultLabel()" placeholder-value="" />
         </div>
     </x-mary-card>

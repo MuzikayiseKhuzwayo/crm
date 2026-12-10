@@ -67,6 +67,7 @@ use VentureDrake\LaravelCrm\Contracts\DnsResolverInterface;
 use VentureDrake\LaravelCrm\Contracts\OutreachCommentDrafterInterface;
 use VentureDrake\LaravelCrm\Contracts\SmsGatewayInterface;
 use VentureDrake\LaravelCrm\Http\Controllers\AgentTelegramWebhookController;
+use VentureDrake\LaravelCrm\Http\Controllers\Portal\PayPalWebhookController;
 use VentureDrake\LaravelCrm\Http\Livewire\Components\LiveCall;
 use VentureDrake\LaravelCrm\Http\Livewire\Components\LiveFile;
 use VentureDrake\LaravelCrm\Http\Livewire\Components\LiveLunch;
@@ -337,7 +338,6 @@ use VentureDrake\LaravelCrm\Models\EmailAccount;
 use VentureDrake\LaravelCrm\Models\EmailCampaign;
 use VentureDrake\LaravelCrm\Models\EmailCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\EmailDomainHealth;
-use VentureDrake\LaravelCrm\Models\SocialAccountHealth;
 use VentureDrake\LaravelCrm\Models\EmailTemplate;
 use VentureDrake\LaravelCrm\Models\Feature;
 use VentureDrake\LaravelCrm\Models\FeatureComment;
@@ -381,6 +381,7 @@ use VentureDrake\LaravelCrm\Models\Setting;
 use VentureDrake\LaravelCrm\Models\SmsCampaign;
 use VentureDrake\LaravelCrm\Models\SmsCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\SmsTemplate;
+use VentureDrake\LaravelCrm\Models\SocialAccountHealth;
 use VentureDrake\LaravelCrm\Models\Task;
 use VentureDrake\LaravelCrm\Models\UserInvitation;
 use VentureDrake\LaravelCrm\Models\XeroContact;
@@ -403,7 +404,6 @@ use VentureDrake\LaravelCrm\Observers\EmailAccountObserver;
 use VentureDrake\LaravelCrm\Observers\EmailCampaignObserver;
 use VentureDrake\LaravelCrm\Observers\EmailCampaignRecipientObserver;
 use VentureDrake\LaravelCrm\Observers\EmailDomainHealthObserver;
-use VentureDrake\LaravelCrm\Observers\SocialAccountHealthObserver;
 use VentureDrake\LaravelCrm\Observers\EmailObserver;
 use VentureDrake\LaravelCrm\Observers\EmailTemplateObserver;
 use VentureDrake\LaravelCrm\Observers\FeatureCommentObserver;
@@ -448,6 +448,7 @@ use VentureDrake\LaravelCrm\Observers\SettingObserver;
 use VentureDrake\LaravelCrm\Observers\SmsCampaignObserver;
 use VentureDrake\LaravelCrm\Observers\SmsCampaignRecipientObserver;
 use VentureDrake\LaravelCrm\Observers\SmsTemplateObserver;
+use VentureDrake\LaravelCrm\Observers\SocialAccountHealthObserver;
 use VentureDrake\LaravelCrm\Observers\TaskObserver;
 use VentureDrake\LaravelCrm\Observers\TeamObserver;
 use VentureDrake\LaravelCrm\Observers\UserInvitationObserver;
@@ -469,7 +470,6 @@ use VentureDrake\LaravelCrm\Policies\DeliveryPolicy;
 use VentureDrake\LaravelCrm\Policies\EmailAccountPolicy;
 use VentureDrake\LaravelCrm\Policies\EmailCampaignPolicy;
 use VentureDrake\LaravelCrm\Policies\EmailDomainHealthPolicy;
-use VentureDrake\LaravelCrm\Policies\SocialAccountHealthPolicy;
 use VentureDrake\LaravelCrm\Policies\EmailTemplatePolicy;
 use VentureDrake\LaravelCrm\Policies\FeaturePolicy;
 use VentureDrake\LaravelCrm\Policies\FieldGroupPolicy;
@@ -503,6 +503,7 @@ use VentureDrake\LaravelCrm\Policies\RolePolicy;
 use VentureDrake\LaravelCrm\Policies\SettingPolicy;
 use VentureDrake\LaravelCrm\Policies\SmsCampaignPolicy;
 use VentureDrake\LaravelCrm\Policies\SmsTemplatePolicy;
+use VentureDrake\LaravelCrm\Policies\SocialAccountHealthPolicy;
 use VentureDrake\LaravelCrm\Policies\TaskPolicy;
 use VentureDrake\LaravelCrm\Policies\TaxRatePolicy;
 use VentureDrake\LaravelCrm\Policies\TeamPolicy;
@@ -1547,6 +1548,9 @@ class LaravelCrmServiceProvider extends ServiceProvider
         Route::group(['domain' => null, 'prefix' => null, 'middleware' => []], function () {
             Route::post('p/agent/telegram/webhook', [AgentTelegramWebhookController::class, 'handle'])
                 ->name('laravel-crm.agent.telegram.webhook');
+
+            Route::post('p/webhooks/paypal', [PayPalWebhookController::class, 'handle'])
+                ->name('laravel-crm.webhooks.paypal');
         });
 
         // Public portal routes (signed-URL quote/invoice views) — registered

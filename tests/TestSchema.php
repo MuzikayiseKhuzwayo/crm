@@ -928,9 +928,18 @@ class TestSchema
             $table->text('terms')->nullable();
             $table->string('pdf_template')->nullable();
             $table->boolean('sent')->default(false);
+            $table->timestamp('sent_at')->nullable();
+            $table->string('sent_to', 255)->nullable();
+            $table->string('sent_cc', 255)->nullable();
+            $table->unsignedBigInteger('sent_by_user_id')->nullable();
             $table->integer('amount_due')->nullable();
             $table->integer('amount_paid')->nullable();
             $table->datetime('fully_paid_at')->nullable();
+            $table->string('payment_url', 2048)->nullable();
+            $table->string('payment_provider', 64)->nullable();
+            $table->string('paypal_order_id', 128)->nullable()->index();
+            $table->string('paypal_capture_id', 128)->nullable()->index();
+            $table->json('payment_metadata')->nullable();
             $table->unsignedBigInteger('pipeline_id')->nullable();
             $table->unsignedBigInteger('pipeline_stage_id')->nullable();
             $table->integer('pipeline_stage_order')->nullable();

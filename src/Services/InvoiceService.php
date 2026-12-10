@@ -42,6 +42,7 @@ class InvoiceService
             'due_date' => $request->due_date,
             'currency' => $request->currency,
             'terms' => $request->terms,
+            'payment_url' => filled($request->payment_url ?? null) ? trim((string) $request->payment_url) : null,
             'subtotal' => $request->sub_total,
             'tax' => $request->tax,
             'total' => $request->total,
@@ -147,6 +148,9 @@ class InvoiceService
             'due_date' => $request->due_date,
             'currency' => $request->currency,
             'terms' => $request->terms,
+            'payment_url' => property_exists($request, 'payment_url') || isset($request->payment_url)
+                ? (filled($request->payment_url) ? trim((string) $request->payment_url) : null)
+                : $invoice->payment_url,
             'subtotal' => $request->sub_total,
             'tax' => $request->tax,
             'total' => $request->total,

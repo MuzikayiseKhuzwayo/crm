@@ -37,6 +37,7 @@ class InvoiceEdit extends Component
         $this->issue_date = $invoice->issue_date?->format('Y-m-d');
         $this->due_date = $invoice->due_date?->format('Y-m-d');
         $this->terms = $invoice->terms;
+        $this->payment_url = $invoice->payment_url;
         $this->pipeline_stage_id = $invoice->pipelineStage->id ?? null;
         $this->user_owner_id = $invoice->ownerUser->id ?? null;
 

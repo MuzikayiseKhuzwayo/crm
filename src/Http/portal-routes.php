@@ -26,6 +26,12 @@ Route::prefix('invoices')->group(function () {
 
     Route::post('{invoice:external_id}', 'VentureDrake\LaravelCrm\Http\Controllers\Portal\InvoiceController@process')
         ->name('laravel-crm.portal.invoices.process');
+
+    Route::post('{invoice:external_id}/pay', 'VentureDrake\LaravelCrm\Http\Controllers\Portal\InvoiceController@pay')
+        ->name('laravel-crm.portal.invoices.pay');
+
+    Route::get('{invoice:external_id}/paypal/return', 'VentureDrake\LaravelCrm\Http\Controllers\Portal\InvoiceController@paypalReturn')
+        ->name('laravel-crm.portal.invoices.paypal-return');
 });
 
 Route::prefix('purchase-orders')->group(function () {

@@ -44,6 +44,8 @@ trait HasInvoiceCommon
 
     public $terms;
 
+    public $payment_url;
+
     public $pipeline;
 
     public $pipeline_stage_id;
@@ -101,6 +103,7 @@ trait HasInvoiceCommon
             'person_id' => 'required_without_all:organization_name,organization_id,person_name|max:255',
             'organization_name' => 'required_without_all:person_name,person_id|max:255',
             'organization_id' => 'required_without_all:person_name,person_id,organization_name|max:255',
+            'payment_url' => 'nullable|url|max:2048',
         ], $this->lineItemQuantityRules(), $this->pdfTemplateRules(), $this->customFieldRules());
     }
 

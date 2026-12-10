@@ -20,12 +20,44 @@
 
 @section('content')
 
+    @if(session('payment_status') === 'paid')
+        <div class="alert alert-success mb-4">
+            <span>Payment confirmed. Thank you — this invoice has been marked as paid.</span>
+        </div>
+    @elseif(session('payment_status') === 'error')
+        <div class="alert alert-error mb-4">
+            <span>We could not complete your online payment right now. Please try again or contact us.</span>
+        </div>
+    @elseif(request()->boolean('payment_cancelled'))
+        <div class="alert alert-warning mb-4">
+            <span>Checkout was cancelled. You can pay whenever you are ready.</span>
+        </div>
+    @endif
+
     <x-mary-header
         :title="money($invoice->total, $invoice->currency).' '.$invoice->currency"
         :subtitle="ucfirst(__('laravel-crm::lang.invoice')).($invoice->reference ? ' · '.$invoice->reference : '')"
     >
         <x-slot:actions>
             <x-mary-badge :value="$statusLabel" class="{{ $statusClass }}" />
+
+            @if(! $isPaid && ($invoice->amount_due ?? 0) > 0)
+                @if(filled($invoice->payment_url))
+                    <a
+                        href="{{ $invoice->payment_url }}"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="btn btn-primary btn-sm"
+                    >
+                        Pay Now
+                    </a>
+                @elseif(! empty($paypalConfigured) && ! empty($payActionUrl))
+                    <form action="{{ $payActionUrl }}" method="POST" class="inline">
+                        @csrf
+                        <x-mary-button type="submit" icon="o-credit-card" class="btn-primary btn-sm" label="Pay Now" />
+                    </form>
+                @endif
+            @endif
 
             <form action="{{ $signedAction }}" method="POST" class="inline">
                 @csrf
