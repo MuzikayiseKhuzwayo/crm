@@ -7,6 +7,7 @@ use Livewire\Attributes\Locked;
 use Livewire\Component;
 use Mary\Traits\Toast;
 use Throwable;
+use VentureDrake\LaravelCrm\Models\PayPalTransaction;
 use VentureDrake\LaravelCrm\Models\Setting;
 use VentureDrake\LaravelCrm\Services\PayPalService;
 use VentureDrake\LaravelCrm\Services\SettingService;
@@ -224,7 +225,15 @@ class PayPalConnect extends Component
 
     public function render()
     {
-        return view('laravel-crm::livewire.settings.integrations.paypal.paypal-connect')
-            ->layout('laravel-crm::layouts.app');
+        $recentTransactions = PayPalTransaction::settledIncoming()
+            ->with(['invoice', 'person'])
+            ->latest('transacted_at')
+            ->limit(20)
+            ->get();
+
+        return view('laravel-crm::livewire.settings.integrations.paypal.paypal-connect', [
+            'recentTransactions' => $recentTransactions,
+            'totalIncomingCents' => (int) PayPalTransaction::settledIncoming()->sum('gross_amount'),
+        ])->layout('laravel-crm::layouts.app');
     }
 }

@@ -97,6 +97,83 @@
                     @endif
                 </div>
             </form>
+
+            <hr />
+
+            <div class="grid gap-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                        <h3 class="text-base font-semibold">Recent PayPal Payments</h3>
+                        <p class="text-xs opacity-75">
+                            Settled incoming PayPal revenue synced into the CRM (bank withdrawals are excluded automatically).
+                        </p>
+                    </div>
+                    <span class="badge badge-success badge-outline font-mono tabular-nums">
+                        Total Synced: ${{ number_format(($totalIncomingCents ?? 0) / 100, 2) }}
+                    </span>
+                </div>
+
+                @if($recentTransactions->isEmpty())
+                    <p class="text-sm opacity-70">No settled incoming PayPal payments synced yet. Click <strong>Sync PayPal Revenue (31d)</strong> to pull recent transactions.</p>
+                @else
+                    <div class="overflow-x-auto">
+                        <table class="table table-sm">
+                            <thead>
+                                <tr>
+                                    <th>Date</th>
+                                    <th>Payer</th>
+                                    <th>Amount</th>
+                                    <th>Invoice</th>
+                                    <th>Source</th>
+                                    <th>Transaction ID</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach($recentTransactions as $tx)
+                                    <tr>
+                                        <td class="whitespace-nowrap tabular-nums">
+                                            {{ $tx->transacted_at?->format('Y-m-d H:i') ?? '—' }}
+                                        </td>
+                                        <td>
+                                            @if($tx->person)
+                                                <a href="{{ route('laravel-crm.people.show', $tx->person) }}" class="link link-hover link-primary">
+                                                    {{ $tx->person->name }}
+                                                </a>
+                                            @else
+                                                {{ $tx->payer_name ?: '—' }}
+                                            @endif
+                                            @if($tx->payer_email)
+                                                <div class="text-xs opacity-70">{{ $tx->payer_email }}</div>
+                                            @endif
+                                        </td>
+                                        <td class="whitespace-nowrap font-medium tabular-nums">
+                                            {{ money($tx->gross_amount, $tx->currency) }} {{ $tx->currency }}
+                                            @if($tx->fee_amount > 0)
+                                                <div class="text-xs opacity-70">Net {{ money($tx->net_amount, $tx->currency) }}</div>
+                                            @endif
+                                        </td>
+                                        <td class="whitespace-nowrap">
+                                            @if($tx->invoice)
+                                                <a href="{{ route('laravel-crm.invoices.show', $tx->invoice) }}" class="badge badge-success badge-sm text-white">
+                                                    {{ $tx->invoice->invoice_id }}
+                                                </a>
+                                            @else
+                                                <span class="badge badge-neutral badge-sm">Direct PayPal</span>
+                                            @endif
+                                        </td>
+                                        <td class="whitespace-nowrap text-xs opacity-75">
+                                            {{ ucfirst(str_replace('_', ' ', (string) $tx->source)) }}
+                                        </td>
+                                        <td class="font-mono text-xs whitespace-nowrap">
+                                            {{ $tx->transaction_id }}
+                                        </td>
+                                    </tr>
+                                @endforeach
+                            </tbody>
+                        </table>
+                    </div>
+                @endif
+            </div>
         </div>
     </x-laravel-crm::integration-tabs>
 </div>

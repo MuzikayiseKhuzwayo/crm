@@ -465,4 +465,20 @@ test('paypal transaction sync filters withdrawals, links contacts, and integrate
 
     $datasetLabels = array_column($dashboard->revenueChart['data']['datasets'], 'label');
     expect($datasetLabels)->toContain('PayPal (Received)');
+
+    // PayPalConnect UI renders settled incoming payments and excludes outgoing withdrawals
+    $user = User::create([
+        'name' => 'Muzi',
+        'email' => 'owner@techfusion-ventures.xyz',
+        'password' => bcrypt('secret'),
+        'crm_access' => 1,
+    ]);
+    $this->actingAs($user);
+    Gate::before(fn () => true);
+
+    Livewire::test(PayPalConnect::class)
+        ->assertSee('Recent PayPal Payments')
+        ->assertSee('7WP518946X8256328')
+        ->assertSee('Direct PayPal')
+        ->assertDontSee('9T582177XP685005J');
 });
