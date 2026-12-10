@@ -101,6 +101,7 @@ class LinkedinSafetyGovernor
         $dailyCommentLimit = $campaign->effectiveLimit((int) ($campaign->daily_comment_limit ?? 15));
         $minDelaySeconds = (int) $campaign->min_delay_seconds;
 
+        $allowDm = true;
         $healthThrottle = $this->resolveHealthThrottle(
             $campaign->team_id !== null ? (int) $campaign->team_id : null,
             $platform,
@@ -108,6 +109,7 @@ class LinkedinSafetyGovernor
             $nowUtc
         );
         if ($healthThrottle !== null) {
+            $allowDm = (bool) ($healthThrottle['allow_dm'] ?? true);
             $capPercent = $healthThrottle['daily_cap_percent'];
             if ($capPercent < 100) {
                 $dailyConnectLimit = $this->applyCapPercent($dailyConnectLimit, $capPercent);
@@ -191,6 +193,13 @@ class LinkedinSafetyGovernor
                     continue;
                 }
             } elseif ($normalizedAction === 'dm') {
+                if (! $allowDm) {
+                    $nextWindow = $this->nextWorkingWindow($nowLocal->copy()->addDay()->startOfDay(), $activeDays, $startHour, $endHour);
+                    $results[$action] = $this->result(false, 'warmup_stage_blocks_dm', $remainingToday, $nextWindow, $sentToday, $sentThisWeek);
+
+                    continue;
+                }
+
                 if ($dmsToday >= $dailyDmLimit) {
                     $nextWindow = $this->nextWorkingWindow($nowLocal->copy()->addDay()->startOfDay(), $activeDays, $startHour, $endHour);
                     $results[$action] = $this->result(false, 'daily_dm_limit_reached', $remainingToday, $nextWindow, $sentToday, $sentThisWeek);
@@ -379,6 +388,32 @@ class LinkedinSafetyGovernor
             ];
         }
 
+        $socialHealth = SocialAccountHealth::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->when(
+                $teamId !== null,
+                fn (Builder $q) => $q->where('team_id', $teamId),
+                fn (Builder $q) => $q->whereNull('team_id')
+            )
+            ->where('platform', $platform)
+            ->whereIn('account_key', LinkedinOutreachService::expandAccountKeyFilter($accountKey) ?? [$accountKey])
+            ->first();
+
+        if ($socialHealth) {
+            $probationActive = $socialHealth->probation_until !== null && $socialHealth->probation_until->gt($nowUtc);
+            $isCritical = $socialHealth->status === SocialAccountHealth::STATUS_CRITICAL || (int) $socialHealth->score < 50;
+
+            if ($probationActive || $isCritical) {
+                return [
+                    'allowed' => false,
+                    'reason' => $probationActive ? 'social_health_probation' : 'social_health_critical',
+                    'published_today' => $publishedToday,
+                    'daily_limit' => $limit,
+                    'remaining_today' => 0,
+                    'next_eligible_at' => $socialHealth->probation_until?->copy()->utc(),
+                ];
+            }
+        }
+
         if ($publishedToday >= $limit) {
             return [
                 'allowed' => false,
@@ -423,9 +458,9 @@ class LinkedinSafetyGovernor
     }
 
     /**
-     * Resolve active post-incident probation or enforced-mode throttling from SocialAccountHealth.
+     * Resolve active post-incident probation, enforced-mode throttling, or Social Warmup stage caps.
      *
-     * @return array{daily_cap_percent: int, min_delay_seconds: ?int}|null
+     * @return array{daily_cap_percent: int, min_delay_seconds: ?int, allow_dm: bool}|null
      */
     protected function resolveHealthThrottle(?int $teamId, string $platform, string $accountKey, Carbon $nowUtc): ?array
     {
@@ -448,29 +483,45 @@ class LinkedinSafetyGovernor
         $probationActive = $health->probation_until !== null && $health->probation_until->gt($nowUtc);
         $minDelay = SocialAccountHealthService::PROBATION_MIN_DELAY_SECONDS[$platform] ?? 60;
 
-        if ($probationActive) {
-            return [
-                'daily_cap_percent' => 40,
-                'min_delay_seconds' => $minDelay,
-            ];
-        }
+        $capPercent = 100;
+        $resolvedMinDelay = null;
+        $allowDm = true;
+        $hasThrottle = false;
 
-        if ($health->mode === SocialAccountHealth::MODE_ENFORCED && $health->status !== SocialAccountHealth::STATUS_HEALTHY) {
+        if ($probationActive) {
+            $capPercent = min($capPercent, 40);
+            $resolvedMinDelay = $minDelay;
+            $hasThrottle = true;
+        } elseif ($health->mode === SocialAccountHealth::MODE_ENFORCED && $health->status !== SocialAccountHealth::STATUS_HEALTHY) {
             $policy = $health->pacingPolicy();
-            $capPercent = isset($policy['daily_cap_percent']) && is_numeric($policy['daily_cap_percent'])
+            $enforcedCap = isset($policy['daily_cap_percent']) && is_numeric($policy['daily_cap_percent'])
                 ? max(1, min(100, (int) $policy['daily_cap_percent']))
                 : ($health->status === SocialAccountHealth::STATUS_CRITICAL ? 30 : 60);
-            $policyMinDelay = isset($policy['min_delay_seconds']) && is_numeric($policy['min_delay_seconds'])
+            $capPercent = min($capPercent, $enforcedCap);
+            $resolvedMinDelay = isset($policy['min_delay_seconds']) && is_numeric($policy['min_delay_seconds'])
                 ? (int) $policy['min_delay_seconds']
                 : $minDelay;
-
-            return [
-                'daily_cap_percent' => $capPercent,
-                'min_delay_seconds' => $policyMinDelay,
-            ];
+            $hasThrottle = true;
         }
 
-        return null;
+        if ($health->warmup_enabled) {
+            $stagePolicy = SocialWarmupService::stagePolicy((int) ($health->warmup_stage ?: 1));
+            $capPercent = min($capPercent, (int) $stagePolicy['daily_cap_percent']);
+            if (! $stagePolicy['allow_dm']) {
+                $allowDm = false;
+            }
+            $hasThrottle = true;
+        }
+
+        if (! $hasThrottle) {
+            return null;
+        }
+
+        return [
+            'daily_cap_percent' => $capPercent,
+            'min_delay_seconds' => $resolvedMinDelay,
+            'allow_dm' => $allowDm,
+        ];
     }
 
     protected function applyCapPercent(int $limit, int $capPercent): int

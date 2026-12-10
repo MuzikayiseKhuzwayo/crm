@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Cache;
 use VentureDrake\LaravelCrm\Models\EmailAccount;
 use VentureDrake\LaravelCrm\Models\EmailCampaign;
 use VentureDrake\LaravelCrm\Models\EmailCampaignRecipient;
+use VentureDrake\LaravelCrm\Models\EmailDomainHealth;
 
 class EmailAccountSelectorService
 {
@@ -44,7 +45,7 @@ class EmailAccountSelectorService
                 ->when($teamId !== null, fn ($q) => $q->where('team_id', $teamId))
                 ->orderBy('id')
                 ->get()
-                ->filter(fn (EmailAccount $account) => $this->governor->canSend($account, $timestamp))
+                ->filter(fn (EmailAccount $account) => $this->isAccountEligible($account, $timestamp))
                 ->values();
 
             if ($eligible->isEmpty()) {
@@ -64,7 +65,7 @@ class EmailAccountSelectorService
         if ($emailAccountId) {
             $pinned = EmailAccount::withoutGlobalScopes()->find($emailAccountId);
 
-            return ($pinned && $this->governor->canSend($pinned, $timestamp)) ? $pinned : null;
+            return ($pinned && $this->isAccountEligible($pinned, $timestamp)) ? $pinned : null;
         }
 
         $default = EmailAccount::withoutGlobalScopes()
@@ -75,7 +76,44 @@ class EmailAccountSelectorService
             ->orderBy('id')
             ->first();
 
-        return ($default && $this->governor->canSend($default, $timestamp)) ? $default : null;
+        return ($default && $this->isAccountEligible($default, $timestamp)) ? $default : null;
+    }
+
+    public function isAccountEligible(EmailAccount $account, CarbonInterface $timestamp): bool
+    {
+        if (! $this->governor->canSend($account, $timestamp)) {
+            return false;
+        }
+
+        return $this->isDomainHealthyForSend($account);
+    }
+
+    public function isDomainHealthyForSend(EmailAccount $account): bool
+    {
+        $fromEmail = strtolower(trim((string) $account->from_email));
+        if (! str_contains($fromEmail, '@')) {
+            return true;
+        }
+
+        [, $domain] = explode('@', $fromEmail, 2);
+        if ($domain === '') {
+            return true;
+        }
+
+        $health = EmailDomainHealth::withoutGlobalScopes()
+            ->when(
+                $account->team_id !== null,
+                fn ($q) => $q->where('team_id', $account->team_id),
+                fn ($q) => $q->whereNull('team_id')
+            )
+            ->where('domain', $domain)
+            ->first();
+
+        if (! $health) {
+            return true;
+        }
+
+        return $health->status !== EmailDomainHealth::STATUS_CRITICAL && (int) $health->score >= 50;
     }
 
     public function selectForCampaign(EmailCampaign $campaign, ?CarbonInterface $now = null): ?EmailAccount
@@ -89,7 +127,7 @@ class EmailAccountSelectorService
         if ($campaign->email_account_id) {
             $pinned = EmailAccount::withoutGlobalScopes()->find($campaign->email_account_id);
 
-            if ($pinned && $this->governor->canSend($pinned, $timestamp)) {
+            if ($pinned && $this->isAccountEligible($pinned, $timestamp)) {
                 return $pinned;
             }
 
@@ -101,7 +139,7 @@ class EmailAccountSelectorService
             ->orderBy('id')
             ->first();
 
-        if ($default && $this->governor->canSend($default, $timestamp)) {
+        if ($default && $this->isAccountEligible($default, $timestamp)) {
             return $default;
         }
 
@@ -121,7 +159,7 @@ class EmailAccountSelectorService
             return $this->scopedActiveQuery($campaign)
                 ->orderBy('id')
                 ->get()
-                ->filter(fn (EmailAccount $account) => $this->governor->canSend($account, $timestamp))
+                ->filter(fn (EmailAccount $account) => $this->isAccountEligible($account, $timestamp))
                 ->values();
         }
 
@@ -148,7 +186,7 @@ class EmailAccountSelectorService
         $eligible = $this->scopedActiveQuery($campaign)
             ->orderBy('id')
             ->get()
-            ->filter(fn (EmailAccount $account) => $this->governor->canSend($account, $now))
+            ->filter(fn (EmailAccount $account) => $this->isAccountEligible($account, $now))
             ->values();
 
         if ($eligible->isEmpty()) {

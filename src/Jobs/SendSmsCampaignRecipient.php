@@ -11,6 +11,7 @@ use Throwable;
 use VentureDrake\LaravelCrm\Models\SmsCampaign;
 use VentureDrake\LaravelCrm\Models\SmsCampaignRecipient;
 use VentureDrake\LaravelCrm\Services\Sms\SmsManager;
+use VentureDrake\LaravelCrm\Services\Sms\SmsSafetyGovernor;
 use VentureDrake\LaravelCrm\Sms\SmsCampaignMessage;
 
 class SendSmsCampaignRecipient implements ShouldQueue
@@ -30,8 +31,9 @@ class SendSmsCampaignRecipient implements ShouldQueue
         $this->onQueue('sms');
     }
 
-    public function handle(SmsManager $smsManager): void
+    public function handle(SmsManager $smsManager, ?SmsSafetyGovernor $safetyGovernor = null): void
     {
+        $safetyGovernor ??= app(SmsSafetyGovernor::class);
         $recipient = $this->recipient->fresh();
 
         if (! $recipient || $recipient->status !== 'pending') {
@@ -58,6 +60,22 @@ class SendSmsCampaignRecipient implements ShouldQueue
 
         $campaign = $recipient->campaign;
         $driver = $campaign?->driver ?: null;
+        $effectiveDriver = $driver ?: ($smsManager->activeDriverKey() ?? 'default');
+
+        $guard = $safetyGovernor->canSend($effectiveDriver);
+        if (! $guard['allowed']) {
+            $recipient->update([
+                'error' => $guard['reason'] === 'sms_circuit_breaker_open'
+                    ? "Deferred: {$effectiveDriver} circuit breaker open after repeated failures."
+                    : "Deferred: {$effectiveDriver} daily send cap reached ({$guard['sent_today']}/{$guard['daily_cap']}).",
+            ]);
+
+            if ($this->job) {
+                $this->release(1800);
+            }
+
+            return;
+        }
 
         $from = $campaign->from
             ?: $smsManager->defaultFrom($driver);
@@ -82,13 +100,18 @@ class SendSmsCampaignRecipient implements ShouldQueue
         }
 
         if ($result->ok) {
+            $safetyGovernor->recordSuccess($effectiveDriver);
+
             $recipient->update(array_merge($providerAttributes, [
                 'status' => 'sent',
                 'sent_at' => now(),
+                'error' => null,
             ]));
 
             $this->bumpCampaignCounter($campaign->id, 'sent_count');
         } else {
+            $safetyGovernor->recordFailure($effectiveDriver, (string) ($result->error ?? 'Unknown error'));
+
             $recipient->update(array_merge($providerAttributes, [
                 'status' => 'failed',
                 'error' => mb_substr((string) ($result->error ?? 'Unknown error'), 0, 1000),
