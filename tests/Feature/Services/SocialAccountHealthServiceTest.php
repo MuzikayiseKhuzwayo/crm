@@ -173,3 +173,49 @@ test('channel health overview service unifies email and social snapshots sorted 
             'probation' => 1,
         ]);
 });
+
+test('evaluateAccount recovers probation from historical circuit_breaker_tripped events after campaign reset and respects clearProbation', function () {
+    $now = Carbon::parse('2026-12-10 04:00:00');
+    $incidentAt = $now->copy()->subHours(14);
+
+    // Campaign already reset (circuit_broken_at = null, status = active) before SocialAccountHealth row exists
+    $campaign = LinkedinCampaign::create([
+        'name' => 'IG Dental',
+        'platform' => 'instagram',
+        'account_key' => 'techfusion_automata',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'circuit_broken_at' => null,
+        'circuit_broken_reason' => null,
+    ]);
+
+    LinkedinOutreachEvent::create([
+        'linkedin_campaign_id' => $campaign->id,
+        'platform' => 'instagram',
+        'account_key' => 'techfusion_automata',
+        'action' => LinkedinOutreachEvent::ACTION_CIRCUIT_BREAKER_TRIPPED,
+        'payload' => [
+            'reason' => 'captcha_detected',
+            'message' => 'Instagram security challenge detected (https://www.instagram.com/accounts/suspended/).',
+        ],
+        'occurred_at' => $incidentAt,
+    ]);
+
+    $service = app(SocialAccountHealthService::class);
+    $health = $service->evaluateAccount('instagram', 'techfusion_automata', null, $now);
+
+    expect($health->last_incident_code)->toBe('captcha_detected')
+        ->and($health->last_incident_at?->equalTo($incidentAt))->toBeTrue()
+        ->and($health->probation_until?->equalTo($incidentAt->copy()->addDays(14)))->toBeTrue()
+        ->and($health->status)->toBe(SocialAccountHealth::STATUS_WARNING)
+        ->and($health->pacingPolicy()['probation_active'])->toBeTrue()
+        ->and($health->pacingPolicy()['daily_cap_percent'])->toBe(40)
+        ->and($health->pacingPolicy()['disable_backfill'])->toBeTrue();
+
+    // Operator explicitly clears probation -> subsequent evaluateAccount must NOT re-arm it for the same incident
+    $cleared = $service->clearProbation($health, $now);
+    $rechecked = $service->evaluateAccount('instagram', 'techfusion_automata', null, $now->copy()->addMinutes(5));
+
+    expect($cleared->probation_until)->toBeNull()
+        ->and($rechecked->probation_until)->toBeNull()
+        ->and($rechecked->pacingPolicy()['probation_active'])->toBeFalse();
+});

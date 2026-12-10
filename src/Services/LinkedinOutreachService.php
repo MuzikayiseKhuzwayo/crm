@@ -687,7 +687,15 @@ class LinkedinOutreachService
                 ]);
         });
 
-        return $campaign->refresh();
+        $refreshed = $campaign->refresh();
+
+        app(SocialAccountHealthService::class)->evaluateAccount(
+            $refreshed->effectivePlatform(),
+            $refreshed->effectiveAccountKey(),
+            $refreshed->team_id !== null ? (int) $refreshed->team_id : null
+        );
+
+        return $refreshed;
     }
 
     /**

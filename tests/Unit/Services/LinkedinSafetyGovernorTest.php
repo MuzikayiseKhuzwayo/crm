@@ -3,6 +3,7 @@
 use Carbon\Carbon;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachEvent;
+use VentureDrake\LaravelCrm\Models\SocialAccountHealth;
 use VentureDrake\LaravelCrm\Services\LinkedinSafetyGovernor;
 
 afterEach(function () {
@@ -556,4 +557,70 @@ test('evaluateAllActions matches single-action evaluate results across all actio
         ->and($batched['connect']['reason'])->toBe('daily_connect_limit_reached')
         ->and($batched['dm']['allowed'])->toBeTrue()
         ->and($batched['dm']['remaining_today']['dm'])->toBe(4);
+});
+
+test('safety governor enforces social account health probation daily cap percent and min delay floor', function () {
+    $governor = new LinkedinSafetyGovernor;
+    $now = Carbon::parse('2026-12-10 10:00:00', 'Africa/Johannesburg'); // Thursday 10:00
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'IG Probation Enforcement',
+        'platform' => LinkedinCampaign::PLATFORM_INSTAGRAM,
+        'account_key' => 'techfusion_automata',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'warmup_enabled' => true,
+        'warmup_cap_percent' => 40,
+        'daily_dm_limit' => 56, // effective warmup = 22; probation 40% => floor(22 * 0.4) = 8
+        'min_delay_seconds' => 30, // IG probation floor = 90s
+        'active_days' => [1, 2, 3, 4, 5],
+        'active_start_hour' => 6,
+        'active_end_hour' => 20,
+        'timezone' => 'Africa/Johannesburg',
+    ]);
+
+    SocialAccountHealth::create([
+        'team_id' => 1,
+        'platform' => LinkedinCampaign::PLATFORM_INSTAGRAM,
+        'account_key' => 'techfusion_automata',
+        'score' => 63,
+        'status' => SocialAccountHealth::STATUS_WARNING,
+        'mode' => SocialAccountHealth::MODE_ADVISORY,
+        'probation_until' => $now->copy()->addDays(10)->utc(),
+        'checked_at' => $now->copy()->utc(),
+    ]);
+
+    // Recent DM 45s ago: exceeds campaign's 30s delay, but blocked by IG probation's 90s min_delay floor
+    LinkedinOutreachEvent::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_INSTAGRAM,
+        'account_key' => 'techfusion_automata',
+        'action' => LinkedinOutreachEvent::ACTION_DM_SENT,
+        'occurred_at' => $now->copy()->subSeconds(45)->utc(),
+    ]);
+
+    $cooldownEval = $governor->evaluate($campaign, 'dm', $now);
+
+    expect($cooldownEval['allowed'])->toBeFalse()
+        ->and($cooldownEval['reason'])->toBe('cooldown_active')
+        ->and($cooldownEval['remaining_today']['dm'])->toBe(7); // 8 daily probation cap - 1 sent = 7
+
+    // Once 7 more DMs are sent (8 total), probation daily cap blocks further sends
+    for ($i = 0; $i < 7; $i++) {
+        LinkedinOutreachEvent::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_INSTAGRAM,
+            'account_key' => 'techfusion_automata',
+            'action' => LinkedinOutreachEvent::ACTION_DM_SENT,
+            'occurred_at' => $now->copy()->subMinutes(10 + $i)->utc(),
+        ]);
+    }
+
+    $cappedEval = $governor->evaluate($campaign, 'dm', $now);
+
+    expect($cappedEval['allowed'])->toBeFalse()
+        ->and($cappedEval['reason'])->toBe('daily_dm_limit_reached')
+        ->and($cappedEval['remaining_today']['dm'])->toBe(0);
 });

@@ -52,6 +52,8 @@ class SocialAccountHealthService
 
         $existing = $this->findExisting($normalizedPlatform, $normalizedAccountKey, $teamId);
 
+        $expandedAccountKeys = LinkedinOutreachService::expandAccountKeyFilter($normalizedAccountKey) ?? [$normalizedAccountKey];
+
         $campaigns = LinkedinCampaign::withoutGlobalScope(BelongsToTeamsScope::class)
             ->when(
                 $teamId !== null,
@@ -59,7 +61,7 @@ class SocialAccountHealthService
                 fn ($q) => $q->whereNull('team_id')
             )
             ->where('platform', $normalizedPlatform)
-            ->whereIn('account_key', LinkedinOutreachService::expandAccountKeyFilter($normalizedAccountKey) ?? [$normalizedAccountKey])
+            ->whereIn('account_key', $expandedAccountKeys)
             ->get();
 
         $campaignIds = $campaigns->pluck('id')->all();
@@ -72,16 +74,45 @@ class SocialAccountHealthService
             ->sortByDesc('circuit_broken_at')
             ->first();
 
+        $latestTripEvent = LinkedinOutreachEvent::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->when(
+                $teamId !== null,
+                fn ($q) => $q->where('team_id', $teamId),
+                fn ($q) => $q->whereNull('team_id')
+            )
+            ->where('platform', $normalizedPlatform)
+            ->whereIn('account_key', $expandedAccountKeys)
+            ->where('action', LinkedinOutreachEvent::ACTION_CIRCUIT_BREAKER_TRIPPED)
+            ->orderByDesc('occurred_at')
+            ->orderByDesc('id')
+            ->first();
+
+        $candidateIncidentAt = $latestBroken?->circuit_broken_at;
+        $candidateIncidentCode = $latestBroken?->circuit_broken_reason;
+
+        if ($latestTripEvent?->occurred_at !== null) {
+            $eventAt = Carbon::instance($latestTripEvent->occurred_at)->copy();
+            $eventPayload = is_array($latestTripEvent->payload) ? $latestTripEvent->payload : [];
+            $eventCode = isset($eventPayload['reason']) && is_string($eventPayload['reason']) && trim($eventPayload['reason']) !== ''
+                ? strtolower(trim($eventPayload['reason']))
+                : null;
+
+            if ($candidateIncidentAt === null || $eventAt->gt($candidateIncidentAt)) {
+                $candidateIncidentAt = $eventAt;
+                $candidateIncidentCode = $eventCode ?? $candidateIncidentCode;
+            }
+        }
+
         $lastIncidentAt = $existing?->last_incident_at;
         $lastIncidentCode = $existing?->last_incident_code;
         $probationUntil = $existing?->probation_until;
 
-        if ($latestBroken && ($lastIncidentAt === null || $latestBroken->circuit_broken_at->gt($lastIncidentAt))) {
-            $lastIncidentAt = $latestBroken->circuit_broken_at;
-            $lastIncidentCode = $latestBroken->circuit_broken_reason;
+        if ($candidateIncidentAt !== null && ($lastIncidentAt === null || $candidateIncidentAt->gt($lastIncidentAt))) {
+            $lastIncidentAt = $candidateIncidentAt;
+            $lastIncidentCode = $candidateIncidentCode;
             if ($lastIncidentCode !== null) {
                 $derivedProbation = $this->computeProbationEnd($lastIncidentCode, $lastIncidentAt);
-                if ($derivedProbation !== null && ($probationUntil === null || $derivedProbation->gt($probationUntil))) {
+                if ($derivedProbation !== null && $derivedProbation->gt($now) && ($probationUntil === null || $derivedProbation->gt($probationUntil))) {
                     $probationUntil = $derivedProbation;
                 }
             }
