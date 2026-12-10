@@ -185,6 +185,8 @@ const GUARDED_WITHOUT_PERSISTENCE_SIGNAL = [
     'OrganizationImport::startImport',
     'OutreachAnalytics::setAiProvider',
     'OutreachPostBulkDraft::saveSelected',
+    'PayPalConnect::save',
+    'PayPalConnect::testConnection',
     'PersonImport::startImport',
     'SmsProviderConnect::sendTestSms',
     'SmsProviderConnect::verifyConnection',

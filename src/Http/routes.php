@@ -4,6 +4,7 @@ use Dcblogdev\Xero\Facades\Xero;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\View;
 use VentureDrake\LaravelCrm\Http\Middleware\HasCrmAccess;
+use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\PayPal\PayPalConnect;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\Sms\SmsProviderConnect;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\Xero\XeroConnect;
 use VentureDrake\LaravelCrm\Support\XeroIntegration;
@@ -1665,6 +1666,10 @@ Route::group(['prefix' => 'integrations', 'middleware' => 'auth.laravel-crm'], f
 
             return redirect(route('laravel-crm.integrations.xero'));
         })->name('laravel-crm.integrations.xero.disconnect');
+    });
+
+    Route::group(['prefix' => 'paypal'], function () {
+        Route::get('', PayPalConnect::class)->name('laravel-crm.integrations.paypal');
     });
 
     Route::group(['prefix' => 'sms'], function () {

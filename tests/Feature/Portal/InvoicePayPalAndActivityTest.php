@@ -6,10 +6,14 @@ use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\URL;
 use Livewire\Livewire;
 use VentureDrake\LaravelCrm\Livewire\Invoices\InvoiceSend;
+use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\PayPal\PayPalConnect;
 use VentureDrake\LaravelCrm\Models\Activity;
 use VentureDrake\LaravelCrm\Models\Invoice;
 use VentureDrake\LaravelCrm\Models\Note;
 use VentureDrake\LaravelCrm\Models\Person;
+use VentureDrake\LaravelCrm\Models\Setting;
+use VentureDrake\LaravelCrm\Services\PayPalService;
+use VentureDrake\LaravelCrm\Services\SettingService;
 use VentureDrake\LaravelCrm\Tests\Stubs\User;
 
 beforeEach(function () {
@@ -304,4 +308,60 @@ test('sending an invoice records sent metadata and logs an activity on invoice a
         ->toContain('https://www.paypal.com/ncp/payment/XP84DPH2MYCT2');
     expect($invoice->activities()->count())->toBe(1);
     expect($person->activities()->count())->toBe(1);
+});
+
+test('paypal settings form encrypts secrets, overrides env config, and supports rotating secret alone', function () {
+    Http::fake([
+        'https://api-m.paypal.com/v1/oauth2/token' => Http::response([
+            'access_token' => 'fresh-token',
+            'expires_in' => 3600,
+        ], 200),
+        'https://api-m.paypal.com/v1/notifications/webhooks/*' => Http::response([
+            'id' => 'WH-NEW-999',
+            'url' => 'https://crm.techfusion-alchemy.xyz/p/webhooks/paypal',
+            'event_types' => [['name' => 'PAYMENT.CAPTURE.COMPLETED']],
+        ], 200),
+    ]);
+
+    $user = User::create([
+        'name' => 'Muzi',
+        'email' => 'admin@techfusion-ventures.xyz',
+        'password' => bcrypt('secret'),
+        'crm_access' => 1,
+    ]);
+    $this->actingAs($user);
+    Gate::before(fn () => true);
+
+    Livewire::test(PayPalConnect::class)
+        ->set('mode', 'live')
+        ->set('client_id_input', 'NEW-CLIENT-ID-1234')
+        ->set('client_secret_input', 'NEW-SECRET-5678')
+        ->set('webhook_id_input', 'WH-NEW-999')
+        ->call('save')
+        ->assertSet('client_id_input', null)
+        ->assertSet('client_secret_input', null)
+        ->assertSet('webhook_id_input', null)
+        ->assertSet('verified', true)
+        ->assertSet('stored_in_db', true)
+        ->assertSet('client_secret_mask', '••••••••5678');
+
+    $rawSecret = Setting::where('name', 'paypal_client_secret')->value('value');
+    expect($rawSecret)->toStartWith(SettingService::ENCRYPTED_PREFIX)
+        ->and($rawSecret)->not->toContain('NEW-SECRET-5678');
+
+    $service = app(PayPalService::class);
+    expect($service->clientId())->toBe('NEW-CLIENT-ID-1234')
+        ->and($service->clientSecret())->toBe('NEW-SECRET-5678')
+        ->and($service->webhookId())->toBe('WH-NEW-999');
+
+    // Rotate only the client secret while leaving client ID & webhook ID blank
+    Livewire::test(PayPalConnect::class)
+        ->set('client_secret_input', 'ROTATED-SECRET-9999')
+        ->call('save')
+        ->assertSet('verified', true)
+        ->assertSet('client_secret_mask', '••••••••9999');
+
+    expect($service->clientId())->toBe('NEW-CLIENT-ID-1234')
+        ->and($service->clientSecret())->toBe('ROTATED-SECRET-9999')
+        ->and($service->webhookId())->toBe('WH-NEW-999');
 });

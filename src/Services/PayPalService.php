@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
+use Throwable;
 use VentureDrake\LaravelCrm\Models\Invoice;
 use VentureDrake\LaravelCrm\Support\InvoiceActivityLogger;
 
@@ -20,7 +21,10 @@ class PayPalService
 
     public function mode(): string
     {
-        return strtolower((string) config('laravel-crm.paypal.mode', 'live')) === 'sandbox' ? 'sandbox' : 'live';
+        $stored = $this->setting('paypal_mode');
+        $mode = filled($stored) ? (string) $stored : (string) config('laravel-crm.paypal.mode', 'live');
+
+        return strtolower($mode) === 'sandbox' ? 'sandbox' : 'live';
     }
 
     public function baseUrl(): string
@@ -32,17 +36,101 @@ class PayPalService
 
     public function clientId(): string
     {
-        return (string) config('laravel-crm.paypal.client_id', '');
+        $stored = $this->setting('paypal_client_id');
+
+        return filled($stored) ? (string) $stored : (string) config('laravel-crm.paypal.client_id', '');
     }
 
     public function clientSecret(): string
     {
-        return (string) config('laravel-crm.paypal.client_secret', '');
+        $stored = $this->setting('paypal_client_secret');
+
+        return filled($stored) ? (string) $stored : (string) config('laravel-crm.paypal.client_secret', '');
     }
 
     public function webhookId(): string
     {
-        return (string) config('laravel-crm.paypal.webhook_id', '');
+        $stored = $this->setting('paypal_webhook_id');
+
+        return filled($stored) ? (string) $stored : (string) config('laravel-crm.paypal.webhook_id', '');
+    }
+
+    public function refresh(): void
+    {
+        $oldMode = $this->mode();
+        $oldClientId = $this->clientId();
+
+        if ($oldClientId !== '') {
+            Cache::forget($this->tokenCacheKey($oldMode, $oldClientId));
+        }
+
+        if (app()->bound('laravel-crm.settings')) {
+            app('laravel-crm.settings')->forgetCache();
+        }
+
+        $newClientId = $this->clientId();
+        if ($newClientId !== '') {
+            Cache::forget($this->tokenCacheKey($this->mode(), $newClientId));
+        }
+    }
+
+    /**
+     * Force a fresh OAuth token exchange (and optional webhook check) to verify credentials.
+     *
+     * @return array{ok: bool, mode: string, webhook_url: ?string, webhook_events: array<int, string>, error: ?string}
+     */
+    public function verifyCredentials(): array
+    {
+        $mode = $this->mode();
+
+        if (! $this->isConfigured()) {
+            return [
+                'ok' => false,
+                'mode' => $mode,
+                'webhook_url' => null,
+                'webhook_events' => [],
+                'error' => 'PayPal Client ID and Client Secret are not configured.',
+            ];
+        }
+
+        Cache::forget($this->tokenCacheKey($mode, $this->clientId()));
+
+        try {
+            $token = $this->accessToken();
+            $webhookUrl = null;
+            $webhookEvents = [];
+
+            if (filled($this->webhookId())) {
+                $webhookRes = Http::withToken($token)
+                    ->acceptJson()
+                    ->timeout(15)
+                    ->get($this->baseUrl().'/v1/notifications/webhooks/'.urlencode($this->webhookId()));
+
+                if ($webhookRes->successful()) {
+                    $webhookUrl = $webhookRes->json('url');
+                    $webhookEvents = array_values(array_filter(array_map(
+                        fn ($item) => is_array($item) ? ($item['name'] ?? null) : null,
+                        (array) $webhookRes->json('event_types', [])
+                    )));
+                }
+            }
+
+            return [
+                'ok' => true,
+                'mode' => $mode,
+                'webhook_url' => $webhookUrl,
+                'webhook_events' => $webhookEvents,
+                'error' => null,
+            ];
+        } catch (Throwable $e) {
+            return [
+                'ok' => false,
+                'mode' => $mode,
+                'webhook_url' => null,
+                'webhook_events' => [],
+                'error' => $e->getMessage(),
+            ];
+        }
     }
 
     public function accessToken(): string
@@ -51,7 +139,7 @@ class PayPalService
             throw new RuntimeException('PayPal credentials are not configured.');
         }
 
-        $cacheKey = 'laravel_crm_paypal_token_'.$this->mode().'_'.md5($this->clientId());
+        $cacheKey = $this->tokenCacheKey($this->mode(), $this->clientId());
 
         return Cache::remember($cacheKey, 240, function () {
             $response = Http::withBasicAuth($this->clientId(), $this->clientSecret())
@@ -68,6 +156,24 @@ class PayPalService
 
             return (string) $response->json('access_token');
         });
+    }
+
+    protected function tokenCacheKey(string $mode, string $clientId): string
+    {
+        return 'laravel_crm_paypal_token_'.$mode.'_'.md5($clientId);
+    }
+
+    protected function setting(string $name): mixed
+    {
+        if (! app()->bound('laravel-crm.settings')) {
+            return null;
+        }
+
+        try {
+            return app('laravel-crm.settings')->get($name);
+        } catch (Throwable) {
+            return null;
+        }
     }
 
     /**
