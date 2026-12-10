@@ -1,5 +1,6 @@
 <?php
 
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
 use VentureDrake\LaravelCrm\Models\Lead;
@@ -359,4 +360,16 @@ test('reconcile-outreach-tasks handles pre-activity contacted recipients and cle
     expect($repliedInitialTask->fresh()->completed_at?->toDateTimeString())->toBe('2026-12-07 09:30:00')
         ->and($repliedCustomTask->fresh()->completed_at)->toBeNull()
         ->and(Task::withTrashed()->find($fallenOffTask->id)->trashed())->toBeTrue();
+});
+
+test('reconcile-outreach-tasks --cleanup-stale is registered on the daily schedule', function () {
+    $schedule = app(Schedule::class);
+    $events = collect($schedule->events());
+
+    $event = $events->first(
+        fn ($e) => str_contains((string) $e->command, 'laravelcrm:reconcile-outreach-tasks --cleanup-stale')
+    );
+
+    expect($event)->not->toBeNull()
+        ->and($event->expression)->toBe('0 0 * * *');
 });

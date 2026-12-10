@@ -1416,6 +1416,11 @@ class LaravelCrmServiceProvider extends ServiceProvider
                     ->hourly()
                     ->withoutOverlapping();
 
+                $schedule->command('laravelcrm:reconcile-outreach-tasks --cleanup-stale')
+                    ->name('laravelCrmReconcileOutreachTasks')
+                    ->daily()
+                    ->withoutOverlapping();
+
                 if (config('laravel-crm.agent.gemini_api_key')) {
                     $schedule->command('laravelcrm:agent-heartbeat')
                         ->name('laravelCrmAgentHeartbeat')
