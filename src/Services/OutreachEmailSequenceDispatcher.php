@@ -53,6 +53,8 @@ class OutreachEmailSequenceDispatcher
         $campaigns = LinkedinCampaign::withoutGlobalScope(BelongsToTeamsScope::class)
             ->where('status', LinkedinCampaign::STATUS_ACTIVE)
             ->when($campaignId !== null, fn ($q) => $q->where('id', $campaignId))
+            ->orderByDesc('priority')
+            ->orderBy('id')
             ->get();
 
         foreach ($campaigns as $campaign) {
@@ -74,6 +76,10 @@ class OutreachEmailSequenceDispatcher
                 continue;
             }
 
+            $prefix = config('laravel-crm.db_table_prefix', 'crm_');
+            $tasksTable = $prefix.'tasks';
+            $recipientsTable = $prefix.'linkedin_campaign_recipients';
+
             $recipients = LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
                 ->where('linkedin_campaign_id', $campaign->id)
                 ->whereIn('status', LinkedinCampaignRecipient::ACTIONABLE_STATUSES)
@@ -81,6 +87,20 @@ class OutreachEmailSequenceDispatcher
                     $q->whereNull('next_action_at')
                         ->orWhere('next_action_at', '<=', $timestamp);
                 })
+                ->orderByRaw(
+                    "CASE WHEN EXISTS (
+                        SELECT 1 FROM {$tasksTable} t
+                        WHERE t.deleted_at IS NULL
+                          AND t.completed_at IS NULL
+                          AND t.due_at IS NOT NULL
+                          AND t.due_at < ?
+                          AND (
+                              (t.taskable_type = ? AND {$recipientsTable}.lead_id IS NOT NULL AND t.taskable_id = {$recipientsTable}.lead_id)
+                              OR (t.taskable_type = ? AND {$recipientsTable}.person_id IS NOT NULL AND t.taskable_id = {$recipientsTable}.person_id)
+                          )
+                    ) THEN 0 ELSE 1 END",
+                    [$timestamp->toDateTimeString(), Lead::class, Person::class]
+                )
                 ->orderBy('next_action_at')
                 ->orderBy('id')
                 ->limit($remaining * 3)

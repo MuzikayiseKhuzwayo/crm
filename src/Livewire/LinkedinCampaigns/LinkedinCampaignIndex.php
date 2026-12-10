@@ -4,6 +4,7 @@ namespace VentureDrake\LaravelCrm\Livewire\LinkedinCampaigns;
 
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Livewire\Attributes\Url;
@@ -15,6 +16,7 @@ use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachEvent;
 use VentureDrake\LaravelCrm\Services\LinkedinOutreachService;
+use VentureDrake\LaravelCrm\Services\OutreachCampaignPriorityService;
 
 class LinkedinCampaignIndex extends Component
 {
@@ -31,6 +33,9 @@ class LinkedinCampaignIndex extends Component
 
     #[Url]
     public ?string $platform = '';
+
+    #[Url]
+    public bool $onlyOverdue = false;
 
     #[Url]
     public array $sortBy = ['column' => 'created_at', 'direction' => 'desc'];
@@ -50,10 +55,16 @@ class LinkedinCampaignIndex extends Component
         $this->resetPage();
     }
 
+    public function updatedOnlyOverdue(): void
+    {
+        $this->resetPage();
+    }
+
     public function platforms(): array
     {
         return [
             ['id' => LinkedinCampaign::PLATFORM_LINKEDIN, 'name' => 'LinkedIn'],
+            ['id' => LinkedinCampaign::PLATFORM_EMAIL, 'name' => 'Email'],
             ['id' => LinkedinCampaign::PLATFORM_SKOOL, 'name' => 'Skool'],
             ['id' => LinkedinCampaign::PLATFORM_X, 'name' => 'X'],
             ['id' => LinkedinCampaign::PLATFORM_INSTAGRAM, 'name' => 'Instagram'],
@@ -78,6 +89,7 @@ class LinkedinCampaignIndex extends Component
             ['key' => 'name', 'label' => ucfirst(__('laravel-crm::lang.name'))],
             ['key' => 'platform', 'label' => 'Platform'],
             ['key' => 'status', 'label' => ucfirst(__('laravel-crm::lang.status'))],
+            ['key' => 'overdue_tasks_count', 'label' => 'Overdue Tasks'],
             ['key' => 'total_recipients', 'label' => ucfirst(__('laravel-crm::lang.enrolled'))],
             ['key' => 'connects_sent_count', 'label' => ucfirst(__('laravel-crm::lang.connects_sent'))],
             ['key' => 'accepted_count', 'label' => ucfirst(__('laravel-crm::lang.accepted'))],
@@ -86,17 +98,61 @@ class LinkedinCampaignIndex extends Component
         ];
     }
 
-    public function campaigns(): LengthAwarePaginator
+    protected function resolveOverdueSubquery(): QueryBuilder
     {
-        return LinkedinCampaign::query()
-            ->when($this->search, fn (Builder $q) => $q->where(function (Builder $sub) {
-                $sub->where('name', 'like', "%{$this->search}%")
-                    ->orWhere('account_key', 'like', "%{$this->search}%");
+        return app(OutreachCampaignPriorityService::class)->campaignOverdueSubquery();
+    }
+
+    public function campaigns(?QueryBuilder $overdueSubquery = null): LengthAwarePaginator
+    {
+        $prefix = config('laravel-crm.db_table_prefix', 'crm_');
+        $campaignsTable = $prefix.'linkedin_campaigns';
+        $overdueSubquery ??= $this->resolveOverdueSubquery();
+
+        $sortColumn = (string) ($this->sortBy['column'] ?? 'created_at');
+        $sortDirection = strtolower((string) ($this->sortBy['direction'] ?? 'desc')) === 'asc' ? 'asc' : 'desc';
+
+        $allowedTableColumns = [
+            'name',
+            'platform',
+            'status',
+            'priority',
+            'total_recipients',
+            'connects_sent_count',
+            'accepted_count',
+            'dms_sent_count',
+            'replied_count',
+            'created_at',
+        ];
+
+        $query = LinkedinCampaign::query()
+            ->leftJoinSub($overdueSubquery, 'overdue_stats', function ($join) use ($campaignsTable) {
+                $join->on('overdue_stats.linkedin_campaign_id', '=', $campaignsTable.'.id');
+            })
+            ->select($campaignsTable.'.*')
+            ->selectRaw('COALESCE(overdue_stats.overdue_tasks_count, 0) AS overdue_tasks_count')
+            ->selectRaw('COALESCE(overdue_stats.overdue_recipients_count, 0) AS overdue_recipients_count')
+            ->selectRaw('COALESCE(overdue_stats.actionable_overdue_count, 0) AS actionable_overdue_count')
+            ->selectRaw('overdue_stats.oldest_overdue_at AS oldest_overdue_at')
+            ->when($this->search, fn (Builder $q) => $q->where(function (Builder $sub) use ($campaignsTable) {
+                $sub->where($campaignsTable.'.name', 'like', "%{$this->search}%")
+                    ->orWhere($campaignsTable.'.account_key', 'like', "%{$this->search}%");
             }))
-            ->when($this->status, fn (Builder $q) => $q->where('status', $this->status))
-            ->when($this->platform, fn (Builder $q) => $q->where('platform', $this->platform))
-            ->orderBy(...array_values($this->sortBy))
-            ->paginate(25);
+            ->when($this->status, fn (Builder $q) => $q->where($campaignsTable.'.status', $this->status))
+            ->when($this->platform, fn (Builder $q) => $q->where($campaignsTable.'.platform', $this->platform))
+            ->when($this->onlyOverdue, fn (Builder $q) => $q->whereRaw('COALESCE(overdue_stats.overdue_tasks_count, 0) > 0'));
+
+        if ($sortColumn === 'overdue_tasks_count') {
+            $query->orderBy('overdue_tasks_count', $sortDirection)
+                ->orderByDesc($campaignsTable.'.priority')
+                ->orderByDesc($campaignsTable.'.created_at');
+        } elseif (in_array($sortColumn, $allowedTableColumns, true)) {
+            $query->orderBy($campaignsTable.'.'.$sortColumn, $sortDirection);
+        } else {
+            $query->orderByDesc($campaignsTable.'.created_at');
+        }
+
+        return $query->paginate(25);
     }
 
     /**
@@ -232,6 +288,64 @@ class LinkedinCampaignIndex extends Component
         $this->success("Circuit breaker cleared — {$count} campaign(s) {$actionLabel}.");
     }
 
+    public function pushUpByOverdueTasks(): void
+    {
+        $campaigns = LinkedinCampaign::query()
+            ->when($this->platform, fn (Builder $q) => $q->where('platform', $this->platform))
+            ->where('status', '!=', LinkedinCampaign::STATUS_COMPLETED)
+            ->get();
+
+        foreach ($campaigns as $campaign) {
+            $this->authorize('update', $campaign);
+        }
+
+        $result = app(OutreachCampaignPriorityService::class)
+            ->pushUpByOverdueTasks(null, $this->platform ?: null);
+
+        $this->sortBy = ['column' => 'overdue_tasks_count', 'direction' => 'desc'];
+        $this->resetPage();
+
+        if ($result['prioritized_campaigns'] === 0) {
+            $this->info('No overdue CRM tasks are currently linked to active or paused outreach campaigns.');
+
+            return;
+        }
+
+        $this->success(
+            "Pushed up {$result['prioritized_campaigns']} campaign(s) covering ".number_format($result['total_overdue_tasks_covered']).' overdue task(s).'
+        );
+    }
+
+    public function boostCampaign(int $id): void
+    {
+        $campaign = LinkedinCampaign::find($id);
+
+        if (! $campaign) {
+            return;
+        }
+
+        $this->authorize('update', $campaign);
+
+        $newPriority = app(OutreachCampaignPriorityService::class)->boostCampaign($campaign);
+
+        $this->success("Pushed \"{$campaign->name}\" to top of outreach queue (Priority {$newPriority}).");
+    }
+
+    public function resetPriority(int $id): void
+    {
+        $campaign = LinkedinCampaign::find($id);
+
+        if (! $campaign) {
+            return;
+        }
+
+        $this->authorize('update', $campaign);
+
+        app(OutreachCampaignPriorityService::class)->resetCampaignPriority($campaign);
+
+        $this->info("Cleared queue priority for \"{$campaign->name}\".");
+    }
+
     public function delete(int $id): void
     {
         if ($campaign = LinkedinCampaign::find($id)) {
@@ -243,12 +357,16 @@ class LinkedinCampaignIndex extends Component
 
     public function render()
     {
+        $priorityService = app(OutreachCampaignPriorityService::class);
+
         return view('laravel-crm::livewire.linkedin-campaigns.linkedin-campaign-index', [
             'headers' => $this->headers(),
-            'campaigns' => $this->campaigns(),
+            'campaigns' => $this->campaigns($priorityService->campaignOverdueSubquery()),
             'statuses' => $this->statuses(),
             'platforms' => $this->platforms(),
             'telemetry' => $this->telemetry(),
+            'nextUp' => $priorityService->nextUpCampaigns(5, $this->platform ?: null),
+            'overdueSummary' => $priorityService->overdueBacklogSummary(),
         ]);
     }
 }

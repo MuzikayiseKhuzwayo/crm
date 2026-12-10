@@ -499,6 +499,40 @@ class LinkedinOutreachService
                     }
                 });
 
+            $prioritizedCampaigns = [];
+            foreach (array_keys($allowedCampaignStatuses) as $cid) {
+                $prio = (int) ($activeCampaigns->get($cid)?->priority ?? 0);
+                if ($prio > 0) {
+                    $prioritizedCampaigns[(int) $cid] = $prio;
+                }
+            }
+
+            if (! empty($prioritizedCampaigns)) {
+                $caseParts = [];
+                foreach ($prioritizedCampaigns as $cid => $prio) {
+                    $caseParts[] = "WHEN {$cid} THEN {$prio}";
+                }
+                $candidatesQuery->orderByRaw('CASE linkedin_campaign_id '.implode(' ', $caseParts).' ELSE 0 END DESC');
+            }
+
+            $prefix = config('laravel-crm.db_table_prefix', 'crm_');
+            $tasksTable = $prefix.'tasks';
+            $recipientsTable = $prefix.'linkedin_campaign_recipients';
+            $candidatesQuery->orderByRaw(
+                "CASE WHEN EXISTS (
+                    SELECT 1 FROM {$tasksTable} t
+                    WHERE t.deleted_at IS NULL
+                      AND t.completed_at IS NULL
+                      AND t.due_at IS NOT NULL
+                      AND t.due_at < ?
+                      AND (
+                          (t.taskable_type = ? AND {$recipientsTable}.lead_id IS NOT NULL AND t.taskable_id = {$recipientsTable}.lead_id)
+                          OR (t.taskable_type = ? AND {$recipientsTable}.person_id IS NOT NULL AND t.taskable_id = {$recipientsTable}.person_id)
+                      )
+                ) THEN 0 ELSE 1 END",
+                [$now->toDateTimeString(), Lead::class, Person::class]
+            );
+
             $candidatesQuery
                 ->orderByRaw('CASE WHEN attempt_count = 0 THEN 0 ELSE 1 END')
                 ->orderByRaw("CASE status WHEN 'connected' THEN 1 WHEN 'in_sequence' THEN 2 WHEN 'queued' THEN 3 ELSE 4 END")
