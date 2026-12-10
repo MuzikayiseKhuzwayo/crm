@@ -285,3 +285,78 @@ test('reconcile-outreach-tasks command previews in dry-run and completes histori
         ->and($uncontactedTask->fresh()->completed_at)->toBeNull()
         ->and(Task::where('taskable_id', $contactedLead->id)->count())->toBe(1);
 });
+
+test('reconcile-outreach-tasks handles pre-activity contacted recipients and cleanup-stale flag', function () {
+    $user = $this->actingAsUser();
+
+    $campaign = LinkedinCampaign::create([
+        'name' => 'Dubstrata LinkedIn',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'sequence_steps' => [['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'body' => 'Hi']],
+        'user_owner_id' => $user->id,
+        'user_created_id' => $user->id,
+        'user_updated_id' => $user->id,
+    ]);
+
+    $repliedLead = Lead::create([
+        'title' => 'Replied Hedge Fund - PM',
+        'user_owner_id' => $user->id,
+        'user_assigned_id' => $user->id,
+    ]);
+
+    $fallenOffLead = Lead::create([
+        'title' => 'Fallen Off Fund - PM',
+        'relay_status' => 'fallen_off',
+        'user_owner_id' => $user->id,
+        'user_assigned_id' => $user->id,
+    ]);
+
+    LinkedinCampaignRecipient::create([
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $repliedLead->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'profile_url' => 'https://www.linkedin.com/in/replied-pm/',
+        'status' => LinkedinCampaignRecipient::STATUS_REPLIED,
+        'current_step' => 1,
+        'replied_at' => Carbon::parse('2026-12-07 09:30:00'),
+    ]);
+
+    $repliedInitialTask = Task::create([
+        'name' => 'LinkedIn Note: Angle A (Crypto Prop / MMs)',
+        'description' => 'Initial connect note.',
+        'taskable_type' => Lead::class,
+        'taskable_id' => $repliedLead->id,
+        'due_at' => now()->subDays(5),
+        'user_owner_id' => $user->id,
+        'user_assigned_id' => $user->id,
+    ]);
+
+    $repliedCustomTask = Task::create([
+        'name' => 'Numida Follow-Up: Scope 14-Day Pilot',
+        'description' => 'Bespoke deal follow-up.',
+        'taskable_type' => Lead::class,
+        'taskable_id' => $repliedLead->id,
+        'due_at' => now()->addDays(10),
+        'user_owner_id' => $user->id,
+        'user_assigned_id' => $user->id,
+    ]);
+
+    $fallenOffTask = Task::create([
+        'name' => 'Playbook Scenario 1: Accept in Silence (Audit Paper)',
+        'description' => 'Stale fallen_off task.',
+        'taskable_type' => Lead::class,
+        'taskable_id' => $fallenOffLead->id,
+        'due_at' => now()->subDays(10),
+        'user_owner_id' => $user->id,
+        'user_assigned_id' => $user->id,
+    ]);
+
+    $this->artisan('laravelcrm:reconcile-outreach-tasks', ['--cleanup-stale' => true])
+        ->expectsOutputToContain('Completed 1 open outreach task(s) and soft-deleted 1 stale fallen_off/disqualified task(s) across 2 lead(s).')
+        ->assertExitCode(0);
+
+    expect($repliedInitialTask->fresh()->completed_at?->toDateTimeString())->toBe('2026-12-07 09:30:00')
+        ->and($repliedCustomTask->fresh()->completed_at)->toBeNull()
+        ->and(Task::withTrashed()->find($fallenOffTask->id)->trashed())->toBeTrue();
+});
