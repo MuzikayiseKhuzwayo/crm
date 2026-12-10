@@ -4,9 +4,12 @@ namespace VentureDrake\LaravelCrm\Services;
 
 use App\Models\User;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Schema;
 use Ramsey\Uuid\Uuid;
 use VentureDrake\LaravelCrm\Models\Lead;
+use VentureDrake\LaravelCrm\Models\OutreachActivity;
 use VentureDrake\LaravelCrm\Models\Task;
+use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 
 class SalesPlaybookService
 {
@@ -858,6 +861,26 @@ class SalesPlaybookService
             'closed won', 'closed lost', 'disqualified', 'unsubscribed', 'do not contact',
         ])) {
             return false;
+        }
+
+        $outreachActivityTable = (new OutreachActivity)->getTable();
+        if (Schema::hasTable($outreachActivityTable)) {
+            $alreadyContacted = OutreachActivity::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->where('lead_id', $lead->id)
+                ->where(function ($q) {
+                    $q->whereIn('activity_type', [
+                        OutreachActivity::TYPE_CONNECTION_SENT,
+                        OutreachActivity::TYPE_CONNECTION_ACCEPTED,
+                    ])->orWhere(function ($mq) {
+                        $mq->where('activity_type', OutreachActivity::TYPE_MESSAGE_SENT)
+                            ->where('direction', OutreachActivity::DIRECTION_OUTBOUND);
+                    });
+                })
+                ->exists();
+
+            if ($alreadyContacted) {
+                return false;
+            }
         }
 
         return true;

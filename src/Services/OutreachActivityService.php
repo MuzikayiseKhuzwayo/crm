@@ -13,6 +13,7 @@ use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachMessage;
 use VentureDrake\LaravelCrm\Models\OutreachActivity;
 use VentureDrake\LaravelCrm\Models\Person;
+use VentureDrake\LaravelCrm\Models\Task;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 
 class OutreachActivityService
@@ -152,7 +153,155 @@ class OutreachActivityService
             $this->haltActiveEmailSequencesOnReply($lead, $person, $effectiveTeamId, $occurredAt);
         }
 
+        if ($this->activitySatisfiesOutreachTasks($outreachActivity)) {
+            $this->reconcileOpenOutreachTasksForActivity($outreachActivity, $lead, $person);
+        }
+
         return ['status' => 'created', 'activity' => $outreachActivity];
+    }
+
+    public function activitySatisfiesOutreachTasks(OutreachActivity $activity): bool
+    {
+        $type = strtolower(trim((string) $activity->activity_type));
+        $direction = strtolower(trim((string) $activity->direction));
+
+        if (in_array($type, [
+            OutreachActivity::TYPE_CONNECTION_SENT,
+            OutreachActivity::TYPE_CONNECTION_ACCEPTED,
+        ], true)) {
+            return true;
+        }
+
+        return $type === OutreachActivity::TYPE_MESSAGE_SENT
+            && $direction === OutreachActivity::DIRECTION_OUTBOUND;
+    }
+
+    /**
+     * Auto-complete open outreach playbook tasks that have already been satisfied
+     * by an outbound OutreachActivity, without triggering duplicate manual follow-up tasks.
+     */
+    public function reconcileOpenOutreachTasksForActivity(
+        OutreachActivity $activity,
+        ?Lead $lead = null,
+        ?Person $person = null,
+        bool $dryRun = false
+    ): int {
+        if (! $this->activitySatisfiesOutreachTasks($activity)) {
+            return 0;
+        }
+
+        if (! $lead && $activity->lead_id) {
+            $lead = Lead::withoutGlobalScope(BelongsToTeamsScope::class)->find($activity->lead_id);
+        }
+        if (! $person && $activity->person_id) {
+            $person = Person::withoutGlobalScope(BelongsToTeamsScope::class)->find($activity->person_id);
+        }
+
+        if (! $lead && ! $person) {
+            return 0;
+        }
+
+        $openTasks = Task::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->whereNull('completed_at')
+            ->where(function (Builder $q) use ($lead, $person) {
+                if ($lead) {
+                    $q->where(function (Builder $lq) use ($lead) {
+                        $lq->whereIn('taskable_type', array_unique([Lead::class, $lead->getMorphClass()]))
+                            ->where('taskable_id', $lead->id);
+                    });
+                }
+                if ($person) {
+                    $method = $lead ? 'orWhere' : 'where';
+                    $q->{$method}(function (Builder $pq) use ($person) {
+                        $pq->whereIn('taskable_type', array_unique([Person::class, $person->getMorphClass()]))
+                            ->where('taskable_id', $person->id);
+                    });
+                }
+            })
+            ->get();
+
+        if ($openTasks->isEmpty()) {
+            return 0;
+        }
+
+        $completedAt = $activity->occurred_at ?? $activity->created_at ?? now();
+        $platformLabel = ucfirst(strtolower(trim((string) ($activity->platform ?: 'outreach'))));
+        $actionLabel = str_replace('_', ' ', strtolower(trim((string) $activity->activity_type)));
+        $auditNote = "[Auto-completed via {$platformLabel} {$actionLabel} on {$completedAt->format('Y-m-d H:i')}]";
+
+        $completedCount = 0;
+
+        foreach ($openTasks as $task) {
+            if (! $this->isTaskSatisfiedByActivity($task, $activity)) {
+                continue;
+            }
+
+            $completedCount++;
+
+            if ($dryRun) {
+                continue;
+            }
+
+            $existingDescription = (string) ($task->description ?? '');
+            if (! str_contains($existingDescription, '[Auto-completed via ')) {
+                $task->description = trim($existingDescription."\n\n".$auditNote);
+            }
+            $task->completed_at = $completedAt;
+            // Bypass TaskObserver so automated outreach does not spawn duplicate manual Playbook Scenario tasks.
+            $task->saveQuietly();
+
+            if ($lead) {
+                app(LeadStatusAutomationService::class)->handleTaskCompleted($task, autoCreateTasks: false);
+            }
+        }
+
+        return $completedCount;
+    }
+
+    public function isTaskSatisfiedByActivity(Task $task, OutreachActivity $activity): bool
+    {
+        $taskName = strtolower(trim((string) ($task->name ?? '')));
+        if ($taskName === '') {
+            return false;
+        }
+
+        $initialOutreachPatterns = [
+            'linkedin note:',
+            'send a connection request',
+            'connection request',
+            'connection note',
+            'connect with prospect',
+        ];
+
+        foreach ($initialOutreachPatterns as $pattern) {
+            if (str_contains($taskName, $pattern)) {
+                return true;
+            }
+        }
+
+        $type = strtolower(trim((string) $activity->activity_type));
+        $direction = strtolower(trim((string) $activity->direction));
+        if ($type !== OutreachActivity::TYPE_MESSAGE_SENT || $direction !== OutreachActivity::DIRECTION_OUTBOUND) {
+            return false;
+        }
+
+        $followUpPlaybookPatterns = [
+            'playbook scenario 1',
+            'playbook scenario 4',
+        ];
+
+        foreach ($followUpPlaybookPatterns as $pattern) {
+            if (str_contains($taskName, $pattern)) {
+                $occurredAt = $activity->occurred_at ?? $activity->created_at;
+                if ($task->created_at === null || $occurredAt === null) {
+                    return true;
+                }
+
+                return $occurredAt->greaterThanOrEqualTo($task->created_at);
+            }
+        }
+
+        return false;
     }
 
     protected function haltActiveEmailSequencesOnReply(

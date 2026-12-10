@@ -52,6 +52,7 @@ use VentureDrake\LaravelCrm\Console\LaravelCrmOrganizationTypes;
 use VentureDrake\LaravelCrm\Console\LaravelCrmOutreachEmailDispatch;
 use VentureDrake\LaravelCrm\Console\LaravelCrmPermissions;
 use VentureDrake\LaravelCrm\Console\LaravelCrmPruneTemplateLeads;
+use VentureDrake\LaravelCrm\Console\LaravelCrmReconcileOutreachTasks;
 use VentureDrake\LaravelCrm\Console\LaravelCrmReminders;
 use VentureDrake\LaravelCrm\Console\LaravelCrmRotateAccountRelay;
 use VentureDrake\LaravelCrm\Console\LaravelCrmSampleData;
@@ -1033,6 +1034,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
                 LaravelCrmRotateAccountRelay::class,
                 LaravelCrmInitRelayBaskets::class,
                 LaravelCrmGeneratePlaybookTasks::class,
+                LaravelCrmReconcileOutreachTasks::class,
                 IssueApiToken::class,
                 LaravelCrmAgentHeartbeat::class,
                 LaravelCrmAgentTelegramPoll::class,
