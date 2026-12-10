@@ -10,6 +10,7 @@ use VentureDrake\LaravelCrm\Models\Activity;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
+use VentureDrake\LaravelCrm\Models\LinkedinOutreachEvent;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachMessage;
 use VentureDrake\LaravelCrm\Models\OutreachActivity;
 use VentureDrake\LaravelCrm\Models\Person;
@@ -479,6 +480,8 @@ class OutreachActivityService
         $prevMinuteKey = null;
         $earliestOccurredAt = null;
         $latestOccurredAt = null;
+        $latestInboundAt = null;
+        $latestInboundSnippet = null;
         $effectiveTeamId = $teamId ?? $recipient?->team_id ?? $campaign?->team_id ?? $lead?->team_id ?? $person?->team_id;
         $messages = $this->normalizeThreadMessageDirections(
             $messages,
@@ -572,6 +575,55 @@ class OutreachActivityService
                     $body,
                     LinkedinOutreachMessage::computeContentHash($body)
                 )->afterCommit();
+            }
+
+            if ($isInbound && ($latestInboundAt === null || $occurredAt->gte($latestInboundAt))) {
+                $latestInboundAt = $occurredAt->copy();
+                $latestInboundSnippet = $body;
+            }
+        }
+
+        if (
+            ! $isBackfill
+            && $recipient
+            && $campaign
+            && $latestInboundAt !== null
+            && empty(($recipient->metadata ?? [])['pending_reply_draft_id'])
+            && in_array($recipient->status, [
+                LinkedinCampaignRecipient::STATUS_QUEUED,
+                LinkedinCampaignRecipient::STATUS_CONNECT_SENT,
+                LinkedinCampaignRecipient::STATUS_AWAITING_COMMENT_REPLY,
+                LinkedinCampaignRecipient::STATUS_CONNECTED,
+                LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+            ], true)
+        ) {
+            $recipient->update([
+                'status' => LinkedinCampaignRecipient::STATUS_REPLIED,
+                'replied_at' => $recipient->replied_at ?? $latestInboundAt,
+                'next_action_at' => null,
+                'attempt_count' => 0,
+            ]);
+
+            $campaign->increment('replied_count');
+
+            LinkedinOutreachEvent::create([
+                'team_id' => $effectiveTeamId,
+                'linkedin_campaign_id' => $campaign->id,
+                'linkedin_campaign_recipient_id' => $recipient->id,
+                'platform' => $platform,
+                'account_key' => $accountKey,
+                'action' => LinkedinOutreachEvent::ACTION_REPLY_RECEIVED,
+                'step' => (int) $recipient->current_step,
+                'payload' => array_filter([
+                    'source' => $source,
+                    'snippet' => $latestInboundSnippet !== null ? mb_substr($latestInboundSnippet, 0, 400) : null,
+                    'thread_url' => $threadUrl,
+                ], static fn ($v) => $v !== null && $v !== ''),
+                'occurred_at' => $latestInboundAt,
+            ]);
+
+            if ($lead) {
+                $lead->update(['relay_status' => 'engaged']);
             }
         }
 

@@ -16,6 +16,7 @@ use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\Pipeline;
 use VentureDrake\LaravelCrm\Models\PipelineStage;
 use VentureDrake\LaravelCrm\Services\LinkedinOutreachService;
+use VentureDrake\LaravelCrm\Services\OutreachActivityService;
 
 afterEach(function () {
     Carbon::setTestNow();
@@ -2758,7 +2759,173 @@ test('syncThreadTranscript and completeTask correct misattributed outbound messa
 
         // Corrected prior outbound count = 1 (only connect note), so step stays at 2 rather than jumping to 4.
         $recipient->refresh();
-        expect($recipient->current_step)->toBe(2);
+        expect($recipient->current_step)->toBe(2)
+            ->and($recipient->status)->toBe(LinkedinCampaignRecipient::STATUS_REPLIED)
+            ->and($recipient->next_action_at)->toBeNull();
+    } finally {
+        Carbon::setTestNow();
+    }
+});
+
+test('live syncThreadTranscript transitions active recipient to replied and claimNextTask skips recipients with recorded inbound replies', function () {
+    $now = Carbon::parse('2026-12-10 12:50:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    try {
+        $ownerModel = config('auth.providers.users.model', User::class);
+        $owner = $ownerModel::create([
+            'name' => 'Muzi Khuzwayo',
+            'email' => 'muzi-inbound-guard@example.com',
+            'password' => bcrypt('secret'),
+        ]);
+
+        $person = Person::create([
+            'team_id' => 1,
+            'first_name' => 'Iryna',
+            'last_name' => 'Shyrmer',
+            'linkedin' => 'https://www.linkedin.com/in/iryna-shyrmer',
+        ]);
+
+        $lead = Lead::create([
+            'team_id' => 1,
+            'person_id' => $person->id,
+            'user_owner_id' => $owner->id,
+            'title' => 'Global Spirits - Procurement',
+            'linkedin' => 'https://www.linkedin.com/in/iryna-shyrmer',
+        ]);
+
+        $campaign = LinkedinCampaign::create([
+            'team_id' => 1,
+            'user_owner_id' => $owner->id,
+            'name' => 'Inbound Reply Guard Campaign',
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'account_key' => 'default',
+            'status' => LinkedinCampaign::STATUS_ACTIVE,
+            'min_delay_seconds' => 0,
+            'max_delay_seconds' => 0,
+            'active_days' => [1, 2, 3, 4, 5, 6, 7],
+            'active_start_hour' => 0,
+            'active_end_hour' => 23,
+            'timezone' => 'UTC',
+            'sequence_steps' => [
+                ['step' => 1, 'action' => 'connect', 'body' => 'Connect', 'delay_hours' => 0],
+                ['step' => 2, 'action' => 'dm', 'body' => 'DM 1', 'delay_hours' => 4],
+                ['step' => 3, 'action' => 'follow_up', 'body' => 'DM 2', 'delay_hours' => 72],
+            ],
+        ]);
+
+        $recipient = LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'lead_id' => $lead->id,
+            'person_id' => $person->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'linkedin_url' => 'https://www.linkedin.com/in/iryna-shyrmer',
+            'normalized_linkedin_slug' => 'iryna-shyrmer',
+            'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+            'current_step' => 2,
+            'connect_sent_at' => $now->copy()->subDays(4),
+            'connected_at' => $now->copy()->subDays(3),
+            'last_dm_sent_at' => $now->copy()->subDays(3),
+            'next_action_at' => $now->copy()->subHour(),
+        ]);
+
+        // Case 1: Live transcript sync with an earlier inbound reply followed by a manual outbound message
+        app(OutreachActivityService::class)->syncThreadTranscript(
+            1,
+            LinkedinCampaign::PLATFORM_LINKEDIN,
+            'default',
+            [
+                [
+                    'direction' => 'outbound',
+                    'sender_name' => 'Muzi Khuzwayo',
+                    'body' => 'Hi Iryna — glad to connect.',
+                    'occurred_at' => '2026-12-06T06:57:00Z',
+                ],
+                [
+                    'direction' => 'inbound',
+                    'sender_name' => 'Iryna Shyrmer',
+                    'body' => 'Could you share your company presentation? Iryna@afromix.co.ke',
+                    'occurred_at' => '2026-12-06T09:00:00Z',
+                ],
+                [
+                    'direction' => 'outbound',
+                    'sender_name' => 'Muzi Khuzwayo',
+                    'body' => 'Great, I will send these docs over shortly.',
+                    'occurred_at' => '2026-12-06T10:00:00Z',
+                ],
+            ],
+            [
+                'recipient' => $recipient,
+                'campaign' => $campaign,
+                'source' => OutreachActivity::SOURCE_THREAD_SCRAPE,
+            ]
+        );
+
+        $recipient->refresh();
+        $campaign->refresh();
+        expect($recipient->status)->toBe(LinkedinCampaignRecipient::STATUS_REPLIED)
+            ->and($recipient->next_action_at)->toBeNull()
+            ->and($recipient->replied_at?->toIso8601String())->toBe('2026-12-06T09:00:00+00:00')
+            ->and((int) $campaign->replied_count)->toBe(1);
+
+        // Case 2: Existing stale in_sequence recipient with a recorded inbound message is skipped on claimNextTask
+        $stalePerson = Person::create([
+            'team_id' => 1,
+            'first_name' => 'Upendar',
+            'last_name' => 'Unnam',
+            'linkedin' => 'https://www.linkedin.com/in/upendar-unnam',
+        ]);
+        $staleLead = Lead::create([
+            'team_id' => 1,
+            'person_id' => $stalePerson->id,
+            'user_owner_id' => $owner->id,
+            'title' => 'Cloud CTC',
+            'linkedin' => 'https://www.linkedin.com/in/upendar-unnam',
+        ]);
+        $staleRecipient = LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'lead_id' => $staleLead->id,
+            'person_id' => $stalePerson->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'linkedin_url' => 'https://www.linkedin.com/in/upendar-unnam',
+            'normalized_linkedin_slug' => 'upendar-unnam',
+            'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+            'current_step' => 2,
+            'connect_sent_at' => $now->copy()->subDays(4),
+            'connected_at' => $now->copy()->subDays(4),
+            'last_dm_sent_at' => $now->copy()->subDays(4),
+            'next_action_at' => $now->copy()->subMinute(),
+        ]);
+
+        OutreachActivity::create([
+            'external_id' => 'ext-upendar-inbound-test',
+            'team_id' => 1,
+            'lead_id' => $staleLead->id,
+            'person_id' => $stalePerson->id,
+            'linkedin_campaign_id' => $campaign->id,
+            'linkedin_campaign_recipient_id' => $staleRecipient->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'account_key' => 'default',
+            'activity_type' => OutreachActivity::TYPE_MESSAGE_RECEIVED,
+            'actor' => OutreachActivity::ACTOR_LEAD,
+            'direction' => OutreachActivity::DIRECTION_INBOUND,
+            'step' => 2,
+            'body' => '0743253241 is my number, please call me.',
+            'content_hash' => hash('sha256', '0743253241 is my number, please call me.'),
+            'source' => OutreachActivity::SOURCE_THREAD_SCRAPE,
+            'occurred_at' => $now->copy()->subDays(3),
+        ]);
+
+        $claimed = (new LinkedinOutreachService)->claimNextTask(1, 'worker-guard-test');
+        expect($claimed)->toBeNull();
+
+        $staleRecipient->refresh();
+        $campaign->refresh();
+        expect($staleRecipient->status)->toBe(LinkedinCampaignRecipient::STATUS_REPLIED)
+            ->and($staleRecipient->next_action_at)->toBeNull()
+            ->and((int) $campaign->replied_count)->toBe(2);
     } finally {
         Carbon::setTestNow();
     }

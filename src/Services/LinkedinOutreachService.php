@@ -597,6 +597,39 @@ class LinkedinOutreachService
                     continue;
                 }
 
+                if (empty(($recipient->metadata ?? [])['pending_reply_draft_id'])) {
+                    $existingInboundAt = $this->findRecordedInboundTimestamp($recipient);
+                    if ($existingInboundAt !== null) {
+                        $recipient->update([
+                            'status' => LinkedinCampaignRecipient::STATUS_REPLIED,
+                            'replied_at' => $recipient->replied_at ?? $existingInboundAt,
+                            'next_action_at' => null,
+                            'attempt_count' => 0,
+                        ]);
+
+                        $campaign->increment('replied_count');
+
+                        LinkedinOutreachEvent::create([
+                            'team_id' => $recipient->team_id ?? $campaign->team_id,
+                            'linkedin_campaign_id' => $campaign->id,
+                            'linkedin_campaign_recipient_id' => $recipient->id,
+                            'platform' => $campaign->effectivePlatform(),
+                            'account_key' => $campaign->effectiveAccountKey(),
+                            'action' => LinkedinOutreachEvent::ACTION_REPLY_RECEIVED,
+                            'step' => (int) $recipient->current_step,
+                            'payload' => ['source' => 'recorded_inbound_guard'],
+                            'occurred_at' => $existingInboundAt,
+                        ]);
+
+                        if ($lead) {
+                            $lead->update(['relay_status' => 'engaged']);
+                        }
+                        $this->syncLeadStageForOutreachEvent($recipient, 'replied');
+
+                        continue;
+                    }
+                }
+
                 $nextStep = $this->getNextStep($campaign, (int) $recipient->current_step);
 
                 if ($nextStep === null) {
@@ -974,6 +1007,11 @@ class LinkedinOutreachService
                         'source' => OutreachActivity::SOURCE_THREAD_SCRAPE,
                     ]
                 );
+            }
+
+            $recipient->refresh();
+            if ($recipient->status === LinkedinCampaignRecipient::STATUS_REPLIED) {
+                $this->syncLeadStageForOutreachEvent($recipient, 'replied');
             }
 
             $this->outreachActivityService->record([
@@ -2802,6 +2840,28 @@ class LinkedinOutreachService
             $noteContent .= "\n\n{$sentText}";
         }
         $this->logLegacyNoteOnly($recipient, $campaign, $noteContent, $now);
+    }
+
+    protected function findRecordedInboundTimestamp(LinkedinCampaignRecipient $recipient): ?Carbon
+    {
+        $activity = OutreachActivity::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->where('linkedin_campaign_recipient_id', $recipient->id)
+            ->where('activity_type', OutreachActivity::TYPE_MESSAGE_RECEIVED)
+            ->where('direction', OutreachActivity::DIRECTION_INBOUND)
+            ->orderByDesc('occurred_at')
+            ->first(['occurred_at']);
+
+        if ($activity?->occurred_at) {
+            return Carbon::parse($activity->occurred_at);
+        }
+
+        $legacyMessage = LinkedinOutreachMessage::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->where('linkedin_campaign_recipient_id', $recipient->id)
+            ->where('direction', LinkedinOutreachMessage::DIRECTION_INBOUND)
+            ->orderByDesc('occurred_at')
+            ->first(['occurred_at']);
+
+        return $legacyMessage?->occurred_at ? Carbon::parse($legacyMessage->occurred_at) : null;
     }
 
     protected function resolveReclaimStatus(LinkedinCampaignRecipient $recipient): string
