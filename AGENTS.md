@@ -144,6 +144,18 @@ Form-specific traits live in `src/Livewire/Traits/`:
 | **Frontend** | Host: Tailwind v4 + Vite; package builds independently via its own `vite.config.js` |
 | **Dev tooling** | Laravel Boost (MCP), Pail logs, Pest 4 (incl. browser testing) |
 
+### Production Server (`crm-prod-server`) Layout & SSH Probe Convention
+
+| Aspect | Detail |
+|---|---|
+| **SSH Host** | `crm-prod-server` (URL: `https://crm.techfusion-alchemy.xyz`) |
+| **Package Repo** | `/var/www/laravel-crm` (`git pull origin master` here) |
+| **Served Laravel Root** | `/var/www/laravel-crm/vendor/orchestra/testbench-core/laravel` (Nginx `root` points to `.../public`; run `sudo -u www-data php artisan ...` here) |
+| **Active `.env`** | `/var/www/laravel-crm/vendor/orchestra/testbench-core/laravel/.env` (keep `/var/www/laravel-crm/.env` in sync for package-root CLI commands) |
+| **Web / PHP-FPM User** | `www-data` — keep `.../storage` and `.../storage/app` owned by `www-data:www-data` with `ug+rwX` and `g+s` on directories |
+| **Logs & Nginx Config** | `.../storage/logs/laravel.log`, `/etc/nginx/sites-available/default` |
+| **SSH Probe Rule** | From Windows PowerShell, always send remote PHP/SQL probes via base64-encoded UTF-8 payloads (`$b64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($php)); ssh crm-prod-server "echo $b64 | base64 -d | sudo -u www-data php"`) on the first attempt — never use nested-quote `ssh ... "php -r '...'"` |
+
 ## Developer Workflows
 
 ```bash
