@@ -480,6 +480,14 @@ class OutreachActivityService
         $earliestOccurredAt = null;
         $latestOccurredAt = null;
         $effectiveTeamId = $teamId ?? $recipient?->team_id ?? $campaign?->team_id ?? $lead?->team_id ?? $person?->team_id;
+        $messages = $this->normalizeThreadMessageDirections(
+            $messages,
+            $campaign,
+            $recipient,
+            $person,
+            $lead,
+            $normalizedHandle
+        );
 
         foreach ($messages as $idx => $msg) {
             if (! is_array($msg)) {
@@ -952,5 +960,98 @@ class OutreachActivityService
         }
 
         return null;
+    }
+
+    /**
+     * Correct misattributed outbound thread messages when sender_name or sender_handle
+     * unambiguously identifies the prospect rather than the campaign/CRM owner.
+     *
+     * @param  array<int, mixed>  $messages
+     * @return array<int, mixed>
+     */
+    public function normalizeThreadMessageDirections(
+        array $messages,
+        ?LinkedinCampaign $campaign = null,
+        ?LinkedinCampaignRecipient $recipient = null,
+        ?Person $person = null,
+        ?Lead $lead = null,
+        ?string $normalizedHandle = null
+    ): array {
+        if (empty($messages)) {
+            return $messages;
+        }
+
+        if (! $lead && $recipient?->lead_id) {
+            $lead = Lead::withoutGlobalScope(BelongsToTeamsScope::class)->find($recipient->lead_id);
+        }
+        if (! $person && $lead?->person_id) {
+            $person = Person::withoutGlobalScope(BelongsToTeamsScope::class)->find($lead->person_id);
+        }
+        if (! $person && $recipient?->person_id) {
+            $person = Person::withoutGlobalScope(BelongsToTeamsScope::class)->find($recipient->person_id);
+        }
+
+        $prospectName = trim((string) ($person?->name ?? ''));
+        $prospectHandle = $normalizedHandle ?: $recipient?->resolvedNormalizedHandle();
+        $ownerName = trim((string) ($campaign?->ownerUser?->name ?? $lead?->ownerUser?->name ?? auth()->user()?->name ?? ''));
+        $platform = $campaign?->effectivePlatform() ?? $recipient?->platform ?? LinkedinCampaign::PLATFORM_LINKEDIN;
+
+        foreach ($messages as $idx => $msg) {
+            if (! is_array($msg)) {
+                continue;
+            }
+
+            $direction = strtolower(trim((string) ($msg['direction'] ?? 'outbound')));
+            if ($direction === OutreachActivity::DIRECTION_INBOUND) {
+                continue;
+            }
+
+            $senderName = trim((string) ($msg['sender_name'] ?? ''));
+            $senderHandle = ! empty($msg['sender_handle'])
+                ? $this->normalizeHandle($platform, (string) $msg['sender_handle'])
+                : null;
+
+            $matchesOwner = $ownerName !== '' && $senderName !== '' && $this->personNamesMatch($senderName, $ownerName);
+            if ($matchesOwner) {
+                continue;
+            }
+
+            $matchesProspectName = $prospectName !== '' && $senderName !== '' && $this->personNamesMatch($senderName, $prospectName);
+            $matchesProspectHandle = $prospectHandle !== null && $prospectHandle !== '' && $senderHandle === $prospectHandle;
+
+            if ($matchesProspectName || $matchesProspectHandle) {
+                $msg['direction'] = OutreachActivity::DIRECTION_INBOUND;
+                $messages[$idx] = $msg;
+            }
+        }
+
+        return $messages;
+    }
+
+    protected function personNamesMatch(string $a, string $b): bool
+    {
+        $tokenize = static function (string $raw): array {
+            $ascii = iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $raw) ?: $raw;
+            $cleaned = preg_replace('/\([^)]{1,24}\)/', ' ', mb_strtolower($ascii, 'UTF-8')) ?? $ascii;
+            $cleaned = preg_replace('/[^a-z0-9\s-]/', ' ', $cleaned) ?? $cleaned;
+            $parts = preg_split('/\s+/', trim($cleaned)) ?: [];
+
+            return array_values(array_filter($parts, static fn (string $t): bool => $t !== ''));
+        };
+
+        $tokensA = $tokenize($a);
+        $tokensB = $tokenize($b);
+
+        if (count($tokensA) < 2 || count($tokensB) < 2) {
+            return $tokensA !== [] && $tokensA === $tokensB;
+        }
+
+        if ($tokensA[0] === $tokensB[0] && end($tokensA) === end($tokensB)) {
+            return true;
+        }
+
+        $overlap = count(array_intersect($tokensA, $tokensB));
+
+        return $overlap >= min(count($tokensA), count($tokensB));
     }
 }

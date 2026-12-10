@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\User;
 use Carbon\Carbon;
 use VentureDrake\LaravelCrm\Models\Activity;
 use VentureDrake\LaravelCrm\Models\Lead;
@@ -2645,6 +2646,119 @@ test('claimNextTask exposes has_connect_note and completeTask honors explicit Co
         expect($claimedWithNote)->not->toBeNull()
             ->and($claimedWithNote['recipient_external_id'])->toBe($withConnectNote->external_id)
             ->and($claimedWithNote['has_connect_note'])->toBeTrue();
+    } finally {
+        Carbon::setTestNow();
+    }
+});
+
+test('syncThreadTranscript and completeTask correct misattributed outbound messages whose sender matches prospect', function () {
+    $now = Carbon::parse('2026-12-10 11:17:27', 'UTC');
+    Carbon::setTestNow($now);
+
+    try {
+        $ownerModel = config('auth.providers.users.model', User::class);
+        $owner = $ownerModel::create([
+            'name' => 'Muzi Khuzwayo',
+            'email' => 'muzi-mokua-test@example.com',
+            'password' => bcrypt('secret'),
+        ]);
+
+        $person = Person::create([
+            'team_id' => 1,
+            'first_name' => 'Mokua omae',
+            'last_name' => 'Obare',
+            'linkedin' => 'https://www.linkedin.com/in/mokua-omae-obare-b58b4a293',
+        ]);
+
+        $lead = Lead::create([
+            'team_id' => 1,
+            'person_id' => $person->id,
+            'user_owner_id' => $owner->id,
+            'title' => 'Open cipher - DEFI analyst',
+            'linkedin' => 'https://www.linkedin.com/in/mokua-omae-obare-b58b4a293',
+        ]);
+
+        $campaign = LinkedinCampaign::create([
+            'team_id' => 1,
+            'user_owner_id' => $owner->id,
+            'name' => 'Mokua Defense Campaign',
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'account_key' => 'default',
+            'status' => LinkedinCampaign::STATUS_ACTIVE,
+            'min_delay_seconds' => 0,
+            'max_delay_seconds' => 0,
+            'sequence_steps' => [
+                ['step' => 1, 'action' => 'connect', 'body' => 'Connect', 'delay_hours' => 0],
+                ['step' => 2, 'action' => 'dm', 'body' => 'DM 1', 'delay_hours' => 4],
+                ['step' => 3, 'action' => 'follow_up', 'body' => 'DM 2', 'delay_hours' => 72],
+                ['step' => 4, 'action' => 'follow_up', 'body' => 'DM 3', 'delay_hours' => 96],
+            ],
+        ]);
+
+        $recipient = LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'lead_id' => $lead->id,
+            'person_id' => $person->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'linkedin_url' => 'https://www.linkedin.com/in/mokua-omae-obare-b58b4a293',
+            'normalized_linkedin_slug' => 'mokua-omae-obare-b58b4a293',
+            'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+            'current_step' => 1,
+            'connect_sent_at' => $now->copy()->subDays(10),
+            'connected_at' => $now->copy()->subDays(10),
+            'lease_token' => 'tok-mokua-fix',
+            'lease_expires_at' => $now->copy()->addMinutes(5),
+        ]);
+
+        $service = new LinkedinOutreachService;
+        $service->completeTask($recipient, 'tok-mokua-fix', [
+            'sent_text' => 'Following up with a quick note',
+            'completed_step' => 2,
+            // Inflated count from misattributed prospect messages in worker payload:
+            'prior_outbound_count' => 4,
+            'thread_messages' => [
+                [
+                    'direction' => 'outbound',
+                    'sender_name' => 'Muzikayise Khuzwayo',
+                    'sender_handle' => 'acoaacjs7okbbwbspo--0fb6azcxtzxxz7tdkei',
+                    'body' => 'Hi Mokua — initial connect note.',
+                    'occurred_at' => '2026-11-25T10:00:00Z',
+                ],
+                [
+                    'direction' => 'outbound',
+                    'sender_name' => 'Mokua omae Obare',
+                    'sender_handle' => 'acoaaecuwfqbqkmthkmvmuedztncx_a1arom4hq',
+                    'body' => 'yes i do BTC spot and futures',
+                    'occurred_at' => '2026-11-26T10:00:00Z',
+                ],
+                [
+                    'direction' => 'outbound',
+                    'sender_name' => 'Mokua omae Obare',
+                    'sender_handle' => 'acoaaecuwfqbqkmthkmvmuedztncx_a1arom4hq',
+                    'body' => 'sounds interesting',
+                    'occurred_at' => '2026-11-27T10:00:00Z',
+                ],
+            ],
+        ]);
+
+        $prospectActivity = OutreachActivity::where('lead_id', $lead->id)
+            ->where('body', 'yes i do BTC spot and futures')
+            ->firstOrFail();
+
+        expect($prospectActivity->direction)->toBe(OutreachActivity::DIRECTION_INBOUND)
+            ->and($prospectActivity->activity_type)->toBe(OutreachActivity::TYPE_MESSAGE_RECEIVED)
+            ->and($prospectActivity->actor)->toBe(OutreachActivity::ACTOR_LEAD);
+
+        $prospectLegacyMsg = LinkedinOutreachMessage::where('linkedin_campaign_recipient_id', $recipient->id)
+            ->where('body_snippet', 'yes i do BTC spot and futures')
+            ->firstOrFail();
+
+        expect($prospectLegacyMsg->direction)->toBe(LinkedinOutreachMessage::DIRECTION_INBOUND);
+
+        // Corrected prior outbound count = 1 (only connect note), so step stays at 2 rather than jumping to 4.
+        $recipient->refresh();
+        expect($recipient->current_step)->toBe(2);
     } finally {
         Carbon::setTestNow();
     }

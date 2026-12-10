@@ -775,19 +775,37 @@ class LinkedinOutreachService
                     $stepNumber = max($stepNumber, (int) $result['completed_step']);
                 }
 
+                $normalizedThreadMessages = ! empty($result['thread_messages']) && is_array($result['thread_messages'])
+                    ? $this->outreachActivityService->normalizeThreadMessageDirections(
+                        $result['thread_messages'],
+                        $campaign,
+                        $recipient
+                    )
+                    : [];
+
                 $priorOutboundCount = isset($result['prior_outbound_count']) && is_numeric($result['prior_outbound_count'])
                     ? (int) $result['prior_outbound_count']
                     : null;
 
-                if (($priorOutboundCount === null || $priorOutboundCount === 0) && ! empty($result['thread_messages']) && is_array($result['thread_messages'])) {
-                    $derivedPriorOutbound = $this->countPriorOutboundFromThreadMessages(
+                if (! empty($normalizedThreadMessages)) {
+                    $rawPriorOutbound = $this->countPriorOutboundFromThreadMessages(
                         $result['thread_messages'],
                         $messagePreview,
                         ! empty($result['message_verified']),
                         $now
                     );
-                    if ($derivedPriorOutbound > ($priorOutboundCount ?? 0)) {
+                    $derivedPriorOutbound = $this->countPriorOutboundFromThreadMessages(
+                        $normalizedThreadMessages,
+                        $messagePreview,
+                        ! empty($result['message_verified']),
+                        $now
+                    );
+                    if ($derivedPriorOutbound < $rawPriorOutbound) {
                         $priorOutboundCount = $derivedPriorOutbound;
+                    } elseif ($priorOutboundCount === null || $priorOutboundCount === 0) {
+                        if ($derivedPriorOutbound > ($priorOutboundCount ?? 0)) {
+                            $priorOutboundCount = $derivedPriorOutbound;
+                        }
                     }
                 }
 
@@ -928,7 +946,21 @@ class LinkedinOutreachService
                 default => OutreachActivity::TYPE_MESSAGE_SENT,
             };
 
-            if (! empty($result['thread_messages']) && is_array($result['thread_messages'])) {
+            if (! empty($normalizedThreadMessages ?? null)) {
+                $annotatedThreadMessages = $this->annotatePriorThreadMessageSteps($campaign, $recipient, $normalizedThreadMessages);
+                $this->outreachActivityService->syncThreadTranscript(
+                    $recipient->team_id ?? $campaign->team_id,
+                    $platform,
+                    $accountKey,
+                    $annotatedThreadMessages,
+                    [
+                        'recipient' => $recipient,
+                        'campaign' => $campaign,
+                        'thread_url' => $result['thread_url'] ?? null,
+                        'source' => OutreachActivity::SOURCE_THREAD_SCRAPE,
+                    ]
+                );
+            } elseif (! empty($result['thread_messages']) && is_array($result['thread_messages'])) {
                 $annotatedThreadMessages = $this->annotatePriorThreadMessageSteps($campaign, $recipient, $result['thread_messages']);
                 $this->outreachActivityService->syncThreadTranscript(
                     $recipient->team_id ?? $campaign->team_id,
@@ -1042,7 +1074,12 @@ class LinkedinOutreachService
                 }
 
                 if (! empty($metadata['thread_messages']) && is_array($metadata['thread_messages'])) {
-                    $annotatedThreadMessages = $this->annotatePriorThreadMessageSteps($campaign, $recipient, $metadata['thread_messages']);
+                    $normalizedMetaThread = $this->outreachActivityService->normalizeThreadMessageDirections(
+                        $metadata['thread_messages'],
+                        $campaign,
+                        $recipient
+                    );
+                    $annotatedThreadMessages = $this->annotatePriorThreadMessageSteps($campaign, $recipient, $normalizedMetaThread);
                     $this->outreachActivityService->syncThreadTranscript(
                         $recipient->team_id ?? $campaign->team_id,
                         $campaign->effectivePlatform(),
@@ -1168,7 +1205,12 @@ class LinkedinOutreachService
                 ]);
 
                 if (! empty($metadata['thread_messages']) && is_array($metadata['thread_messages'])) {
-                    $annotatedThreadMessages = $this->annotatePriorThreadMessageSteps($campaign, $recipient, $metadata['thread_messages']);
+                    $normalizedMetaThread = $this->outreachActivityService->normalizeThreadMessageDirections(
+                        $metadata['thread_messages'],
+                        $campaign,
+                        $recipient
+                    );
+                    $annotatedThreadMessages = $this->annotatePriorThreadMessageSteps($campaign, $recipient, $normalizedMetaThread);
                     $this->outreachActivityService->syncThreadTranscript(
                         $recipient->team_id ?? $campaign->team_id,
                         $campaign->effectivePlatform(),
