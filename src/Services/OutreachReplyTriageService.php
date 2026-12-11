@@ -356,6 +356,20 @@ class OutreachReplyTriageService
             'approved_at' => $canAutoQueue ? now() : null,
         ]);
 
+        $recipientMeta = is_array($recipient->metadata) ? $recipient->metadata : [];
+        $recipientMeta['reply_intent'] = $intent;
+        $recipientMeta['reply_confidence'] = $confidence;
+        $recipientMeta['triaged_at'] = now()->toIso8601String();
+        if (in_array($intent, [OutreachReplyDraft::INTENT_POLITE_REPLY, OutreachReplyDraft::INTENT_NOT_INTERESTED, OutreachReplyDraft::INTENT_OOO], true)) {
+            $recipientMeta['sentiment'] = $intent === OutreachReplyDraft::INTENT_NOT_INTERESTED ? 'negative' : 'polite_pass';
+            $recipientMeta['qualified_for_offer'] = false;
+        }
+        $recipient->forceFill(['metadata' => $recipientMeta])->saveQuietly();
+
+        if ($recipient->lead_id) {
+            ConversationIntelligenceService::dispatchDebounced((int) $recipient->lead_id);
+        }
+
         if ($canAutoQueue) {
             $this->queueDraftOnRecipient($draft, $recipient);
             $this->sendTelegramFyi($draft, $recipient);
@@ -623,10 +637,12 @@ class OutreachReplyTriageService
         $system = <<<'PROMPT'
 You are a B2B outbound sales reply triage & drafting assistant.
 Classify the prospect's latest reply into EXACTLY ONE intent enum:
-- INTERESTED: wants to talk, see a demo, learn more, or book a call
+- INTERESTED: explicitly wants to talk, see a demo, evaluate our specific service, or book a call
 - QUESTION: asks a factual question about the product, deployment, or process
 - OBJECTION: raises pushback (timing, budget, existing team/tool, skepticism)
 - REFERRAL: points to another colleague or decision maker
+- POLITE_REPLY: polite acknowledgement or networking pleasantry ("thanks for connecting", "interesting", "will keep in mind", "good luck") with no concrete interest in buying/evaluating our service
+- NOT_INTERESTED: polite or direct decline ("not a fit", "no thanks", "not looking right now") without requesting full opt-out
 - OOO: out of office / vacation / travel auto-reply
 - UNSUBSCRIBE: asks to stop messaging, opt out, or be removed
 
@@ -734,6 +750,9 @@ PROMPT;
         $metadata = is_array($recipient->metadata) ? $recipient->metadata : [];
         unset($metadata['pending_reply_draft_id'], $metadata['pending_reply_text']);
         $metadata['unsubscribed_at'] = now()->toIso8601String();
+        $metadata['reply_intent'] = OutreachReplyDraft::INTENT_UNSUBSCRIBE;
+        $metadata['sentiment'] = 'negative';
+        $metadata['qualified_for_offer'] = false;
 
         $recipient->update([
             'status' => LinkedinCampaignRecipient::STATUS_SKIPPED,

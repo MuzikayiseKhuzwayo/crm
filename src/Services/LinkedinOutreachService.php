@@ -3451,7 +3451,7 @@ class LinkedinOutreachService
                 'dm sent',
             ]),
             'sequence_complete' => ['sequence complete', 'connected / dm sent', 'dm sent'],
-            'replied' => ['replied', 'engaged / qualified', 'engaged', 'qualified'],
+            'replied' => ['replied', 'connected / dm sent', 'connected'],
             'closed_warm' => ['closed warm', 'warm', 'engaged / qualified', 'engaged', 'qualified'],
             'closed_cold' => ['closed cold', 'closed lost', 'lost', 'disqualified', 'do not contact'],
             default => [],

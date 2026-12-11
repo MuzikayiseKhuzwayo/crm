@@ -641,8 +641,10 @@ class OutreachAnalyticsService
         $lead = $recipient->lead;
 
         $meetingBooked = $this->isMeetingBooked($lead, $metadata);
-        $positive = $meetingBooked || $this->isPositiveOrQualified($lead, $metadata);
-        $replied = $recipient->replied_at !== null || $status === LinkedinCampaignRecipient::STATUS_REPLIED;
+        $replied = $recipient->replied_at !== null
+            || $status === LinkedinCampaignRecipient::STATUS_REPLIED
+            || $meetingBooked;
+        $positive = $replied && ($meetingBooked || $this->isPositiveOrQualified($lead, $metadata));
 
         $connected = $recipient->connected_at !== null
             || $replied
@@ -736,29 +738,41 @@ class OutreachAnalyticsService
      */
     protected function isPositiveOrQualified(?Lead $lead, array $metadata): bool
     {
-        $sentiment = strtolower(trim((string) ($metadata['sentiment'] ?? '')));
-        $intent = strtoupper(trim((string) ($metadata['reply_intent'] ?? '')));
-
-        if ($sentiment === 'positive' || in_array($intent, ['INTERESTED', 'POSITIVE'], true)) {
-            return true;
-        }
-
-        if ($lead && strtolower((string) ($lead->relay_status ?? '')) === 'engaged') {
-            return true;
-        }
-
         $stageName = strtolower(trim((string) ($lead?->pipelineStage?->name ?? '')));
-        if ($stageName === '' || str_contains($stageName, 'lost') || str_contains($stageName, 'disqualif')) {
+        if ($stageName !== '' && (str_contains($stageName, 'lost') || str_contains($stageName, 'disqualif'))) {
             return false;
         }
 
-        foreach (['engaged', 'qualified', 'interested', 'call scheduled', 'call booked', 'meeting', 'demo', 'proposal', 'closed won'] as $needle) {
-            if (str_contains($stageName, $needle)) {
-                return true;
-            }
+        // Authoritative internal AI verdict from ConversationIntelligenceService (v2) when present.
+        $intel = is_array($lead?->conversation_intelligence) ? $lead->conversation_intelligence : [];
+        if (array_key_exists('qualified_for_offer', $intel)) {
+            $aiSentiment = strtolower(trim((string) ($intel['sentiment'] ?? '')));
+            $aiTrajectory = strtolower(trim((string) ($intel['sentiment_trajectory'] ?? '')));
+
+            return (bool) $intel['qualified_for_offer']
+                && ! in_array($aiSentiment, ['polite_pass', 'negative'], true)
+                && $aiTrajectory !== 'cooling';
         }
 
-        return false;
+        if (array_key_exists('qualified_for_offer', $metadata)) {
+            $metaSentiment = strtolower(trim((string) ($metadata['sentiment'] ?? '')));
+            $metaTrajectory = strtolower(trim((string) ($metadata['sentiment_trajectory'] ?? '')));
+
+            return (bool) $metadata['qualified_for_offer']
+                && ! in_array($metaSentiment, ['polite_pass', 'negative'], true)
+                && $metaTrajectory !== 'cooling';
+        }
+
+        // Fallback for triaged recipients before full conversation intelligence v2 runs.
+        $sentiment = strtolower(trim((string) ($metadata['sentiment'] ?? '')));
+        $intent = strtoupper(trim((string) ($metadata['reply_intent'] ?? '')));
+
+        if (in_array($sentiment, ['polite_pass', 'negative'], true)
+            || in_array($intent, ['POLITE_REPLY', 'NOT_INTERESTED', 'UNSUBSCRIBE', 'OOO'], true)) {
+            return false;
+        }
+
+        return $sentiment === 'positive' || in_array($intent, ['INTERESTED', 'POSITIVE'], true);
     }
 
     protected function calculateReplyHours(LinkedinCampaignRecipient $recipient): ?float

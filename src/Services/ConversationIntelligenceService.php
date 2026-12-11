@@ -12,9 +12,12 @@ use VentureDrake\LaravelCrm\Jobs\ExtractConversationContextJob;
 use VentureDrake\LaravelCrm\Models\Email;
 use VentureDrake\LaravelCrm\Models\EmailAccount;
 use VentureDrake\LaravelCrm\Models\Lead;
+use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\Note;
 use VentureDrake\LaravelCrm\Models\OutreachActivity;
 use VentureDrake\LaravelCrm\Models\Person;
+use VentureDrake\LaravelCrm\Models\Pipeline;
+use VentureDrake\LaravelCrm\Models\PipelineStage;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 use VentureDrake\LaravelCrm\Services\Ai\OutreachLlmClient;
 
@@ -25,6 +28,18 @@ class ConversationIntelligenceService
     public const MAX_TRANSCRIPT_CHARS = 12000;
 
     public const DEFAULT_DEBOUNCE_SECONDS = 15;
+
+    /** @var array<int, string> */
+    public const SENTIMENTS = ['positive', 'neutral', 'skeptical', 'polite_pass', 'negative'];
+
+    /** @var array<int, string> */
+    public const SENTIMENT_TRAJECTORIES = ['warming', 'stable', 'cooling', 'initial'];
+
+    /** @var array<int, string> */
+    public const OFFER_INTERESTS = ['explicit', 'exploratory', 'polite_only', 'none'];
+
+    /** @var array<int, string> */
+    public const AFFORDABILITY_FITS = ['high', 'medium', 'low', 'unknown'];
 
     /** @var array<int, string> */
     protected const FREE_EMAIL_DOMAINS = [
@@ -85,16 +100,20 @@ class ConversationIntelligenceService
      */
     public function analyzeLead(Lead $lead, bool $applyAutoEnrichment = true): array
     {
-        $lead->loadMissing(['person.emails', 'person.phones', 'organization']);
+        $lead->loadMissing(['person.emails', 'person.phones', 'organization', 'pipelineStage']);
 
         $activities = $this->loadChronologicalTranscript($lead);
+        $hasInboundReply = $activities->contains(
+            fn (OutreachActivity $activity): bool => strtolower((string) $activity->direction) === OutreachActivity::DIRECTION_INBOUND
+        );
         $pass1 = $this->extractDeterministicSignals($activities);
+        $offerContext = $this->resolveOfferContext($lead);
 
         $llmRaw = $activities->isNotEmpty()
-            ? $this->extractLlmIntelligence($lead, $activities, $pass1)
+            ? $this->extractLlmIntelligence($lead, $activities, $pass1, $offerContext)
             : null;
 
-        $normalized = $this->normalizeLlmPayload($llmRaw, $lead, $pass1);
+        $normalized = $this->normalizeLlmPayload($llmRaw, $lead, $pass1, $hasInboundReply);
         $autoEnriched = $applyAutoEnrichment
             ? $this->applySafeAutoEnrichment($lead, $pass1, $normalized['stakeholders'])
             : ['email' => null, 'phone' => null];
@@ -111,12 +130,20 @@ class ConversationIntelligenceService
             ->all();
 
         $payload = [
-            'version' => 1,
+            'version' => 2,
             'analyzed_at' => now()->toIso8601String(),
             'messages_analyzed' => $activities->count(),
+            'has_inbound_reply' => $hasInboundReply,
             'channels' => $channels,
+            'offer_campaign' => $offerContext['campaign_name'],
             'llm_status' => $llmRaw !== null ? 'ok' : ($activities->isEmpty() ? 'no_messages' : 'unavailable'),
             'model_used' => $this->llmClient->model(),
+            'sentiment' => $normalized['sentiment'],
+            'sentiment_trajectory' => $normalized['sentiment_trajectory'],
+            'offer_interest' => $normalized['offer_interest'],
+            'affordability_fit' => $normalized['affordability_fit'],
+            'qualified_for_offer' => $normalized['qualified_for_offer'],
+            'qualification_rationale' => $normalized['qualification_rationale'],
             'summary_bullets' => $normalized['summary_bullets'],
             'stakeholders' => $normalized['stakeholders'],
             'company_details' => $normalized['company_details'],
@@ -129,10 +156,20 @@ class ConversationIntelligenceService
             'auto_enriched' => $autoEnriched,
         ];
 
-        $lead->forceFill([
+        $leadUpdates = [
             'conversation_intelligence' => $payload,
             'conversation_intelligence_synced_at' => now(),
-        ])->saveQuietly();
+        ];
+
+        if ($llmRaw !== null) {
+            $leadUpdates['qualified'] = $normalized['qualified_for_offer'] ? 1 : 0;
+        }
+
+        $lead->forceFill($leadUpdates)->saveQuietly();
+
+        if ($llmRaw !== null) {
+            $this->syncQualificationToRecipientsAndStage($lead, $normalized);
+        }
 
         return $payload;
     }
@@ -410,9 +447,10 @@ class ConversationIntelligenceService
      *
      * @param  Collection<int, OutreachActivity>  $activities
      * @param  array<string, mixed>  $pass1
+     * @param  array{campaign_name: ?string, brand_persona: ?string, offer_summary: ?string}  $offerContext
      * @return array<string, mixed>|null
      */
-    protected function extractLlmIntelligence(Lead $lead, Collection $activities, array $pass1): ?array
+    protected function extractLlmIntelligence(Lead $lead, Collection $activities, array $pass1, array $offerContext = ['campaign_name' => null, 'brand_persona' => null, 'offer_summary' => null]): ?array
     {
         $transcript = $this->formatTranscriptForLlm($activities, self::MAX_TRANSCRIPT_CHARS);
         if ($transcript === '') {
@@ -420,11 +458,17 @@ class ConversationIntelligenceService
         }
 
         $system = <<<'PROMPT'
-You are a B2B sales conversation intelligence analyst.
+You are a B2B sales conversation intelligence and qualification analyst.
 Analyze the complete chronological multi-channel transcript between our team ("You") and the prospect ("Prospect") across LinkedIn, Skool, X, Instagram, Facebook, and Email.
 
 Return STRICT JSON ONLY matching this exact schema (no prose, no markdown fences):
 {
+  "sentiment": "positive|neutral|skeptical|polite_pass|negative",
+  "sentiment_trajectory": "warming|stable|cooling|initial",
+  "offer_interest": "explicit|exploratory|polite_only|none",
+  "affordability_fit": "high|medium|low|unknown",
+  "qualified_for_offer": false,
+  "qualification_rationale": "1 concise sentence explaining interest in the actual offer and whether their role/company can afford it",
   "summary_bullets": ["3 to 5 concise factual executive summary bullets"],
   "stakeholders": [{"name": "Full Name", "role": "Title or null", "email": "email or null", "phone": "phone or null"}],
   "company_details": {"name": "Company or null", "domain": "domain.com or null", "industry": "Industry or null", "size": "Team size or null"},
@@ -439,11 +483,16 @@ Rules:
 - Output compact JSON directly with no thinking preamble, no prose, and no markdown fences.
 - Only extract facts explicitly grounded in the transcript or provided metadata. Never invent emails, phone numbers, or stakeholders.
 - Exclude our own sender team members from stakeholders.
+- Detect sentiment changes across the chronological transcript: use "warming" if later prospect replies become more engaged/receptive, "cooling" if enthusiasm drops or they pull back/defer, "stable" if consistent across multiple replies, "initial" if 0-1 prospect replies.
+- Separate genuine service interest from politeness: generic replies ("thanks for connecting", "interesting", "will keep in mind", "good luck", or chatting without interest in buying/evaluating our service) MUST be sentiment="polite_pass", offer_interest="polite_only", qualified_for_offer=false.
+- Evaluate affordability_fit against the Active Offer Context using the prospect's role, seniority, company type/scale, and budget signals. Mark "low" for solo hobbyists, students, self-directed retail traders, non-commercial roles, or organizations clearly unable to afford the service.
+- Set qualified_for_offer=true ONLY if ALL hold: (1) the prospect actually replied, (2) they expressed genuine interest in evaluating or buying our specific service (offer_interest="explicit", or "exploratory" with a concrete buying signal/next step), (3) sentiment is not polite_pass/negative and sentiment_trajectory is not cooling, AND (4) affordability_fit is "high" or "medium".
 - Keep bullets crisp and actionable for a sales rep preparing to reply or join a discovery call.
 PROMPT;
 
         $leadName = trim((string) ($lead->person?->name ?? ''));
         $orgName = trim((string) ($lead->organization?->name ?? ''));
+        $leadDescription = trim(mb_substr((string) ($lead->description ?? ''), 0, 600));
         $prospectEmails = collect($pass1['emails'] ?? [])
             ->filter(fn (array $e) => ! ($e['is_own_domain'] ?? false))
             ->pluck('value')
@@ -459,6 +508,9 @@ PROMPT;
             "Lead Title: {$lead->title}",
             $leadName !== '' ? "Primary Contact: {$leadName}" : null,
             $orgName !== '' ? "Organization: {$orgName}" : null,
+            $leadDescription !== '' ? "Lead Profile Context: {$leadDescription}" : null,
+            $offerContext['campaign_name'] ? "Active Campaign: {$offerContext['campaign_name']}" : null,
+            $offerContext['offer_summary'] ? "Active Offer Context:\n{$offerContext['offer_summary']}" : null,
             $prospectEmails !== [] ? 'Detected Prospect Emails: '.implode(', ', $prospectEmails) : null,
             $prospectPhones !== [] ? 'Detected Prospect Phones: '.implode(', ', $prospectPhones) : null,
             "Chronological Transcript:\n{$transcript}",
@@ -466,7 +518,7 @@ PROMPT;
 
         return $this->llmClient->chatJson($system, implode("\n\n", $userParts), [
             'temperature' => 0.1,
-            'max_tokens' => 600,
+            'max_tokens' => 750,
             'timeout_seconds' => max(120, (int) config('laravel-crm.outreach_ai.timeout_seconds', 120)),
         ]);
     }
@@ -515,7 +567,7 @@ PROMPT;
      * @param  array<string, mixed>  $pass1
      * @return array<string, mixed>
      */
-    protected function normalizeLlmPayload(?array $raw, Lead $lead, array $pass1): array
+    protected function normalizeLlmPayload(?array $raw, Lead $lead, array $pass1, bool $hasInboundReply = false): array
     {
         $ownDomains = $this->resolveOwnDomains();
 
@@ -523,6 +575,44 @@ PROMPT;
         $painPoints = $this->cleanStringList($raw['pain_points'] ?? [], 10);
         $objections = $this->cleanStringList($raw['objections'] ?? [], 10);
         $buyingSignals = $this->cleanStringList($raw['buying_signals'] ?? [], 10);
+        $committedNextStep = $this->cleanNullableString($raw['committed_next_step'] ?? null);
+
+        $sentiment = strtolower(trim((string) ($raw['sentiment'] ?? '')));
+        if (! in_array($sentiment, self::SENTIMENTS, true)) {
+            $sentiment = 'neutral';
+        }
+
+        $sentimentTrajectory = strtolower(trim((string) ($raw['sentiment_trajectory'] ?? '')));
+        if (! in_array($sentimentTrajectory, self::SENTIMENT_TRAJECTORIES, true)) {
+            $sentimentTrajectory = 'initial';
+        }
+
+        $offerInterest = strtolower(trim((string) ($raw['offer_interest'] ?? '')));
+        if (! in_array($offerInterest, self::OFFER_INTERESTS, true)) {
+            $offerInterest = 'none';
+        }
+
+        $affordabilityFit = strtolower(trim((string) ($raw['affordability_fit'] ?? '')));
+        if (! in_array($affordabilityFit, self::AFFORDABILITY_FITS, true)) {
+            $affordabilityFit = 'unknown';
+        }
+
+        $llmQualified = (bool) ($raw['qualified_for_offer'] ?? false);
+        $hasConcreteSignal = $buyingSignals !== [] || $committedNextStep !== null;
+        $interestOk = $offerInterest === 'explicit'
+            || ($offerInterest === 'exploratory' && $hasConcreteSignal);
+        $sentimentOk = ! in_array($sentiment, ['polite_pass', 'negative'], true)
+            && $sentimentTrajectory !== 'cooling';
+        $affordabilityOk = in_array($affordabilityFit, ['high', 'medium'], true);
+
+        $qualifiedForOffer = $raw !== null
+            && $hasInboundReply
+            && $llmQualified
+            && $interestOk
+            && $sentimentOk
+            && $affordabilityOk;
+
+        $qualificationRationale = $this->cleanNullableString($raw['qualification_rationale'] ?? null);
 
         $companyRaw = is_array($raw['company_details'] ?? null) ? $raw['company_details'] : [];
         $companyDetails = [
@@ -595,15 +685,172 @@ PROMPT;
         }
 
         return [
+            'sentiment' => $sentiment,
+            'sentiment_trajectory' => $sentimentTrajectory,
+            'offer_interest' => $offerInterest,
+            'affordability_fit' => $affordabilityFit,
+            'qualified_for_offer' => $qualifiedForOffer,
+            'qualification_rationale' => $qualificationRationale,
             'summary_bullets' => $summaryBullets,
             'stakeholders' => $stakeholders,
             'company_details' => $companyDetails,
             'pain_points' => $painPoints,
             'objections' => $objections,
             'buying_signals' => $buyingSignals,
-            'committed_next_step' => $this->cleanNullableString($raw['committed_next_step'] ?? null),
+            'committed_next_step' => $committedNextStep,
             'preferred_channel' => $preferredChannel,
         ];
+    }
+
+    /**
+     * Resolve the active outreach campaign and offer positioning for this Lead so the LLM
+     * evaluates interest and affordability against the actual service being pitched.
+     *
+     * @return array{campaign_name: ?string, brand_persona: ?string, offer_summary: ?string}
+     */
+    protected function resolveOfferContext(Lead $lead): array
+    {
+        $empty = [
+            'campaign_name' => null,
+            'brand_persona' => null,
+            'offer_summary' => null,
+        ];
+
+        try {
+            $recipientTable = (new LinkedinCampaignRecipient)->getTable();
+            if (! Schema::hasTable($recipientTable)) {
+                return $empty;
+            }
+
+            $recipient = LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->with('campaign')
+                ->where('lead_id', $lead->id)
+                ->orderByRaw('CASE WHEN replied_at IS NOT NULL THEN 0 ELSE 1 END')
+                ->orderByDesc('replied_at')
+                ->orderByDesc('id')
+                ->first();
+
+            $campaign = $recipient?->campaign;
+            if (! $campaign) {
+                return $empty;
+            }
+
+            $persona = trim((string) ($campaign->brand_persona ?? ''));
+            $parts = [];
+
+            if ($persona !== '') {
+                $profile = app(OutreachBrandVoiceService::class)->getProfile($persona, $lead->team_id ?? $campaign->team_id);
+                if (! empty($profile['positioning'])) {
+                    $parts[] = trim((string) $profile['positioning']);
+                }
+            }
+
+            $knowledge = trim((string) ($campaign->reply_knowledge_snippet ?? ''));
+            if ($knowledge !== '') {
+                $parts[] = $knowledge;
+            }
+
+            return [
+                'campaign_name' => trim((string) $campaign->name) ?: null,
+                'brand_persona' => $persona !== '' ? $persona : null,
+                'offer_summary' => $parts !== [] ? implode("\n", $parts) : null,
+            ];
+        } catch (Throwable) {
+            return $empty;
+        }
+    }
+
+    /**
+     * Persist AI qualification & sentiment shift onto linked campaign recipients and sync
+     * the lead's pipeline stage (never auto-moving to Closed Lost — only Connected / DM Sent
+     * or Engaged / Qualified).
+     *
+     * @param  array<string, mixed>  $normalized
+     */
+    protected function syncQualificationToRecipientsAndStage(Lead $lead, array $normalized): void
+    {
+        try {
+            $recipientTable = (new LinkedinCampaignRecipient)->getTable();
+            if (Schema::hasTable($recipientTable)) {
+                $recipients = LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
+                    ->where('lead_id', $lead->id)
+                    ->get();
+
+                $syncedAt = now()->toIso8601String();
+                foreach ($recipients as $recipient) {
+                    $meta = is_array($recipient->metadata) ? $recipient->metadata : [];
+                    $meta['sentiment'] = $normalized['sentiment'];
+                    $meta['sentiment_trajectory'] = $normalized['sentiment_trajectory'];
+                    $meta['offer_interest'] = $normalized['offer_interest'];
+                    $meta['affordability_fit'] = $normalized['affordability_fit'];
+                    $meta['qualified_for_offer'] = (bool) $normalized['qualified_for_offer'];
+                    $meta['qualification_rationale'] = $normalized['qualification_rationale'];
+                    $meta['qualification_analyzed_at'] = $syncedAt;
+
+                    $recipient->forceFill(['metadata' => $meta])->saveQuietly();
+                }
+            }
+        } catch (Throwable) {
+            // Keep conversation intelligence saved even if recipient table is unavailable in unit tests.
+        }
+
+        try {
+            $currentStage = strtolower(trim((string) ($lead->pipelineStage?->name ?? '')));
+            // Never touch advanced pipeline stages or Closed Lost (manual-only).
+            foreach (['call', 'meeting', 'demo', 'proposal', 'closed won', 'closed lost', 'lost', 'disqualif'] as $protected) {
+                if ($currentStage !== '' && str_contains($currentStage, $protected)) {
+                    return;
+                }
+            }
+
+            $pipelineId = $lead->pipeline_id;
+            if (! $pipelineId) {
+                $pipelineId = Pipeline::withoutGlobalScope(BelongsToTeamsScope::class)
+                    ->where('model', Lead::class)
+                    ->value('id');
+            }
+            if (! $pipelineId) {
+                return;
+            }
+
+            $stages = PipelineStage::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->where('pipeline_id', $pipelineId)
+                ->orderBy('order', 'asc')
+                ->orderBy('id', 'asc')
+                ->get();
+
+            if ($stages->isEmpty()) {
+                return;
+            }
+
+            $qualified = (bool) ($normalized['qualified_for_offer'] ?? false);
+            $isCurrentlyQualifiedStage = str_contains($currentStage, 'engaged') || str_contains($currentStage, 'qualified');
+
+            if ($qualified && ! $isCurrentlyQualifiedStage) {
+                $target = $stages->last(fn (PipelineStage $s): bool => strtolower(trim((string) $s->name)) === 'engaged / qualified')
+                    ?? $stages->last(fn (PipelineStage $s): bool => str_contains(strtolower((string) $s->name), 'qualified'));
+
+                if ($target && (int) $lead->pipeline_stage_id !== (int) $target->id) {
+                    $lead->forceFill([
+                        'pipeline_id' => $pipelineId,
+                        'pipeline_stage_id' => $target->id,
+                    ])->saveQuietly();
+                }
+            } elseif (! $qualified && $isCurrentlyQualifiedStage) {
+                // Keep unqualified / polite replies at Connected / DM Sent; never auto-move to Closed Lost.
+                $connectedTarget = $stages->last(fn (PipelineStage $s): bool => strtolower(trim((string) $s->name)) === 'connected / dm sent')
+                    ?? $stages->last(fn (PipelineStage $s): bool => str_contains(strtolower((string) $s->name), 'connected'));
+
+                if ($connectedTarget && (int) $lead->pipeline_stage_id !== (int) $connectedTarget->id) {
+                    $lead->forceFill([
+                        'pipeline_id' => $pipelineId,
+                        'pipeline_stage_id' => $connectedTarget->id,
+                    ])->saveQuietly();
+                }
+            }
+        } catch (Throwable) {
+            // Non-fatal in minimal test schemas.
+        }
     }
 
     /**

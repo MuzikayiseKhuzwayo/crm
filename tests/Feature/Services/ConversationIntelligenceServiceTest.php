@@ -16,6 +16,8 @@ use VentureDrake\LaravelCrm\Models\Note;
 use VentureDrake\LaravelCrm\Models\Organization;
 use VentureDrake\LaravelCrm\Models\OutreachActivity;
 use VentureDrake\LaravelCrm\Models\Person;
+use VentureDrake\LaravelCrm\Models\Pipeline;
+use VentureDrake\LaravelCrm\Models\PipelineStage;
 use VentureDrake\LaravelCrm\Services\ConversationIntelligenceService;
 use VentureDrake\LaravelCrm\Services\OutreachActivityService;
 use VentureDrake\LaravelCrm\Services\OutreachReplyTriageService;
@@ -361,7 +363,9 @@ test('OutreachReplyTriageService injects conversation_intelligence summary, pain
     $capturedUserPrompt = '';
     Http::fake([
         'http://127.0.0.1:8080/v1/chat/completions' => function ($request) use (&$capturedUserPrompt) {
-            $capturedUserPrompt = (string) data_get($request->data(), 'messages.1.content', '');
+            if ($capturedUserPrompt === '') {
+                $capturedUserPrompt = (string) data_get($request->data(), 'messages.1.content', '');
+            }
 
             return Http::response([
                 'choices' => [[
@@ -579,4 +583,147 @@ test('laravelcrm:analyze-conversations supports --dry-run, --stale-only queued d
     $staleLead->refresh();
     expect($staleLead->conversation_intelligence['llm_status'] ?? null)->toBe('ok')
         ->and($staleLead->conversation_intelligence['summary_bullets'] ?? [])->toContain('CTO shared direct email for follow-up.');
+});
+
+test('ConversationIntelligenceService v2 evaluates sentiment shift, offer interest, affordability fit, and keeps unqualified leads at Connected / DM Sent (never Closed Lost)', function () {
+    $pipeline = Pipeline::create(['name' => 'Lead Pipeline', 'model' => Lead::class]);
+    $connectedStage = PipelineStage::create(['name' => 'Connected / DM Sent', 'pipeline_id' => $pipeline->id, 'order' => 3]);
+    $engagedStage = PipelineStage::create(['name' => 'Engaged / Qualified', 'pipeline_id' => $pipeline->id, 'order' => 4]);
+    PipelineStage::create(['name' => 'Closed Lost', 'pipeline_id' => $pipeline->id, 'order' => 8]);
+
+    // 1. Polite-only reply currently sitting in Engaged / Qualified -> downgraded to Connected / DM Sent (NOT Closed Lost)
+    $politeFixture = createConversationLeadFixture();
+    $politeLead = $politeFixture['lead'];
+    $politeLead->forceFill(['pipeline_id' => $pipeline->id, 'pipeline_stage_id' => $engagedStage->id, 'qualified' => 1])->saveQuietly();
+
+    $campaign = LinkedinCampaign::create([
+        'name' => 'Dubstrata V4 — B: Institutional Quant',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'brand_persona' => LinkedinCampaign::PERSONA_DUBSTRATA,
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'sequence_steps' => [['step' => 1, 'action' => 'dm', 'template' => 'Hi']],
+    ]);
+
+    $politeRecipient = LinkedinCampaignRecipient::create([
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $politeLead->id,
+        'person_id' => $politeFixture['person']->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'linkedin_url' => 'https://www.linkedin.com/in/polite-only/',
+        'status' => LinkedinCampaignRecipient::STATUS_REPLIED,
+        'replied_at' => now()->subHour(),
+    ]);
+
+    OutreachActivity::create([
+        'external_id' => Uuid::uuid4()->toString(),
+        'content_hash' => hash('sha256', 'polite-msg-1'),
+        'lead_id' => $politeLead->id,
+        'person_id' => $politeFixture['person']->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'activity_type' => OutreachActivity::TYPE_MESSAGE_RECEIVED,
+        'actor' => OutreachActivity::ACTOR_LEAD,
+        'direction' => OutreachActivity::DIRECTION_INBOUND,
+        'body' => 'Thanks for connecting, appreciate the note!',
+        'occurred_at' => now()->subMinutes(30),
+    ]);
+
+    Http::fake([
+        'http://127.0.0.1:8080/v1/chat/completions' => Http::sequence()
+            ->push([
+                'choices' => [[
+                    'message' => [
+                        'content' => json_encode([
+                            'sentiment' => 'polite_pass',
+                            'sentiment_trajectory' => 'initial',
+                            'offer_interest' => 'polite_only',
+                            'affordability_fit' => 'medium',
+                            'qualified_for_offer' => true, // Deterministic guardrail must override to false
+                            'qualification_rationale' => 'Only sent a polite thank-you with no interest in evaluating the service.',
+                            'summary_bullets' => ['Prospect sent a brief polite thank-you reply.'],
+                            'stakeholders' => [],
+                            'company_details' => ['name' => 'Numida Technologies', 'domain' => null, 'industry' => null, 'size' => null],
+                            'pain_points' => [],
+                            'objections' => [],
+                            'buying_signals' => [],
+                            'committed_next_step' => null,
+                            'preferred_channel' => 'linkedin',
+                        ]),
+                    ],
+                ]],
+            ], 200)
+            ->push([
+                'choices' => [[
+                    'message' => [
+                        'content' => json_encode([
+                            'sentiment' => 'positive',
+                            'sentiment_trajectory' => 'warming',
+                            'offer_interest' => 'explicit',
+                            'affordability_fit' => 'high',
+                            'qualified_for_offer' => true,
+                            'qualification_rationale' => 'Head of systematic desk ($150M AUM) explicitly requested an eval walkthrough.',
+                            'summary_bullets' => ['Institutional quant buyer requested a walkthrough of the eval kit.'],
+                            'stakeholders' => [],
+                            'company_details' => ['name' => 'Numida Technologies', 'domain' => null, 'industry' => 'Quant Finance', 'size' => null],
+                            'pain_points' => [],
+                            'objections' => [],
+                            'buying_signals' => ['Requested eval kit walkthrough'],
+                            'committed_next_step' => 'Book walkthrough next week',
+                            'preferred_channel' => 'linkedin',
+                        ]),
+                    ],
+                ]],
+            ], 200),
+    ]);
+
+    $politeIntel = app(ConversationIntelligenceService::class)->analyzeLead($politeLead);
+    $politeLead->refresh();
+    $politeRecipient->refresh();
+
+    expect($politeIntel['version'])->toBe(2)
+        ->and($politeIntel['sentiment'])->toBe('polite_pass')
+        ->and($politeIntel['offer_interest'])->toBe('polite_only')
+        ->and($politeIntel['qualified_for_offer'])->toBeFalse()
+        ->and((int) $politeLead->qualified)->toBe(0)
+        ->and((int) $politeLead->pipeline_stage_id)->toBe($connectedStage->id)
+        ->and($politeRecipient->metadata['qualified_for_offer'])->toBeFalse()
+        ->and($politeRecipient->metadata['sentiment'])->toBe('polite_pass');
+
+    // 2. Genuine interested + high affordability fit currently in Connected / DM Sent -> promoted to Engaged / Qualified
+    $qualFixture = createConversationLeadFixture();
+    $qualLead = $qualFixture['lead'];
+    $qualLead->forceFill(['pipeline_id' => $pipeline->id, 'pipeline_stage_id' => $connectedStage->id, 'qualified' => 0])->saveQuietly();
+
+    $qualRecipient = LinkedinCampaignRecipient::create([
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $qualLead->id,
+        'person_id' => $qualFixture['person']->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'linkedin_url' => 'https://www.linkedin.com/in/genuine-buyer/',
+        'status' => LinkedinCampaignRecipient::STATUS_REPLIED,
+        'replied_at' => now()->subMinutes(20),
+    ]);
+
+    OutreachActivity::create([
+        'external_id' => Uuid::uuid4()->toString(),
+        'content_hash' => hash('sha256', 'qual-msg-1'),
+        'lead_id' => $qualLead->id,
+        'person_id' => $qualFixture['person']->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'activity_type' => OutreachActivity::TYPE_MESSAGE_RECEIVED,
+        'actor' => OutreachActivity::ACTOR_LEAD,
+        'direction' => OutreachActivity::DIRECTION_INBOUND,
+        'body' => 'We run a $150M systematic desk and want to test your eval kit next week. Can we book a walkthrough?',
+        'occurred_at' => now()->subMinutes(15),
+    ]);
+
+    $qualIntel = app(ConversationIntelligenceService::class)->analyzeLead($qualLead);
+    $qualLead->refresh();
+    $qualRecipient->refresh();
+
+    expect($qualIntel['qualified_for_offer'])->toBeTrue()
+        ->and($qualIntel['sentiment_trajectory'])->toBe('warming')
+        ->and($qualIntel['affordability_fit'])->toBe('high')
+        ->and((int) $qualLead->qualified)->toBe(1)
+        ->and((int) $qualLead->pipeline_stage_id)->toBe($engagedStage->id)
+        ->and($qualRecipient->metadata['qualified_for_offer'])->toBeTrue();
 });

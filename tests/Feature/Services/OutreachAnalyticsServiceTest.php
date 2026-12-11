@@ -134,11 +134,19 @@ test('computes funnel totals, conversion rates, booking rates, and median time-t
         'replied_at' => $now->copy()->subHours(10),
     ]);
 
-    // 4. Connected + replied positively (Engaged / Qualified). Reply in 6h.
+    // 4. Connected + replied positively (AI-qualified). Reply in 6h.
     $engagedLead = Lead::create([
         'title' => 'Engaged Co',
         'lead_status_id' => 1,
         'pipeline_stage_id' => $stages['engaged']->id,
+        'conversation_intelligence' => [
+            'version' => 2,
+            'sentiment' => 'positive',
+            'sentiment_trajectory' => 'warming',
+            'offer_interest' => 'explicit',
+            'affordability_fit' => 'high',
+            'qualified_for_offer' => true,
+        ],
     ]);
     LinkedinCampaignRecipient::create([
         'linkedin_campaign_id' => $campaign->id,
@@ -343,4 +351,90 @@ test('enforces strict team isolation across social and email outreach analytics'
     expect($result['funnel']['replied'])->toBe(1);
     expect($result['by_campaign'])->toHaveCount(1);
     expect($result['by_campaign'][0]['name'])->toBe('Team A Campaign');
+});
+
+test('never inflates positive_or_qualified above replied or counts polite passes and non-replied Engaged leads as qualified', function () {
+    $stages = createAnalyticsPipelineStages();
+    $campaign = LinkedinCampaign::create([
+        'name' => 'Strict Qualification Campaign',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'sequence_steps' => [['step' => 1, 'action' => 'dm', 'template' => 'Hi']],
+    ]);
+
+    // 1. Non-replied fallen_off lead sitting in Engaged / Qualified -> must NOT be counted as positive_or_qualified
+    $nonRepliedEngaged = Lead::create([
+        'title' => 'Fallen Off Co',
+        'lead_status_id' => 1,
+        'pipeline_stage_id' => $stages['engaged']->id,
+        'relay_status' => 'fallen_off',
+    ]);
+    LinkedinCampaignRecipient::create([
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $nonRepliedEngaged->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'linkedin_url' => 'https://www.linkedin.com/in/fallen-off-1/',
+        'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+        'connect_sent_at' => now()->subDays(2),
+        'connected_at' => now()->subDay(),
+        'replied_at' => null,
+    ]);
+
+    // 2. Replied politely with relay_status=engaged + AI polite_pass -> must NOT be counted as positive_or_qualified
+    $politeLead = Lead::create([
+        'title' => 'Polite Pass Co',
+        'lead_status_id' => 1,
+        'pipeline_stage_id' => $stages['engaged']->id,
+        'relay_status' => 'engaged',
+        'conversation_intelligence' => [
+            'version' => 2,
+            'sentiment' => 'polite_pass',
+            'sentiment_trajectory' => 'initial',
+            'offer_interest' => 'polite_only',
+            'affordability_fit' => 'medium',
+            'qualified_for_offer' => false,
+        ],
+    ]);
+    LinkedinCampaignRecipient::create([
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $politeLead->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'linkedin_url' => 'https://www.linkedin.com/in/polite-2/',
+        'status' => LinkedinCampaignRecipient::STATUS_REPLIED,
+        'connect_sent_at' => now()->subDays(2),
+        'connected_at' => now()->subDay(),
+        'replied_at' => now()->subHours(5),
+    ]);
+
+    // 3. Replied + AI qualified_for_offer=true -> MUST be counted as positive_or_qualified
+    $trueBuyerLead = Lead::create([
+        'title' => 'True Buyer Co',
+        'lead_status_id' => 1,
+        'pipeline_stage_id' => $stages['engaged']->id,
+        'relay_status' => 'engaged',
+        'conversation_intelligence' => [
+            'version' => 2,
+            'sentiment' => 'positive',
+            'sentiment_trajectory' => 'warming',
+            'offer_interest' => 'explicit',
+            'affordability_fit' => 'high',
+            'qualified_for_offer' => true,
+        ],
+    ]);
+    LinkedinCampaignRecipient::create([
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $trueBuyerLead->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'linkedin_url' => 'https://www.linkedin.com/in/true-buyer-3/',
+        'status' => LinkedinCampaignRecipient::STATUS_REPLIED,
+        'connect_sent_at' => now()->subDays(2),
+        'connected_at' => now()->subDay(),
+        'replied_at' => now()->subHours(2),
+    ]);
+
+    $result = app(OutreachAnalyticsService::class)->summary(['include_ai_health' => false, 'include_charts' => false]);
+
+    expect($result['funnel']['replied'])->toBe(2)
+        ->and($result['funnel']['positive_or_qualified'])->toBe(1)
+        ->and($result['rates']['positive_reply_rate_pct'])->toBe(50.0);
 });

@@ -21,6 +21,10 @@ class OutreachReplyDraft extends Model
 
     public const INTENT_OOO = 'OOO';
 
+    public const INTENT_POLITE_REPLY = 'POLITE_REPLY';
+
+    public const INTENT_NOT_INTERESTED = 'NOT_INTERESTED';
+
     public const INTENT_UNSUBSCRIBE = 'UNSUBSCRIBE';
 
     public const INTENTS = [
@@ -29,6 +33,8 @@ class OutreachReplyDraft extends Model
         self::INTENT_OBJECTION,
         self::INTENT_REFERRAL,
         self::INTENT_OOO,
+        self::INTENT_POLITE_REPLY,
+        self::INTENT_NOT_INTERESTED,
         self::INTENT_UNSUBSCRIBE,
     ];
 
