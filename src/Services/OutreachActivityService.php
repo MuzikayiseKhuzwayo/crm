@@ -485,6 +485,7 @@ class OutreachActivityService
         $latestOccurredAt = null;
         $latestInboundAt = null;
         $latestInboundSnippet = null;
+        $trailingInbound = [];
         $effectiveTeamId = $teamId ?? $recipient?->team_id ?? $campaign?->team_id ?? $lead?->team_id ?? $person?->team_id;
         $messages = $this->normalizeThreadMessageDirections(
             $messages,
@@ -577,12 +578,15 @@ class OutreachActivityService
 
             $counts[$res['status']]++;
 
-            if (! $isBackfill && $isInbound && $recipient && $res['status'] === 'created') {
-                ProcessInboundOutreachReplyJob::dispatch(
-                    $recipient->id,
-                    $body,
-                    LinkedinOutreachMessage::computeContentHash($body)
-                )->afterCommit();
+            if ($isInbound) {
+                $trailingInbound[] = [
+                    'body' => $body,
+                    'occurred_at' => $occurredAt->copy(),
+                    'created' => $res['status'] === 'created',
+                ];
+            } else {
+                // Any earlier inbound bubbles have already been answered by this outbound message.
+                $trailingInbound = [];
             }
 
             if (
@@ -592,6 +596,30 @@ class OutreachActivityService
             ) {
                 $latestInboundAt = $occurredAt->copy();
                 $latestInboundSnippet = $body;
+            }
+        }
+
+        if (! $isBackfill && $recipient && ! empty($trailingInbound)) {
+            $hasNewTrailingInbound = false;
+            foreach ($trailingInbound as $entry) {
+                if ($entry['created']) {
+                    $hasNewTrailingInbound = true;
+                    break;
+                }
+            }
+
+            if ($hasNewTrailingInbound) {
+                $coalescedBody = implode("\n", array_column($trailingInbound, 'body'));
+                $lastTrailing = end($trailingInbound);
+                /** @var Carbon $lastTrailingAt */
+                $lastTrailingAt = $lastTrailing['occurred_at'];
+
+                ProcessInboundOutreachReplyJob::dispatch(
+                    $recipient->id,
+                    $coalescedBody,
+                    LinkedinOutreachMessage::computeContentHash($coalescedBody),
+                    $lastTrailingAt->toIso8601String()
+                )->afterCommit();
             }
         }
 

@@ -23,8 +23,14 @@ class ProcessInboundOutreachReplyJob implements ShouldQueue
     public function __construct(
         public int $recipientId,
         public string $inboundText,
-        public ?string $inboundMessageHash = null
-    ) {}
+        public ?string $inboundMessageHash = null,
+        public ?string $inboundOccurredAt = null
+    ) {
+        $replyQueue = trim((string) config('laravel-crm.outreach_ai.reply_queue', 'default'));
+        if ($replyQueue !== '') {
+            $this->onQueue($replyQueue);
+        }
+    }
 
     public function handle(OutreachReplyTriageService $triageService): void
     {
@@ -37,6 +43,10 @@ class ProcessInboundOutreachReplyJob implements ShouldQueue
             ->find($this->recipientId);
 
         if (! $recipient) {
+            return;
+        }
+
+        if ($triageService->shouldSkipInboundReply($recipient, $this->inboundOccurredAt)) {
             return;
         }
 

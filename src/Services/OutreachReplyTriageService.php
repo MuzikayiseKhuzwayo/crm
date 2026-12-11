@@ -2,6 +2,7 @@
 
 namespace VentureDrake\LaravelCrm\Services;
 
+use Carbon\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -170,6 +171,59 @@ class OutreachReplyTriageService
 
         // Reject UI separator dots ("·", "•") and punctuation-only artifacts before LLM triage or Telegram alerts.
         return preg_match('/[\p{L}\p{N}\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}]/u', $trimmed) === 1;
+    }
+
+    /**
+     * Skip LLM triage and Telegram alerts when the inbound message is stale
+     * or the operator has already sent a newer outbound reply on the same thread.
+     */
+    public function shouldSkipInboundReply(
+        LinkedinCampaignRecipient $recipient,
+        ?string $inboundOccurredAt = null
+    ): bool {
+        if ($inboundOccurredAt === null || trim($inboundOccurredAt) === '') {
+            return false;
+        }
+
+        try {
+            $inboundAt = Carbon::parse($inboundOccurredAt);
+        } catch (Throwable) {
+            return false;
+        }
+
+        $maxAgeHours = (int) config('laravel-crm.outreach_ai.reply_max_age_hours', 24);
+        if ($maxAgeHours > 0 && $inboundAt->lt(now()->subHours($maxAgeHours))) {
+            return true;
+        }
+
+        if ($recipient->last_dm_sent_at !== null && $recipient->last_dm_sent_at->gt($inboundAt)) {
+            return true;
+        }
+
+        $platform = strtolower((string) ($recipient->platform ?: LinkedinCampaign::PLATFORM_LINKEDIN));
+
+        $hasNewerActivity = OutreachActivity::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->where('platform', $platform)
+            ->where('direction', OutreachActivity::DIRECTION_OUTBOUND)
+            ->where('activity_type', OutreachActivity::TYPE_MESSAGE_SENT)
+            ->where('occurred_at', '>', $inboundAt)
+            ->where(function ($q) use ($recipient): void {
+                $q->where('linkedin_campaign_recipient_id', $recipient->id);
+                if ($recipient->lead_id !== null) {
+                    $q->orWhere('lead_id', $recipient->lead_id);
+                }
+            })
+            ->exists();
+
+        if ($hasNewerActivity) {
+            return true;
+        }
+
+        return LinkedinOutreachMessage::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->where('linkedin_campaign_recipient_id', $recipient->id)
+            ->where('direction', LinkedinOutreachMessage::DIRECTION_OUTBOUND)
+            ->where('occurred_at', '>', $inboundAt)
+            ->exists();
     }
 
     /**

@@ -1,6 +1,9 @@
 <?php
 
+use Carbon\Carbon;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Str;
 use Livewire\Livewire;
 use VentureDrake\LaravelCrm\Jobs\ProcessInboundOutreachReplyJob;
 use VentureDrake\LaravelCrm\Livewire\LinkedinCampaigns\LinkedinCampaignCreate;
@@ -11,10 +14,12 @@ use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachEvent;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachMessage;
+use VentureDrake\LaravelCrm\Models\OutreachActivity;
 use VentureDrake\LaravelCrm\Models\OutreachReplyDraft;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\Setting;
 use VentureDrake\LaravelCrm\Services\Ai\OutreachLlmClient;
+use VentureDrake\LaravelCrm\Services\OutreachActivityService;
 use VentureDrake\LaravelCrm\Services\OutreachReplyTriageService;
 
 beforeEach(function () {
@@ -570,4 +575,137 @@ test('OutreachReplyTriageService passes at least 120s timeout_seconds to Outreac
         ->and($capturedOptions['timeout_seconds'])->toBeGreaterThanOrEqual(120)
         ->and($draft->intent)->toBe(OutreachReplyDraft::INTENT_INTERESTED)
         ->and($draft->escalation_reason)->toBeNull();
+});
+
+test('syncThreadTranscript dispatches zero triage jobs when thread ends in outbound and coalesces trailing inbound bubbles into one job', function () {
+    Queue::fake();
+
+    $activityService = app(OutreachActivityService::class);
+    $answeredFixture = createTriageFixture([], [
+        'linkedin_url' => 'https://www.linkedin.com/in/already-answered/',
+        'profile_url' => 'https://www.linkedin.com/in/already-answered/',
+        'normalized_handle' => 'already-answered',
+        'normalized_linkedin_slug' => 'already-answered',
+    ]);
+
+    // AC-01: Thread ending in outbound (user already replied) -> 0 jobs dispatched.
+    $activityService->syncThreadTranscript(
+        1,
+        LinkedinCampaign::PLATFORM_LINKEDIN,
+        'default',
+        [
+            ['direction' => 'outbound', 'body' => 'Hi there, saw your work.', 'occurred_at' => '2026-12-10T10:00:00Z'],
+            ['direction' => 'inbound', 'body' => 'Sounds interesting!', 'occurred_at' => '2026-12-10T10:05:00Z'],
+            ['direction' => 'outbound', 'body' => 'Awesome, just sent you the link.', 'occurred_at' => '2026-12-10T10:10:00Z'],
+        ],
+        [
+            'recipient' => $answeredFixture['recipient'],
+            'campaign' => $answeredFixture['campaign'],
+            'mode' => 'live',
+        ]
+    );
+
+    Queue::assertNotPushed(ProcessInboundOutreachReplyJob::class);
+
+    // AC-02: Thread ending in 3 consecutive inbound bubbles -> 1 coalesced job carrying the latest timestamp.
+    $unansweredFixture = createTriageFixture([], [
+        'linkedin_url' => 'https://www.linkedin.com/in/multi-bubble/',
+        'profile_url' => 'https://www.linkedin.com/in/multi-bubble/',
+        'normalized_handle' => 'multi-bubble',
+        'normalized_linkedin_slug' => 'multi-bubble',
+    ]);
+
+    $activityService->syncThreadTranscript(
+        1,
+        LinkedinCampaign::PLATFORM_LINKEDIN,
+        'default',
+        [
+            ['direction' => 'outbound', 'body' => 'Thanks for connecting!', 'occurred_at' => '2026-12-10T10:00:00Z'],
+            ['direction' => 'inbound', 'body' => 'Old answered reply', 'occurred_at' => '2026-12-10T10:05:00Z'],
+            ['direction' => 'outbound', 'body' => 'Replying to old message', 'occurred_at' => '2026-12-10T10:10:00Z'],
+            ['direction' => 'inbound', 'body' => 'Hi, doing great!', 'occurred_at' => '2026-12-10T11:00:00Z'],
+            ['direction' => 'inbound', 'body' => 'We need lead gen help.', 'occurred_at' => '2026-12-10T11:01:00Z'],
+            ['direction' => 'inbound', 'body' => '0743253241 is my number', 'occurred_at' => '2026-12-10T11:02:00Z'],
+        ],
+        [
+            'recipient' => $unansweredFixture['recipient'],
+            'campaign' => $unansweredFixture['campaign'],
+            'mode' => 'live',
+        ]
+    );
+
+    Queue::assertPushed(ProcessInboundOutreachReplyJob::class, 1);
+    Queue::assertPushed(ProcessInboundOutreachReplyJob::class, function (ProcessInboundOutreachReplyJob $job) use ($unansweredFixture): bool {
+        return $job->recipientId === $unansweredFixture['recipient']->id
+            && $job->inboundText === "Hi, doing great!\nWe need lead gen help.\n0743253241 is my number"
+            && $job->inboundOccurredAt === '2026-12-10T11:02:00+00:00';
+    });
+});
+
+test('ProcessInboundOutreachReplyJob skips triage when operator already replied after inbound or when inbound is stale', function () {
+    $now = Carbon::parse('2026-12-11 08:00:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    try {
+        config()->set('laravel-crm.outreach_ai.reply_max_age_hours', 24);
+        config()->set('laravel-crm.outreach_ai.reply_queue', 'outreach-replies');
+        Http::fake();
+
+        $triageService = app(OutreachReplyTriageService::class);
+
+        // AC-03: Operator already sent a newer outbound OutreachActivity after inboundOccurredAt -> skip.
+        $repliedFixture = createTriageFixture([], [
+            'linkedin_url' => 'https://www.linkedin.com/in/operator-replied/',
+            'profile_url' => 'https://www.linkedin.com/in/operator-replied/',
+            'normalized_handle' => 'operator-replied',
+            'normalized_linkedin_slug' => 'operator-replied',
+        ]);
+
+        OutreachActivity::create([
+            'external_id' => (string) Str::uuid(),
+            'team_id' => 1,
+            'lead_id' => $repliedFixture['lead']->id,
+            'person_id' => $repliedFixture['person']->id,
+            'linkedin_campaign_id' => $repliedFixture['campaign']->id,
+            'linkedin_campaign_recipient_id' => $repliedFixture['recipient']->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'account_key' => 'default',
+            'activity_type' => OutreachActivity::TYPE_MESSAGE_SENT,
+            'actor' => OutreachActivity::ACTOR_USER,
+            'direction' => OutreachActivity::DIRECTION_OUTBOUND,
+            'body' => 'Just replied directly in LinkedIn!',
+            'source' => OutreachActivity::SOURCE_INBOX_SYNC,
+            'content_hash' => hash('sha256', 'just-replied'),
+            'occurred_at' => $now->copy()->subMinutes(5),
+        ]);
+
+        $job1 = new ProcessInboundOutreachReplyJob(
+            $repliedFixture['recipient']->id,
+            'Can we chat this week?',
+            null,
+            $now->copy()->subMinutes(15)->toIso8601String()
+        );
+        expect($job1->queue)->toBe('outreach-replies');
+        $job1->handle($triageService);
+
+        // AC-04: Inbound message older than 24h staleness cutoff -> skip.
+        $staleFixture = createTriageFixture([], [
+            'linkedin_url' => 'https://www.linkedin.com/in/stale-reply/',
+            'profile_url' => 'https://www.linkedin.com/in/stale-reply/',
+            'normalized_handle' => 'stale-reply',
+            'normalized_linkedin_slug' => 'stale-reply',
+        ]);
+
+        (new ProcessInboundOutreachReplyJob(
+            $staleFixture['recipient']->id,
+            'Yes send me info',
+            null,
+            $now->copy()->subHours(30)->toIso8601String()
+        ))->handle($triageService);
+
+        expect(OutreachReplyDraft::count())->toBe(0);
+        Http::assertNothingSent();
+    } finally {
+        Carbon::setTestNow();
+    }
 });

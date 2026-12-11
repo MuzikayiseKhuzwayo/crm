@@ -385,6 +385,8 @@ return [
         'reply_autonomy_unlock_rate' => (float) env('LARAVEL_CRM_OUTREACH_REPLY_AUTONOMY_UNLOCK_RATE', 0.95),
         'reply_booking_url' => env('LARAVEL_CRM_OUTREACH_BOOKING_URL', ''),
         'reply_knowledge_snippet' => env('LARAVEL_CRM_OUTREACH_KNOWLEDGE_SNIPPET', ''),
+        'reply_max_age_hours' => (int) env('LARAVEL_CRM_OUTREACH_REPLY_MAX_AGE_HOURS', 24),
+        'reply_queue' => env('LARAVEL_CRM_OUTREACH_REPLY_QUEUE', 'default'),
     ],
 
     'outreach_posts' => [

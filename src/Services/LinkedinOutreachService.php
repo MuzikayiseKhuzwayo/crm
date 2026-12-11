@@ -1947,7 +1947,8 @@ class LinkedinOutreachService
                                 ProcessInboundOutreachReplyJob::dispatch(
                                     $recipient->id,
                                     $snippet,
-                                    LinkedinOutreachMessage::computeContentHash($snippet)
+                                    LinkedinOutreachMessage::computeContentHash($snippet),
+                                    $repliedAt->toIso8601String()
                                 )->afterCommit();
                             }
                         }
@@ -2015,7 +2016,8 @@ class LinkedinOutreachService
                         ProcessInboundOutreachReplyJob::dispatch(
                             $recipient->id,
                             $snippet,
-                            LinkedinOutreachMessage::computeContentHash($snippet)
+                            LinkedinOutreachMessage::computeContentHash($snippet),
+                            $repliedAt->toIso8601String()
                         )->afterCommit();
                     }
 
