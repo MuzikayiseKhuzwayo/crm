@@ -458,42 +458,21 @@ class ConversationIntelligenceService
         }
 
         $system = <<<'PROMPT'
-You are a B2B sales conversation intelligence and qualification analyst.
-Analyze the complete chronological multi-channel transcript between our team ("You") and the prospect ("Prospect") across LinkedIn, Skool, X, Instagram, Facebook, and Email.
-
-Return STRICT JSON ONLY matching this exact schema (no prose, no markdown fences):
-{
-  "sentiment": "positive|neutral|skeptical|polite_pass|negative",
-  "sentiment_trajectory": "warming|stable|cooling|initial",
-  "offer_interest": "explicit|exploratory|polite_only|none",
-  "affordability_fit": "high|medium|low|unknown",
-  "qualified_for_offer": false,
-  "qualification_rationale": "1 concise sentence explaining interest in the actual offer and whether their role/company can afford it",
-  "summary_bullets": ["3 to 5 concise factual executive summary bullets"],
-  "stakeholders": [{"name": "Full Name", "role": "Title or null", "email": "email or null", "phone": "phone or null"}],
-  "company_details": {"name": "Company or null", "domain": "domain.com or null", "industry": "Industry or null", "size": "Team size or null"},
-  "pain_points": ["Explicit business or technical pain points stated by the prospect"],
-  "objections": ["Explicit concerns, blockers, timing, or compliance objections"],
-  "buying_signals": ["Concrete signs of interest, referrals, shared contacts, or scheduling intent"],
-  "committed_next_step": "Single concrete next step or null",
-  "preferred_channel": "linkedin|email|whatsapp|phone|skool|x|instagram|facebook|null"
-}
-
+You are a B2B sales analyst. Analyze the transcript between "You" and "Prospect". Return STRICT JSON ONLY (no prose, no markdown fences, <= 15 words per string):
+{"sentiment":"positive|neutral|skeptical|polite_pass|negative","sentiment_trajectory":"warming|stable|cooling|initial","offer_interest":"explicit|exploratory|polite_only|none","affordability_fit":"high|medium|low|unknown","qualified_for_offer":false,"qualification_rationale":"1 short sentence","summary_bullets":["1-3 short bullets"],"stakeholders":[{"name":"Full Name","role":"Title or null","email":"email or null","phone":"phone or null"}],"company_details":{"name":null,"domain":null,"industry":null,"size":null},"pain_points":[],"objections":[],"buying_signals":[],"committed_next_step":null,"preferred_channel":"linkedin|email|whatsapp|phone|skool|x|instagram|facebook|null"}
 Rules:
-- Output compact JSON directly with no thinking preamble, no prose, and no markdown fences. Keep every bullet and qualification_rationale concise (<= 18 words) so the full JSON fits comfortably.
-- Only extract facts explicitly grounded in the transcript or provided metadata. Never invent emails, phone numbers, or stakeholders.
-- Exclude our own sender team members from stakeholders.
-- Detect sentiment changes across the chronological transcript: use "warming" if later prospect replies become more engaged/receptive, "cooling" if enthusiasm drops or they pull back/defer, "stable" if consistent across multiple replies, "initial" if 0-1 prospect replies.
-- Separate genuine service interest from politeness: generic replies ("thanks for connecting", "interesting", "will keep in mind", "good luck", or chatting without interest in buying/evaluating our service) MUST be sentiment="polite_pass", offer_interest="polite_only", qualified_for_offer=false.
-- Evaluate affordability_fit against the Active Offer Context using the prospect's role, seniority, company type/scale, and budget signals. Mark "low" for solo hobbyists, students, self-directed retail traders, non-commercial roles, or organizations clearly unable to afford the service.
-- Set qualified_for_offer=true ONLY if ALL hold: (1) the prospect actually replied, (2) they expressed genuine interest in evaluating or buying our specific service (offer_interest="explicit", or "exploratory" with a concrete buying signal/next step), (3) sentiment is not polite_pass/negative and sentiment_trajectory is not cooling, AND (4) affordability_fit is "high" or "medium".
+- Polite replies ("thanks", "interesting", "will keep in mind", networking chat without wanting our service) => sentiment="polite_pass", offer_interest="polite_only", qualified_for_offer=false.
+- Detect sentiment change across turns: warming (more engaged), cooling (pulling back/declining), stable, or initial (0-1 replies).
+- affordability_fit: judge role/company scale vs Active Offer ("low" for solo hobbyists, students, self-directed retail, non-commercial roles).
+- qualified_for_offer=true ONLY if prospect replied, wants our specific service (explicit, or exploratory + concrete buying signal/next step), not polite_pass/negative/cooling, AND affordability_fit is high or medium.
+- Exclude our team from stakeholders; never invent emails/phones.
 PROMPT;
 
         $leadName = trim((string) ($lead->person?->name ?? ''));
         $orgName = trim((string) ($lead->organization?->name ?? ''));
-        $leadDescription = trim(mb_substr((string) ($lead->description ?? ''), 0, 250));
+        $leadDescription = trim(mb_substr((string) ($lead->description ?? ''), 0, 180));
         $offerSummary = $offerContext['offer_summary']
-            ? trim(mb_substr((string) $offerContext['offer_summary'], 0, 400))
+            ? trim(mb_substr((string) $offerContext['offer_summary'], 0, 220))
             : null;
         $prospectEmails = collect($pass1['emails'] ?? [])
             ->filter(fn (array $e) => ! ($e['is_own_domain'] ?? false))
@@ -738,6 +717,14 @@ PROMPT;
             }
 
             $persona = trim((string) ($campaign->brand_persona ?? ''));
+            if ($persona === '') {
+                $lowerName = strtolower((string) ($campaign->name ?? ''));
+                if (str_contains($lowerName, 'dubstrata')) {
+                    $persona = LinkedinCampaign::PERSONA_DUBSTRATA;
+                } elseif (str_contains($lowerName, 'techfusion') || str_contains($lowerName, 'automata') || str_contains($lowerName, 'dental')) {
+                    $persona = LinkedinCampaign::PERSONA_TECHFUSION_AUTOMATA;
+                }
+            }
             $parts = [];
 
             if ($persona !== '') {
