@@ -480,19 +480,21 @@ Return STRICT JSON ONLY matching this exact schema (no prose, no markdown fences
 }
 
 Rules:
-- Output compact JSON directly with no thinking preamble, no prose, and no markdown fences.
+- Output compact JSON directly with no thinking preamble, no prose, and no markdown fences. Keep every bullet and qualification_rationale concise (<= 18 words) so the full JSON fits comfortably.
 - Only extract facts explicitly grounded in the transcript or provided metadata. Never invent emails, phone numbers, or stakeholders.
 - Exclude our own sender team members from stakeholders.
 - Detect sentiment changes across the chronological transcript: use "warming" if later prospect replies become more engaged/receptive, "cooling" if enthusiasm drops or they pull back/defer, "stable" if consistent across multiple replies, "initial" if 0-1 prospect replies.
 - Separate genuine service interest from politeness: generic replies ("thanks for connecting", "interesting", "will keep in mind", "good luck", or chatting without interest in buying/evaluating our service) MUST be sentiment="polite_pass", offer_interest="polite_only", qualified_for_offer=false.
 - Evaluate affordability_fit against the Active Offer Context using the prospect's role, seniority, company type/scale, and budget signals. Mark "low" for solo hobbyists, students, self-directed retail traders, non-commercial roles, or organizations clearly unable to afford the service.
 - Set qualified_for_offer=true ONLY if ALL hold: (1) the prospect actually replied, (2) they expressed genuine interest in evaluating or buying our specific service (offer_interest="explicit", or "exploratory" with a concrete buying signal/next step), (3) sentiment is not polite_pass/negative and sentiment_trajectory is not cooling, AND (4) affordability_fit is "high" or "medium".
-- Keep bullets crisp and actionable for a sales rep preparing to reply or join a discovery call.
 PROMPT;
 
         $leadName = trim((string) ($lead->person?->name ?? ''));
         $orgName = trim((string) ($lead->organization?->name ?? ''));
-        $leadDescription = trim(mb_substr((string) ($lead->description ?? ''), 0, 600));
+        $leadDescription = trim(mb_substr((string) ($lead->description ?? ''), 0, 250));
+        $offerSummary = $offerContext['offer_summary']
+            ? trim(mb_substr((string) $offerContext['offer_summary'], 0, 400))
+            : null;
         $prospectEmails = collect($pass1['emails'] ?? [])
             ->filter(fn (array $e) => ! ($e['is_own_domain'] ?? false))
             ->pluck('value')
@@ -510,7 +512,7 @@ PROMPT;
             $orgName !== '' ? "Organization: {$orgName}" : null,
             $leadDescription !== '' ? "Lead Profile Context: {$leadDescription}" : null,
             $offerContext['campaign_name'] ? "Active Campaign: {$offerContext['campaign_name']}" : null,
-            $offerContext['offer_summary'] ? "Active Offer Context:\n{$offerContext['offer_summary']}" : null,
+            $offerSummary ? "Active Offer Context:\n{$offerSummary}" : null,
             $prospectEmails !== [] ? 'Detected Prospect Emails: '.implode(', ', $prospectEmails) : null,
             $prospectPhones !== [] ? 'Detected Prospect Phones: '.implode(', ', $prospectPhones) : null,
             "Chronological Transcript:\n{$transcript}",
@@ -518,7 +520,7 @@ PROMPT;
 
         return $this->llmClient->chatJson($system, implode("\n\n", $userParts), [
             'temperature' => 0.1,
-            'max_tokens' => 750,
+            'max_tokens' => 1200,
             'timeout_seconds' => max(120, (int) config('laravel-crm.outreach_ai.timeout_seconds', 120)),
         ]);
     }
