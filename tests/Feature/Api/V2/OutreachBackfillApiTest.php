@@ -910,3 +910,141 @@ test('POST outreach/activities/sync in backfill mode without backfill_cursor_id 
         ->where('normalized_handle', 'acoaaaswbakbeatlywdd8xrnnxzcngevb0ila9k')
         ->exists())->toBeFalse();
 });
+
+test('mode=backfill marks active recipient replied on post-outreach inbound reply, prevents duplicate team_id cursors when teams=false, and prioritizes pending cursor on active outbound inbox sync', function () {
+    config()->set('laravel-crm.teams', false);
+    Bus::fake([ProcessInboundOutreachReplyJob::class]);
+
+    $user = bfApiUser(['current_team_id' => 4]);
+    $headers = bfApiHeaders($user);
+
+    $person = Person::create([
+        'team_id' => 4,
+        'first_name' => 'Benedict',
+        'last_name' => 'Nyambu',
+        'linkedin' => 'https://www.linkedin.com/in/benedict-nyambu-',
+    ]);
+    $lead = Lead::create([
+        'team_id' => 4,
+        'person_id' => $person->id,
+        'lead_status_id' => 1,
+        'title' => 'Truckiah - Ops',
+        'linkedin' => 'https://www.linkedin.com/in/benedict-nyambu-',
+    ]);
+    $campaign = LinkedinCampaign::create([
+        'team_id' => null,
+        'name' => 'Techfusion Ops',
+        'platform' => 'linkedin',
+        'account_key' => 'default',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'body' => 'Hi'],
+            ['step' => 2, 'action' => 'dm', 'delay_hours' => 4, 'body' => 'DM 1'],
+            ['step' => 3, 'action' => 'follow_up', 'delay_hours' => 72, 'body' => 'DM 2'],
+            ['step' => 4, 'action' => 'follow_up', 'delay_hours' => 96, 'body' => 'DM 3'],
+        ],
+    ]);
+    $recipient = LinkedinCampaignRecipient::create([
+        'team_id' => null,
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $lead->id,
+        'person_id' => $person->id,
+        'platform' => 'linkedin',
+        'profile_url' => 'https://www.linkedin.com/in/benedict-nyambu-',
+        'normalized_handle' => 'benedict-nyambu-',
+        'linkedin_url' => 'https://www.linkedin.com/in/benedict-nyambu-',
+        'normalized_linkedin_slug' => 'benedict-nyambu-',
+        'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+        'current_step' => 3,
+        'connect_sent_at' => Carbon::parse('2026-12-05T10:00:00Z'),
+        'connected_at' => Carbon::parse('2026-12-06T10:00:00Z'),
+        'last_dm_sent_at' => Carbon::parse('2026-12-07T10:00:00Z'),
+        'next_action_at' => Carbon::parse('2026-12-12T10:00:00Z'),
+    ]);
+
+    $cursor = OutreachBackfillCursor::create([
+        'team_id' => null,
+        'lead_id' => $lead->id,
+        'person_id' => $person->id,
+        'linkedin_campaign_recipient_id' => $recipient->id,
+        'platform' => 'linkedin',
+        'account_key' => 'default',
+        'normalized_handle' => 'benedict-nyambu-',
+        'priority' => OutreachBackfillCursor::PRIORITY_CONTACTED,
+        'status' => OutreachBackfillCursor::STATUS_PENDING,
+    ]);
+
+    // 1. Manual outbound reply synced via inbox/sync prioritizes the pending cursor to priority 70
+    $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/outreach/inbox/sync', [
+            'platform' => 'linkedin',
+            'account_key' => 'default',
+            'outbound' => [
+                [
+                    'slug' => 'benedict-nyambu-',
+                    'snippet' => 'So when you said you are not the target market, do you mean no customers?',
+                    'sent_at' => '2026-12-08T09:00:00Z',
+                    'timestamp_precision' => 'parsed',
+                ],
+            ],
+        ])
+        ->assertOk();
+
+    $cursor->refresh();
+    expect($cursor->status)->toBe(OutreachBackfillCursor::STATUS_PENDING)
+        ->and($cursor->priority)->toBe(OutreachBackfillCursor::PRIORITY_STALE_INBOX);
+
+    // 2. Claiming backfill returns cursor 1 and mode=backfill marks recipient replied without creating a duplicate cursor
+    $claimed = $this->withHeaders($headers)
+        ->getJson('/crm/api/v2/outreach/backfill/next?platform=linkedin&account_key=default&limit=1')
+        ->assertOk();
+    expect($claimed->json('data.0.cursor_id'))->toBe($cursor->id);
+
+    $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/outreach/activities/sync', [
+            'platform' => 'linkedin',
+            'account_key' => 'default',
+            'mode' => 'backfill',
+            'backfill_cursor_id' => $cursor->id,
+            'reached_thread_start' => true,
+            'conversations' => [
+                [
+                    'recipient_external_id' => $recipient->external_id,
+                    'handle' => 'benedict-nyambu-',
+                    'thread_url' => 'https://www.linkedin.com/messaging/thread/benedict/',
+                    'messages' => [
+                        [
+                            'direction' => 'inbound',
+                            'body' => 'Actually I am not the target market, headed into farming.',
+                            'occurred_at' => '2026-12-08T08:30:00Z',
+                            'timestamp_precision' => 'parsed',
+                            'sender_name' => 'Benedict Nyambu',
+                            'message_index' => 0,
+                        ],
+                        [
+                            'direction' => 'outbound',
+                            'body' => 'So when you said you are not the target market, do you mean no customers?',
+                            'occurred_at' => '2026-12-08T09:00:00Z',
+                            'timestamp_precision' => 'parsed',
+                            'message_index' => 1,
+                        ],
+                    ],
+                ],
+            ],
+        ])
+        ->assertOk();
+
+    // Still suppresses reply-triage jobs during backfill, but stops automated outreach!
+    Bus::assertNotDispatched(ProcessInboundOutreachReplyJob::class);
+
+    $recipient->refresh();
+    $campaign->refresh();
+    $cursor->refresh();
+
+    expect($recipient->status)->toBe(LinkedinCampaignRecipient::STATUS_REPLIED)
+        ->and($recipient->next_action_at)->toBeNull()
+        ->and($recipient->replied_at?->toIso8601String())->toBe('2026-12-08T08:30:00+00:00')
+        ->and((int) $campaign->replied_count)->toBe(1)
+        ->and($cursor->status)->toBe(OutreachBackfillCursor::STATUS_COMPLETE)
+        ->and(OutreachBackfillCursor::withoutGlobalScopes()->where('normalized_handle', 'benedict-nyambu-')->count())->toBe(1);
+});

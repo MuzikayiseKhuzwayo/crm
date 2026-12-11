@@ -372,14 +372,19 @@ class OutreachBackfillService
     }
 
     /**
-     * Flip an already-complete cursor to stale (priority 70) when inbox scan sees a newer message.
+     * Flip an already-complete cursor to stale (priority 70) when inbox scan sees a newer message,
+     * and optionally prioritize pending/missing cursors on new active outbound activity so hidden replies get scraped.
+     *
+     * @param  array{lead_id?: int|null, person_id?: int|null, recipient_id?: int|null}  $context
      */
     public function markStaleIfNewer(
         ?int $teamId,
         string $platform,
         string $accountKey,
         ?string $normalizedHandle,
-        ?Carbon $messageOccurredAt = null
+        ?Carbon $messageOccurredAt = null,
+        bool $prioritizePending = false,
+        array $context = []
     ): bool {
         if ($normalizedHandle === null || trim($normalizedHandle) === '') {
             return false;
@@ -391,24 +396,59 @@ class OutreachBackfillService
 
         $cursor = $this->baseQuery($teamId, $platform, $accountKey)
             ->where('normalized_handle', $normalizedHandle)
-            ->where('status', OutreachBackfillCursor::STATUS_COMPLETE)
             ->first();
 
         if (! $cursor) {
+            if (
+                $prioritizePending
+                && (! empty($context['lead_id']) || ! empty($context['person_id']) || ! empty($context['recipient_id']))
+            ) {
+                OutreachBackfillCursor::create([
+                    'team_id' => $teamId,
+                    'lead_id' => $context['lead_id'] ?? null,
+                    'person_id' => $context['person_id'] ?? null,
+                    'linkedin_campaign_recipient_id' => $context['recipient_id'] ?? null,
+                    'platform' => $platform,
+                    'account_key' => $accountKey,
+                    'normalized_handle' => $normalizedHandle,
+                    'priority' => OutreachBackfillCursor::PRIORITY_STALE_INBOX,
+                    'status' => OutreachBackfillCursor::STATUS_PENDING,
+                ]);
+
+                return true;
+            }
+
             return false;
         }
 
-        if ($messageOccurredAt !== null && $cursor->newest_synced_at !== null && $messageOccurredAt->lte($cursor->newest_synced_at)) {
-            return false;
+        if ($cursor->status === OutreachBackfillCursor::STATUS_COMPLETE) {
+            if ($messageOccurredAt !== null && $cursor->newest_synced_at !== null && $messageOccurredAt->lte($cursor->newest_synced_at)) {
+                return false;
+            }
+
+            $cursor->update([
+                'status' => OutreachBackfillCursor::STATUS_STALE,
+                'priority' => max((int) $cursor->priority, OutreachBackfillCursor::PRIORITY_STALE_INBOX),
+                'next_retry_at' => null,
+            ]);
+
+            return true;
         }
 
-        $cursor->update([
-            'status' => OutreachBackfillCursor::STATUS_STALE,
-            'priority' => max((int) $cursor->priority, OutreachBackfillCursor::PRIORITY_STALE_INBOX),
-            'next_retry_at' => null,
-        ]);
+        if (
+            $prioritizePending
+            && in_array($cursor->status, [OutreachBackfillCursor::STATUS_PENDING, OutreachBackfillCursor::STATUS_STALE], true)
+            && ((int) $cursor->priority < OutreachBackfillCursor::PRIORITY_STALE_INBOX || $cursor->next_retry_at !== null)
+        ) {
+            $cursor->update([
+                'priority' => max((int) $cursor->priority, OutreachBackfillCursor::PRIORITY_STALE_INBOX),
+                'next_retry_at' => null,
+            ]);
 
-        return true;
+            return true;
+        }
+
+        return false;
     }
 
     /**
@@ -416,13 +456,16 @@ class OutreachBackfillService
      */
     public function requestManualDeepSync(Lead $lead, ?string $platform = null, string $accountKey = 'default'): ?OutreachBackfillCursor
     {
-        $teamId = $lead->team_id !== null ? (int) $lead->team_id : null;
         $recipient = LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
             ->with('campaign')
             ->where('lead_id', $lead->id)
             ->when($platform !== null, fn (Builder $q) => $q->where('platform', strtolower($platform)))
             ->orderByDesc('updated_at')
             ->first();
+
+        $teamId = config('laravel-crm.teams', false)
+            ? ($recipient?->team_id ?? $recipient?->campaign?->team_id ?? ($lead->team_id !== null ? (int) $lead->team_id : null))
+            : null;
 
         $resolvedPlatform = null;
         $resolvedHandle = null;

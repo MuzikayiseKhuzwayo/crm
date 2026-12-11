@@ -436,6 +436,9 @@ class OutreachActivityService
             $lead = $resolved['lead'];
             $person = $resolved['person'];
         }
+        $cursorTeamId = config('laravel-crm.teams', false)
+            ? ($teamId ?? $recipient?->team_id ?? $campaign?->team_id)
+            : null;
         $backfillCursorId = isset($context['backfill_cursor_id']) && is_numeric($context['backfill_cursor_id'])
             ? (int) $context['backfill_cursor_id']
             : null;
@@ -445,7 +448,7 @@ class OutreachActivityService
         if (! $lead && ! $person) {
             if ($backfillCursorId !== null) {
                 app(OutreachBackfillService::class)->markSynced(
-                    $teamId,
+                    $cursorTeamId,
                     $platform,
                     $accountKey,
                     $normalizedHandle,
@@ -491,6 +494,11 @@ class OutreachActivityService
             $lead,
             $normalizedHandle
         );
+
+        $outreachService = null;
+        $resolveOutreachService = static function () use (&$outreachService): LinkedinOutreachService {
+            return $outreachService ??= app(LinkedinOutreachService::class);
+        };
 
         foreach ($messages as $idx => $msg) {
             if (! is_array($msg)) {
@@ -577,30 +585,44 @@ class OutreachActivityService
                 )->afterCommit();
             }
 
-            if ($isInbound && ($latestInboundAt === null || $occurredAt->gte($latestInboundAt))) {
+            if (
+                $isInbound
+                && ! $resolveOutreachService()->isLikelyAutomatedReply($body)
+                && ($latestInboundAt === null || $occurredAt->gte($latestInboundAt))
+            ) {
                 $latestInboundAt = $occurredAt->copy();
                 $latestInboundSnippet = $body;
             }
         }
 
+        $outreachAnchor = $recipient?->connect_sent_at ?? $recipient?->connected_at ?? $recipient?->created_at;
+        $isPostOutreachInbound = $latestInboundAt !== null
+            && (! $isBackfill || $outreachAnchor === null || $latestInboundAt->gte($outreachAnchor->copy()->subMinutes(5)));
+
         if (
-            ! $isBackfill
-            && $recipient
+            $recipient
             && $campaign
-            && $latestInboundAt !== null
+            && $isPostOutreachInbound
             && empty(($recipient->metadata ?? [])['pending_reply_draft_id'])
-            && in_array($recipient->status, [
-                LinkedinCampaignRecipient::STATUS_QUEUED,
-                LinkedinCampaignRecipient::STATUS_CONNECT_SENT,
-                LinkedinCampaignRecipient::STATUS_AWAITING_COMMENT_REPLY,
-                LinkedinCampaignRecipient::STATUS_CONNECTED,
-                LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
-            ], true)
+            && (
+                in_array($recipient->status, [
+                    LinkedinCampaignRecipient::STATUS_QUEUED,
+                    LinkedinCampaignRecipient::STATUS_CONNECT_SENT,
+                    LinkedinCampaignRecipient::STATUS_AWAITING_COMMENT_REPLY,
+                    LinkedinCampaignRecipient::STATUS_CONNECTED,
+                    LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+                ], true)
+                || ($recipient->status === LinkedinCampaignRecipient::STATUS_COMPLETED && $recipient->replied_at === null)
+            )
         ) {
             $recipient->update([
                 'status' => LinkedinCampaignRecipient::STATUS_REPLIED,
                 'replied_at' => $recipient->replied_at ?? $latestInboundAt,
                 'next_action_at' => null,
+                'lease_token' => null,
+                'leased_at' => null,
+                'lease_expires_at' => null,
+                'worker_id' => null,
                 'attempt_count' => 0,
             ]);
 
@@ -625,11 +647,13 @@ class OutreachActivityService
             if ($lead) {
                 $lead->update(['relay_status' => 'engaged']);
             }
+
+            $resolveOutreachService()->syncLeadStageForOutreachEvent($recipient, 'replied');
         }
 
         if ($isBackfill || $backfillCursorId !== null) {
             app(OutreachBackfillService::class)->markSynced(
-                $effectiveTeamId,
+                $cursorTeamId,
                 $platform,
                 $accountKey,
                 $normalizedHandle,
@@ -1047,6 +1071,11 @@ class OutreachActivityService
         $prospectHandle = $normalizedHandle ?: $recipient?->resolvedNormalizedHandle();
         $ownerName = trim((string) ($campaign?->ownerUser?->name ?? $lead?->ownerUser?->name ?? auth()->user()?->name ?? ''));
         $platform = $campaign?->effectivePlatform() ?? $recipient?->platform ?? LinkedinCampaign::PLATFORM_LINKEDIN;
+
+        $outreachService = null;
+        $resolveOutreachService = static function () use (&$outreachService): LinkedinOutreachService {
+            return $outreachService ??= app(LinkedinOutreachService::class);
+        };
 
         foreach ($messages as $idx => $msg) {
             if (! is_array($msg)) {

@@ -939,3 +939,73 @@ test('POST outreach/inbox/sync does not advance current_step for historical outb
         ->and($fresh->next_action_at->equalTo($scheduledNextAt))->toBeTrue()
         ->and($fresh->last_dm_sent_at->equalTo($lastDmAt))->toBeTrue();
 });
+
+test('POST linkedin/tasks/claim accepts Co-Pilot 900s lease and POST fail honors unleased Co-Pilot dispositions after lease expiry while guarding active leases', function () {
+    $user = linkedinApiUser();
+    $headers = linkedinApiHeaders($user);
+    $campaign = makeActiveCampaign();
+    $recipient = makeDueRecipient($campaign, [
+        'linkedin_url' => 'https://www.linkedin.com/in/copilot-expired-skip/',
+        'normalized_linkedin_slug' => 'copilot-expired-skip',
+        'normalized_handle' => 'copilot-expired-skip',
+    ]);
+
+    $claim = $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/linkedin/tasks/claim', [
+            'worker_id' => 'ext-copilot-1',
+            'lease_seconds' => 900,
+        ])
+        ->assertOk()
+        ->json('data');
+
+    expect($claim['recipient_external_id'])->toBe($recipient->external_id);
+
+    // Simulate lease expiry + status poll reclamation while operator left Co-Pilot tab open
+    $recipient->refresh();
+    $recipient->update([
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+        'lease_token' => null,
+        'leased_at' => null,
+        'lease_expires_at' => null,
+        'worker_id' => null,
+    ]);
+
+    // Non-disposition failure on an unleased recipient still returns 409
+    $this->withHeaders($headers)
+        ->postJson("/crm/api/v2/linkedin/tasks/{$recipient->external_id}/fail", [
+            'lease_token' => $claim['lease_token'],
+            'error_code' => 'transient_dom_error',
+        ])
+        ->assertStatus(409);
+
+    // Explicit Co-Pilot operator_skipped succeeds cleanly when unleased
+    $this->withHeaders($headers)
+        ->postJson("/crm/api/v2/linkedin/tasks/{$recipient->external_id}/fail", [
+            'lease_token' => $claim['lease_token'],
+            'error_code' => 'operator_skipped',
+            'error_message' => 'Skipped by operator in Co-Pilot mode.',
+        ])
+        ->assertOk();
+
+    expect($recipient->fresh()->status)->toBe(LinkedinCampaignRecipient::STATUS_SKIPPED);
+
+    // Another active lease held by worker-2 MUST still block stale worker-1 dispositions with 409
+    $other = makeDueRecipient($campaign, [
+        'linkedin_url' => 'https://www.linkedin.com/in/copilot-active-other/',
+        'normalized_linkedin_slug' => 'copilot-active-other',
+        'normalized_handle' => 'copilot-active-other',
+    ]);
+    $otherClaim = $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/linkedin/tasks/claim', ['worker_id' => 'ext-copilot-2'])
+        ->assertOk()
+        ->json('data');
+
+    $this->withHeaders($headers)
+        ->postJson("/crm/api/v2/linkedin/tasks/{$other->external_id}/fail", [
+            'lease_token' => 'stale-token-from-worker-1',
+            'error_code' => 'operator_skipped',
+        ])
+        ->assertStatus(409);
+
+    expect($other->fresh()->lease_token)->toBe($otherClaim['lease_token']);
+});

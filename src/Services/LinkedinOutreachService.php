@@ -1064,9 +1064,21 @@ class LinkedinOutreachService
         ?string $errorMessage = null,
         array $metadata = []
     ): void {
-        $this->assertValidLease($recipient, $leaseToken);
-
         $code = strtolower(trim($errorCode));
+
+        $canApplyUnleasedDisposition = in_array($code, ['operator_skipped', 'closed_warm', 'closed_cold'], true)
+            && $recipient->lease_token === null
+            && in_array($recipient->status, [
+                LinkedinCampaignRecipient::STATUS_QUEUED,
+                LinkedinCampaignRecipient::STATUS_CONNECT_SENT,
+                LinkedinCampaignRecipient::STATUS_AWAITING_COMMENT_REPLY,
+                LinkedinCampaignRecipient::STATUS_CONNECTED,
+                LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+            ], true);
+
+        if (! $canApplyUnleasedDisposition) {
+            $this->assertValidLease($recipient, $leaseToken);
+        }
 
         DB::transaction(function () use ($recipient, $code, $errorMessage, $metadata): void {
             $now = now();
@@ -2138,12 +2150,21 @@ class LinkedinOutreachService
                         $activitiesLoggedCount++;
                     }
 
+                    $cursorTeamId = config('laravel-crm.teams', false)
+                        ? ($recipient->team_id ?? $campaign->team_id)
+                        : null;
                     app(OutreachBackfillService::class)->markStaleIfNewer(
-                        $recipient->team_id ?? $campaign->team_id,
+                        $cursorTeamId,
                         $campaign->effectivePlatform(),
                         $campaign->effectiveAccountKey(),
                         $resolvedSlug,
-                        $sentAt
+                        $sentAt,
+                        ! $isPostSequence && ! $isHistoricalPreLastDm,
+                        [
+                            'lead_id' => $recipient->lead_id,
+                            'person_id' => $recipient->person_id,
+                            'recipient_id' => $recipient->id,
+                        ]
                     );
 
                     if ($isPostSequence || $isHistoricalPreLastDm) {
@@ -3390,7 +3411,7 @@ class LinkedinOutreachService
         return false;
     }
 
-    protected function syncLeadStageForOutreachEvent(
+    public function syncLeadStageForOutreachEvent(
         LinkedinCampaignRecipient $recipient,
         string $eventType,
         int $dmNumber = 0
