@@ -3078,3 +3078,114 @@ test('claimNextTask and completeTask treat reconciled step-1 connect note as has
         Carbon::setTestNow();
     }
 });
+
+test('completeTask and failTask step_already_sent infer step-1 connect note from thread_messages when already_connected has no stored step-1 message', function () {
+    $now = Carbon::parse('2026-12-12 06:30:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    try {
+        $service = new LinkedinOutreachService;
+
+        $campaign = LinkedinCampaign::create([
+            'team_id' => 1,
+            'name' => 'Thread Connect Note Inference Campaign',
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'account_key' => 'techfusion_automata',
+            'status' => LinkedinCampaign::STATUS_ACTIVE,
+            'daily_connect_limit' => 50,
+            'daily_dm_limit' => 50,
+            'min_delay_seconds' => 0,
+            'max_delay_seconds' => 0,
+            'active_days' => [1, 2, 3, 4, 5, 6, 7],
+            'active_start_hour' => 0,
+            'active_end_hour' => 23,
+            'timezone' => 'UTC',
+            'sequence_steps' => [
+                ['step' => 1, 'action' => 'connect', 'body' => 'Connect {{first_name}}', 'delay_hours' => 0],
+                ['step' => 2, 'action' => 'dm', 'body' => 'Audit briefing for {{first_name}}', 'delay_hours' => 4],
+                ['step' => 3, 'action' => 'follow_up', 'body' => 'Phase 1 fix sheet for {{first_name}}', 'delay_hours' => 72],
+            ],
+        ]);
+
+        // 1. Autopilot completeTask without stored step<=1 message: thread_messages[0] is the invite note.
+        $rAutopilot = LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'linkedin_url' => 'https://www.linkedin.com/in/oliver-autopilot/',
+            'normalized_linkedin_slug' => 'oliver-autopilot',
+            'status' => LinkedinCampaignRecipient::STATUS_CONNECTED,
+            'current_step' => 1,
+            'connect_sent_at' => null,
+            'connected_at' => $now->copy()->subDays(2),
+            'next_action_at' => $now->copy()->subMinute(),
+        ]);
+
+        $claimed1 = $service->claimNextTask(1, 'worker-1', 300, null, 'techfusion_automata', ['linkedin']);
+        expect($claimed1)->not->toBeNull()
+            ->and($claimed1['step'])->toBe(2)
+            ->and($claimed1['has_connect_note'])->toBeFalse();
+
+        $service->completeTask($rAutopilot->fresh(), $claimed1['lease_token'], [
+            'sent_text' => 'Audit briefing for Oliver',
+            'prior_outbound_count' => 1,
+            'message_verified' => true,
+            'thread_messages' => [
+                [
+                    'direction' => 'outbound',
+                    'body' => 'Hey Oliver — mapped gaps in a full PDF I wanna send. Would love to connect!',
+                    'occurred_at' => $now->copy()->subDays(5)->toIso8601String(),
+                ],
+                [
+                    'direction' => 'outbound',
+                    'body' => 'Audit briefing for Oliver',
+                    'occurred_at' => $now->toIso8601String(),
+                ],
+            ],
+        ]);
+
+        $rAutopilot->refresh();
+        expect($rAutopilot->current_step)->toBe(2)
+            ->and($rAutopilot->status)->toBe(LinkedinCampaignRecipient::STATUS_IN_SEQUENCE);
+
+        // 2. failTask step_already_sent with connect note + 1 prior DM -> reconciles to step 2 (not step 3).
+        $rFail = LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'linkedin_url' => 'https://www.linkedin.com/in/victor-reconcile/',
+            'normalized_linkedin_slug' => 'victor-reconcile',
+            'status' => LinkedinCampaignRecipient::STATUS_CONNECTED,
+            'current_step' => 1,
+            'connect_sent_at' => null,
+            'connected_at' => $now->copy()->subDays(2),
+            'next_action_at' => $now->copy()->subMinute(),
+        ]);
+
+        $claimed2 = $service->claimNextTask(1, 'worker-1', 300, null, 'techfusion_automata', ['linkedin']);
+        expect($claimed2['recipient_external_id'])->toBe($rFail->external_id);
+
+        $service->failTask($rFail->fresh(), $claimed2['lease_token'], 'step_already_sent', 'Already sent DM 1', [
+            'prior_outbound_count' => 2,
+            'last_outbound_snippet' => 'Thanks for connecting, Victor — Audit briefing for Victor',
+            'thread_messages' => [
+                [
+                    'direction' => 'outbound',
+                    'body' => 'Hey Victor — mapped gaps in a full PDF I wanna send. Would love to connect!',
+                    'occurred_at' => $now->copy()->subDays(5)->toIso8601String(),
+                ],
+                [
+                    'direction' => 'outbound',
+                    'body' => 'Thanks for connecting, Victor — Audit briefing for Victor',
+                    'occurred_at' => $now->copy()->subDays(1)->toIso8601String(),
+                ],
+            ],
+        ]);
+
+        $rFail->refresh();
+        expect($rFail->current_step)->toBe(2)
+            ->and($rFail->status)->toBe(LinkedinCampaignRecipient::STATUS_IN_SEQUENCE);
+    } finally {
+        Carbon::setTestNow();
+    }
+});

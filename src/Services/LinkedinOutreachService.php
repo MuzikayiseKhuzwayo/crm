@@ -857,7 +857,7 @@ class LinkedinOutreachService
                 if ($priorOutboundCount !== null && ! $hasExplicitCopilotVariant) {
                     // LinkedIn displays a Step 1 connect note as an outbound message in the thread.
                     $priorDmCount = $priorOutboundCount;
-                    if ($this->hasConnectNoteEvidence($campaign, $recipient) && $priorDmCount > 0) {
+                    if ($this->hasConnectNoteEvidence($campaign, $recipient, $normalizedThreadMessages) && $priorDmCount > 0) {
                         $priorDmCount--;
                     }
                     $stepNumber = max($stepNumber, $this->resolveStepForDmCount($campaign, $priorDmCount + 1));
@@ -1102,10 +1102,17 @@ class LinkedinOutreachService
             if ($code === 'step_already_sent') {
                 $pendingStep = $this->getNextStep($campaign, (int) $recipient->current_step);
                 $taskStep = (int) ($pendingStep['step'] ?? ((int) $recipient->current_step + 1));
+                $normalizedMetaThread = ! empty($metadata['thread_messages']) && is_array($metadata['thread_messages'])
+                    ? $this->outreachActivityService->normalizeThreadMessageDirections(
+                        $metadata['thread_messages'],
+                        $campaign,
+                        $recipient
+                    )
+                    : [];
                 $priorDmCount = isset($metadata['prior_outbound_count']) && is_numeric($metadata['prior_outbound_count'])
                     ? (int) $metadata['prior_outbound_count']
                     : null;
-                if ($priorDmCount !== null && $this->hasConnectNoteEvidence($campaign, $recipient) && $priorDmCount > 0) {
+                if ($priorDmCount !== null && $this->hasConnectNoteEvidence($campaign, $recipient, $normalizedMetaThread) && $priorDmCount > 0) {
                     $priorDmCount--;
                 }
                 $stepFromPrior = ($priorDmCount !== null && $priorDmCount > 0)
@@ -1131,12 +1138,7 @@ class LinkedinOutreachService
                     );
                 }
 
-                if (! empty($metadata['thread_messages']) && is_array($metadata['thread_messages'])) {
-                    $normalizedMetaThread = $this->outreachActivityService->normalizeThreadMessageDirections(
-                        $metadata['thread_messages'],
-                        $campaign,
-                        $recipient
-                    );
+                if (! empty($normalizedMetaThread)) {
                     $annotatedThreadMessages = $this->annotatePriorThreadMessageSteps($campaign, $recipient, $normalizedMetaThread);
                     $this->outreachActivityService->syncThreadTranscript(
                         $recipient->team_id ?? $campaign->team_id,
@@ -3004,7 +3006,7 @@ class LinkedinOutreachService
     ): array {
         $outboundOrdinal = 0;
         $lastStep = (int) $recipient->current_step;
-        $hasConnectNote = $this->hasConnectNoteEvidence($campaign, $recipient);
+        $hasConnectNote = $this->hasConnectNoteEvidence($campaign, $recipient, $threadMessages);
         $annotated = [];
 
         foreach ($threadMessages as $msg) {
@@ -3201,11 +3203,17 @@ class LinkedinOutreachService
     }
 
     /**
-     * Detect whether a connect note was already sent (via connect_sent_at or a reconciled step<=1 message)
-     * so already-connected recipients do not miscount a historical invite note as a prior DM.
+     * Detect whether a connect note was already sent (via connect_sent_at, a reconciled step<=1 message,
+     * or the first outbound message in scraped thread_messages) so already-connected recipients do not
+     * miscount a historical invite note as a prior DM.
+     *
+     * @param  array<int, mixed>  $threadMessages
      */
-    protected function hasConnectNoteEvidence(LinkedinCampaign $campaign, LinkedinCampaignRecipient $recipient): bool
-    {
+    protected function hasConnectNoteEvidence(
+        LinkedinCampaign $campaign,
+        LinkedinCampaignRecipient $recipient,
+        array $threadMessages = []
+    ): bool {
         if ($recipient->connect_sent_at !== null) {
             return true;
         }
@@ -3217,11 +3225,50 @@ class LinkedinOutreachService
 
         $connectStepNumber = max(1, (int) ($firstStep['step'] ?? 1));
 
-        return LinkedinOutreachMessage::withoutGlobalScope(BelongsToTeamsScope::class)
+        $hasStoredNote = LinkedinOutreachMessage::withoutGlobalScope(BelongsToTeamsScope::class)
             ->where('linkedin_campaign_recipient_id', $recipient->id)
             ->where('direction', LinkedinOutreachMessage::DIRECTION_OUTBOUND)
             ->where('step', '<=', $connectStepNumber)
             ->exists();
+
+        if ($hasStoredNote) {
+            return true;
+        }
+
+        foreach ($threadMessages as $msg) {
+            if (! is_array($msg)) {
+                continue;
+            }
+            $direction = strtolower(trim((string) ($msg['direction'] ?? 'outbound')));
+            if ($direction !== LinkedinOutreachMessage::DIRECTION_OUTBOUND) {
+                continue;
+            }
+            if (isset($msg['step']) && is_numeric($msg['step']) && (int) $msg['step'] > $connectStepNumber) {
+                return false;
+            }
+
+            return $this->looksLikeConnectNoteMessage((string) ($msg['body'] ?? $msg['text'] ?? ''));
+        }
+
+        return false;
+    }
+
+    protected function looksLikeConnectNoteMessage(string $text): bool
+    {
+        $trimmed = trim($text);
+        if ($trimmed === '') {
+            return false;
+        }
+
+        $head = mb_substr($trimmed, 0, 350, 'UTF-8');
+        $normalizedHead = trim((string) preg_replace('/\s+/', ' ', mb_strtolower($head, 'UTF-8')));
+        $introWindow = mb_substr($normalizedHead, 0, 80, 'UTF-8');
+
+        if (preg_match('/\b(?:thanks?\s+for\s+connecting|thank\s+you\s+for\s+connecting|thanks?\s+for\s+accepting|great\s+to\s+connect|great\s+to\s+be\s+connected|appreciate\s+you\s+connecting|glad\s+we\s+connected|nice\s+to\s+connect)\b/i', $introWindow) === 1) {
+            return false;
+        }
+
+        return preg_match('/\b(?:would love to connect|love to connect|mind if i connect|glad to connect|happy to connect|let[\'\x{2019}]?s connect|wanted to connect|want to connect|looking forward to connecting|reaching out so i can send|connecting to share|connect with you)\b/iu', $head) === 1;
     }
 
     protected function hasSubstantiveInboxSnippet(string $snippet): bool
