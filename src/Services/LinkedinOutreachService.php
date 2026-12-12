@@ -17,6 +17,7 @@ use VentureDrake\LaravelCrm\Models\LinkedinOutreachEvent;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachMessage;
 use VentureDrake\LaravelCrm\Models\LinkedinTemplate;
 use VentureDrake\LaravelCrm\Models\OutreachActivity;
+use VentureDrake\LaravelCrm\Models\OutreachBackfillCursor;
 use VentureDrake\LaravelCrm\Models\OutreachReplyDraft;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\Pipeline;
@@ -633,6 +634,11 @@ class LinkedinOutreachService
                             $lead->update(['relay_status' => 'engaged']);
                         }
                         $this->syncLeadStageForOutreachEvent($recipient, 'replied');
+                        app(OutreachBackfillService::class)->promotePriorityForRecipient(
+                            $recipient,
+                            $campaign,
+                            OutreachBackfillCursor::PRIORITY_REPLIED
+                        );
 
                         continue;
                     }
@@ -977,6 +983,11 @@ class LinkedinOutreachService
                     $nextStep === null ? 'sequence_complete' : 'dm_sent',
                     $dmNumber
                 );
+                app(OutreachBackfillService::class)->promotePriorityForRecipient(
+                    $recipient,
+                    $campaign,
+                    OutreachBackfillCursor::PRIORITY_CONTACTED
+                );
             }
 
             $outreachActivityType = match ($action) {
@@ -1315,6 +1326,11 @@ class LinkedinOutreachService
                 }
 
                 $this->syncLeadStageForOutreachEvent($recipient, 'replied');
+                app(OutreachBackfillService::class)->promotePriorityForRecipient(
+                    $recipient,
+                    $campaign,
+                    OutreachBackfillCursor::PRIORITY_REPLIED
+                );
 
                 return;
             }
@@ -1376,6 +1392,11 @@ class LinkedinOutreachService
                 }
 
                 $this->syncLeadStageForOutreachEvent($recipient, 'connected');
+                app(OutreachBackfillService::class)->promotePriorityForRecipient(
+                    $recipient,
+                    $campaign,
+                    OutreachBackfillCursor::PRIORITY_CONTACTED
+                );
 
                 return;
             }
@@ -2021,6 +2042,11 @@ class LinkedinOutreachService
                     }
 
                     $this->syncLeadStageForOutreachEvent($recipient, 'replied');
+                    app(OutreachBackfillService::class)->promotePriorityForRecipient(
+                        $recipient,
+                        $campaign,
+                        OutreachBackfillCursor::PRIORITY_REPLIED
+                    );
 
                     if ($snippet !== '') {
                         ProcessInboundOutreachReplyJob::dispatch(
@@ -2445,6 +2471,11 @@ class LinkedinOutreachService
         ]);
 
         $this->syncLeadStageForOutreachEvent($recipient, 'connected');
+        app(OutreachBackfillService::class)->promotePriorityForRecipient(
+            $recipient,
+            $campaign,
+            OutreachBackfillCursor::PRIORITY_CONTACTED
+        );
 
         return $acceptActivity['status'] === 'created';
     }

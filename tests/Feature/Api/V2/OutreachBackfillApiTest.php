@@ -18,6 +18,8 @@ use VentureDrake\LaravelCrm\Models\OutreachBackfillCursor;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\Pipeline;
 use VentureDrake\LaravelCrm\Models\PipelineStage;
+use VentureDrake\LaravelCrm\Models\SocialAccountHealth;
+use VentureDrake\LaravelCrm\Services\ChannelConnectorService;
 use VentureDrake\LaravelCrm\Services\OutreachBackfillService;
 use VentureDrake\LaravelCrm\Tests\Stubs\User;
 
@@ -1157,4 +1159,193 @@ test('GET outreach/backfill/next expands account_key=all and aliases across all 
         ->and($tfCursor->account_key)->toBe('techfusion_automata')
         ->and($activity)->not->toBeNull()
         ->and($activity?->account_key)->toBe('techfusion_automata');
+});
+
+test('POST outreach/backfill/seed excludes un-connected fallen_off/disqualified leads and does not promote unaccepted connect_sent leads to contacted priority', function () {
+    $user = bfApiUser(['current_team_id' => 21]);
+    $headers = bfApiHeaders($user);
+
+    $pipeline = Pipeline::create([
+        'team_id' => 21,
+        'name' => 'Outbound',
+        'model' => Lead::class,
+    ]);
+    $connReqStage = PipelineStage::create([
+        'team_id' => 21,
+        'pipeline_id' => $pipeline->id,
+        'name' => 'Connection Request Sent',
+        'order' => 2,
+    ]);
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 21,
+        'name' => 'LinkedIn Outreach',
+        'platform' => 'linkedin',
+        'account_key' => 'default',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'message_template' => 'Hi'],
+            ['step' => 2, 'action' => 'dm', 'delay_hours' => 4, 'message_template' => 'DM'],
+        ],
+    ]);
+
+    // 1. Fallen off lead with connect_sent_at only (never connected) -> MUST NOT be seeded
+    $fallenLead = Lead::create([
+        'team_id' => 21,
+        'lead_status_id' => 1,
+        'pipeline_id' => $pipeline->id,
+        'pipeline_stage_id' => $connReqStage->id,
+        'title' => 'Fallen Off Unconnected',
+        'linkedin' => 'https://www.linkedin.com/in/fallen-unconnected',
+        'relay_status' => 'fallen_off',
+    ]);
+    LinkedinCampaignRecipient::create([
+        'team_id' => 21,
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $fallenLead->id,
+        'platform' => 'linkedin',
+        'profile_url' => 'https://www.linkedin.com/in/fallen-unconnected',
+        'normalized_handle' => 'fallen-unconnected',
+        'linkedin_url' => 'https://www.linkedin.com/in/fallen-unconnected',
+        'normalized_linkedin_slug' => 'fallen-unconnected',
+        'status' => LinkedinCampaignRecipient::STATUS_SKIPPED,
+        'last_error_code' => 'fallen_off',
+        'connect_sent_at' => now()->subDays(10),
+        'connected_at' => null,
+        'current_step' => 1,
+    ]);
+
+    // 2. Fallen off lead WITH prior DM/connection -> STILL seeded so historical thread can backfill
+    $fallenConnectedLead = Lead::create([
+        'team_id' => 21,
+        'lead_status_id' => 1,
+        'title' => 'Fallen Off Connected',
+        'linkedin' => 'https://www.linkedin.com/in/fallen-connected',
+        'relay_status' => 'fallen_off',
+    ]);
+    LinkedinCampaignRecipient::create([
+        'team_id' => 21,
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $fallenConnectedLead->id,
+        'platform' => 'linkedin',
+        'profile_url' => 'https://www.linkedin.com/in/fallen-connected',
+        'normalized_handle' => 'fallen-connected',
+        'linkedin_url' => 'https://www.linkedin.com/in/fallen-connected',
+        'normalized_linkedin_slug' => 'fallen-connected',
+        'status' => LinkedinCampaignRecipient::STATUS_SKIPPED,
+        'last_error_code' => 'fallen_off',
+        'connect_sent_at' => now()->subDays(10),
+        'connected_at' => now()->subDays(9),
+        'last_dm_sent_at' => now()->subDays(8),
+        'current_step' => 2,
+    ]);
+
+    // 3. Active connect_sent (not yet accepted) -> seeded at priority 20 (INBOX_DISCOVERED), NOT 40
+    $pendingInviteLead = Lead::create([
+        'team_id' => 21,
+        'lead_status_id' => 1,
+        'pipeline_id' => $pipeline->id,
+        'pipeline_stage_id' => $connReqStage->id,
+        'title' => 'Pending Invite Lead',
+        'linkedin' => 'https://www.linkedin.com/in/pending-invite-lead',
+        'relay_status' => 'active',
+    ]);
+    $pendingRecipient = LinkedinCampaignRecipient::create([
+        'team_id' => 21,
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $pendingInviteLead->id,
+        'platform' => 'linkedin',
+        'profile_url' => 'https://www.linkedin.com/in/pending-invite-lead',
+        'normalized_handle' => 'pending-invite-lead',
+        'linkedin_url' => 'https://www.linkedin.com/in/pending-invite-lead',
+        'normalized_linkedin_slug' => 'pending-invite-lead',
+        'status' => LinkedinCampaignRecipient::STATUS_CONNECT_SENT,
+        'connect_sent_at' => now()->subDay(),
+        'connected_at' => null,
+        'current_step' => 1,
+    ]);
+
+    $seedRes = $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/outreach/backfill/seed', [
+            'platform' => 'linkedin',
+            'account_key' => 'default',
+        ])
+        ->assertOk();
+
+    expect($seedRes->json('data.seeded'))->toBe(2)
+        ->and(OutreachBackfillCursor::withoutGlobalScopes()->where('normalized_handle', 'fallen-unconnected')->exists())->toBeFalse();
+
+    $pendingCursor = OutreachBackfillCursor::withoutGlobalScopes()->where('normalized_handle', 'pending-invite-lead')->first();
+    expect($pendingCursor)->not->toBeNull()
+        ->and($pendingCursor->priority)->toBe(OutreachBackfillCursor::PRIORITY_INBOX_DISCOVERED);
+
+    // When pendingRecipient accepts via inbox sync, cursor priority promotes to PRIORITY_CONTACTED (40)
+    $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/outreach/inbox/sync', [
+            'platform' => 'linkedin',
+            'account_key' => 'default',
+            'accepted_slugs' => ['pending-invite-lead'],
+        ])
+        ->assertOk();
+
+    expect($pendingCursor->fresh()->priority)->toBe(OutreachBackfillCursor::PRIORITY_CONTACTED);
+
+    // When an unstarted queued lead falls off, LeadObserver prunes its pending unstarted cursor
+    $prunedLead = Lead::create([
+        'team_id' => 21,
+        'lead_status_id' => 1,
+        'title' => 'Will Fall Off',
+        'linkedin' => 'https://www.linkedin.com/in/will-fall-off',
+        'relay_status' => 'active',
+    ]);
+    OutreachBackfillCursor::create([
+        'team_id' => 21,
+        'lead_id' => $prunedLead->id,
+        'platform' => 'linkedin',
+        'account_key' => 'default',
+        'normalized_handle' => 'will-fall-off',
+        'priority' => OutreachBackfillCursor::PRIORITY_INBOX_DISCOVERED,
+        'status' => OutreachBackfillCursor::STATUS_PENDING,
+    ]);
+
+    $prunedLead->update(['relay_status' => 'fallen_off']);
+    expect(OutreachBackfillCursor::withoutGlobalScopes()->where('lead_id', $prunedLead->id)->exists())->toBeFalse();
+});
+
+test('ChannelConnectorService::enqueueSocialSync re-queues complete and failed cursors with next_retry_at and reset attempts', function () {
+    $complete = OutreachBackfillCursor::create([
+        'team_id' => null,
+        'platform' => 'linkedin',
+        'account_key' => 'default',
+        'normalized_handle' => 'complete-lead',
+        'status' => OutreachBackfillCursor::STATUS_COMPLETE,
+        'attempts' => 1,
+    ]);
+    $failed = OutreachBackfillCursor::create([
+        'team_id' => null,
+        'platform' => 'linkedin',
+        'account_key' => 'default',
+        'normalized_handle' => 'failed-lead',
+        'status' => OutreachBackfillCursor::STATUS_FAILED,
+        'attempts' => 5,
+        'last_error' => 'Timeout',
+    ]);
+
+    $social = SocialAccountHealth::create([
+        'platform' => 'linkedin',
+        'account_key' => 'default',
+        'score' => 95,
+        'status' => 'healthy',
+    ]);
+
+    $res = app(ChannelConnectorService::class)->enqueueSocialSync($social);
+
+    expect($res['ok'])->toBeTrue()
+        ->and($res['queued'])->toBe(2)
+        ->and($complete->fresh()->status)->toBe(OutreachBackfillCursor::STATUS_PENDING)
+        ->and($complete->fresh()->attempts)->toBe(0)
+        ->and($failed->fresh()->status)->toBe(OutreachBackfillCursor::STATUS_PENDING)
+        ->and($failed->fresh()->attempts)->toBe(0)
+        ->and($failed->fresh()->last_error)->toBeNull()
+        ->and($failed->fresh()->next_retry_at)->not->toBeNull();
 });

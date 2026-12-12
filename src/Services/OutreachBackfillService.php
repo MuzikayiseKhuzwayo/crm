@@ -152,6 +152,12 @@ class OutreachBackfillService
                 continue;
             }
 
+            if ($this->shouldSkipSeeding($recipient->lead, $recipient, $dealLeadIds, $dealPersonIds)) {
+                $skipped++;
+
+                continue;
+            }
+
             $recipientAccountKey = $recipient->campaign?->effectiveAccountKey() ?: $fallbackStorageAccountKey;
             if (! $isWildcardAccount && ! in_array($recipientAccountKey, $expandedAccountKeys, true)) {
                 if ($recipient->lead_id) {
@@ -216,6 +222,12 @@ class OutreachBackfillService
                 (isset($foreignAccountLeadIds[$lead->id]) && ! isset($matchingAccountLeadIds[$lead->id]))
                 || (isset($foreignAccountHandles[$handle]) && ! isset($matchingAccountHandles[$handle]))
             ) {
+                $skipped++;
+
+                continue;
+            }
+
+            if ($this->shouldSkipSeeding($lead, null, $dealLeadIds, $dealPersonIds)) {
                 $skipped++;
 
                 continue;
@@ -549,6 +561,171 @@ class OutreachBackfillService
     }
 
     /**
+     * Promote an existing pending/stale backfill cursor's priority when a recipient
+     * reaches a higher-value milestone (connected, DM sent, or replied).
+     */
+    public function promotePriorityForRecipient(
+        LinkedinCampaignRecipient $recipient,
+        ?LinkedinCampaign $campaign,
+        int $minPriority
+    ): void {
+        $handle = $recipient->resolvedNormalizedHandle();
+        if ($handle === null || $handle === '') {
+            return;
+        }
+
+        $platform = strtolower((string) ($recipient->platform ?: $campaign?->effectivePlatform() ?: LinkedinCampaign::PLATFORM_LINKEDIN));
+        $accountKey = $campaign?->effectiveAccountKey() ?: 'default';
+        $teamId = config('laravel-crm.teams', false)
+            ? ($recipient->team_id ?? $campaign?->team_id)
+            : null;
+
+        $cursor = $this->baseQuery($teamId, $platform, $accountKey)
+            ->where('normalized_handle', $handle)
+            ->first();
+
+        if (! $cursor) {
+            return;
+        }
+
+        $updates = [];
+        if ((int) $cursor->priority < $minPriority) {
+            $updates['priority'] = $minPriority;
+        }
+        if (! $cursor->linkedin_campaign_recipient_id) {
+            $updates['linkedin_campaign_recipient_id'] = $recipient->id;
+        }
+        if (! $cursor->lead_id && $recipient->lead_id) {
+            $updates['lead_id'] = $recipient->lead_id;
+        }
+        if (! $cursor->person_id && $recipient->person_id) {
+            $updates['person_id'] = $recipient->person_id;
+        }
+
+        if (! empty($updates)) {
+            $cursor->update($updates);
+        }
+    }
+
+    /**
+     * Prune unstarted backfill cursors when a lead becomes fallen_off or disqualified
+     * without ever having connected, received a DM, or replied.
+     */
+    public function pruneUnstartedForInactiveLead(Lead $lead): int
+    {
+        if (! in_array(strtolower(trim((string) $lead->relay_status)), ['fallen_off', 'disqualified'], true)) {
+            return 0;
+        }
+
+        $hasConversation = LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->where('lead_id', $lead->id)
+            ->where(function (Builder $q): void {
+                $q->whereNotNull('connected_at')
+                    ->orWhereNotNull('last_dm_sent_at')
+                    ->orWhereNotNull('replied_at')
+                    ->orWhereIn('status', [
+                        LinkedinCampaignRecipient::STATUS_CONNECTED,
+                        LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+                        LinkedinCampaignRecipient::STATUS_COMPLETED,
+                        LinkedinCampaignRecipient::STATUS_REPLIED,
+                    ]);
+            })
+            ->exists();
+
+        if ($hasConversation) {
+            return 0;
+        }
+
+        return OutreachBackfillCursor::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->where('lead_id', $lead->id)
+            ->where('status', OutreachBackfillCursor::STATUS_PENDING)
+            ->whereNull('last_backfilled_at')
+            ->where('messages_synced_count', 0)
+            ->where('priority', '<', OutreachBackfillCursor::PRIORITY_MANUAL_REQUEST)
+            ->delete();
+    }
+
+    /**
+     * Skip seeding dead/un-connected fallen_off, disqualified, or permanently un-messageable
+     * records that have no prior connection, DM, reply, or active deal/call milestone.
+     *
+     * @param  array<int, int>  $dealLeadIds
+     * @param  array<int, int>  $dealPersonIds
+     */
+    protected function shouldSkipSeeding(
+        ?Lead $lead,
+        ?LinkedinCampaignRecipient $recipient,
+        array $dealLeadIds,
+        array $dealPersonIds
+    ): bool {
+        if ($lead !== null) {
+            if (
+                $lead->converted_at !== null
+                || isset($dealLeadIds[$lead->id])
+                || ($lead->person_id && isset($dealPersonIds[$lead->person_id]))
+            ) {
+                return false;
+            }
+
+            $stageName = strtolower(trim((string) ($lead->pipelineStage?->name ?? '')));
+            if (
+                $stageName !== ''
+                && (
+                    str_contains($stageName, 'call')
+                    || str_contains($stageName, 'meeting')
+                    || str_contains($stageName, 'booked')
+                    || str_contains($stageName, 'demo')
+                    || str_contains($stageName, 'proposal')
+                    || str_contains($stageName, 'negotiation')
+                    || str_contains($stageName, 'deal')
+                    || str_contains($stageName, 'won')
+                    || str_contains($stageName, 'replied')
+                    || str_contains($stageName, 'engaged')
+                    || str_contains($stageName, 'interested')
+                )
+            ) {
+                return false;
+            }
+        }
+
+        if (
+            $recipient && (
+                $recipient->connected_at !== null
+                || $recipient->last_dm_sent_at !== null
+                || $recipient->replied_at !== null
+                || in_array($recipient->status, [
+                    LinkedinCampaignRecipient::STATUS_CONNECTED,
+                    LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+                    LinkedinCampaignRecipient::STATUS_COMPLETED,
+                    LinkedinCampaignRecipient::STATUS_REPLIED,
+                ], true)
+            )
+        ) {
+            return false;
+        }
+
+        $relayStatus = strtolower(trim((string) ($lead?->relay_status ?? '')));
+        if (in_array($relayStatus, ['fallen_off', 'disqualified'], true)) {
+            return true;
+        }
+
+        if (
+            $recipient
+            && $recipient->status === LinkedinCampaignRecipient::STATUS_SKIPPED
+            && in_array((string) $recipient->last_error_code, [
+                'fallen_off',
+                'profile_unavailable',
+                'cannot_message',
+                'email_required',
+            ], true)
+        ) {
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
      * @param  array<int, int>  $dealLeadIds
      * @param  array<int, int>  $dealPersonIds
      */
@@ -601,13 +778,17 @@ class OutreachBackfillService
             }
         }
 
+        $isNonLinkedinConnectOnly = $recipient
+            && $recipient->platform !== LinkedinCampaign::PLATFORM_LINKEDIN
+            && ($recipient->connect_sent_at !== null || $recipient->status === LinkedinCampaignRecipient::STATUS_CONNECT_SENT);
+
         if (
             $recipient && (
                 $recipient->last_dm_sent_at !== null
-                || $recipient->connect_sent_at !== null
                 || $recipient->connected_at !== null
+                || $recipient->replied_at !== null
+                || $isNonLinkedinConnectOnly
                 || in_array($recipient->status, [
-                    LinkedinCampaignRecipient::STATUS_CONNECT_SENT,
                     LinkedinCampaignRecipient::STATUS_CONNECTED,
                     LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
                     LinkedinCampaignRecipient::STATUS_COMPLETED,
@@ -623,7 +804,6 @@ class OutreachBackfillService
                 str_contains($stageName, 'contacted')
                 || str_contains($stageName, 'connected')
                 || str_contains($stageName, 'dm sent')
-                || str_contains($stageName, 'connection request')
             ) {
                 return OutreachBackfillCursor::PRIORITY_CONTACTED;
             }

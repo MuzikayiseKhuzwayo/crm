@@ -178,10 +178,11 @@ class ChannelConnectorService
             ->when($social->team_id !== null, fn ($q) => $q->where('team_id', $social->team_id), fn ($q) => $q->whereNull('team_id'))
             ->where('platform', $social->platform)
             ->where('account_key', $social->account_key)
-            ->whereIn('status', ['completed', 'failed', 'skipped'])
+            ->whereIn('status', [OutreachBackfillCursor::STATUS_COMPLETE, OutreachBackfillCursor::STATUS_FAILED])
             ->update([
-                'status' => 'pending',
-                'next_attempt_at' => now(),
+                'status' => OutreachBackfillCursor::STATUS_PENDING,
+                'attempts' => 0,
+                'next_retry_at' => now(),
                 'last_error' => null,
             ]);
 

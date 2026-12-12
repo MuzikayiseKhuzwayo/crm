@@ -12,6 +12,7 @@ use VentureDrake\LaravelCrm\Models\Order;
 use VentureDrake\LaravelCrm\Models\Quote;
 use VentureDrake\LaravelCrm\Services\LeadCampaignClassifierService;
 use VentureDrake\LaravelCrm\Services\NumberGeneratorService;
+use VentureDrake\LaravelCrm\Services\OutreachBackfillService;
 use VentureDrake\LaravelCrm\Services\SettingService;
 
 class LeadObserver
@@ -86,6 +87,7 @@ class LeadObserver
             if ($status === 'fallen_off' || $status === 'disqualified' || $status === 'standby') {
                 if ($status === 'fallen_off' || $status === 'disqualified') {
                     app(LeadCampaignClassifierService::class)->suppressNonActiveRecipientsForLead($lead);
+                    app(OutreachBackfillService::class)->pruneUnstartedForInactiveLead($lead);
                 }
 
                 // Operational cog: When a lead enters standby, falls off, or is disqualified, soft-delete all incomplete tasks ("unless completed")
