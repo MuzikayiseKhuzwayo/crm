@@ -159,10 +159,24 @@ class LeadStatusAutomationService
 
         // B. Keyword-based matching mapped to Sales Motions (8-Stage Funnel)
 
-        // 1. Stage 8: Closed Lost
+        // 1a. Stage 9: Not Qualified
+        if ($this->matchesKeywords($taskName, ['not qualified', 'disqualified'])) {
+            return $this->findStageMatching($stages, ['not qualified'], 9)
+                ?: $this->findStageMatching($stages, ['closed lost', 'lost'], 8)
+                ?: $stages->last();
+        }
+
+        // 1b. Stage 10: Not Interested
+        if ($this->matchesKeywords($taskName, ['not interested', 'polite pass'])) {
+            return $this->findStageMatching($stages, ['not interested'], 10)
+                ?: $this->findStageMatching($stages, ['closed lost', 'lost'], 8)
+                ?: $stages->last();
+        }
+
+        // 1c. Stage 8: Closed Lost
         if ($this->matchesKeywords($taskName, [
             'graceful disconnect', 'disconnect', 'scenario 5', 'closed lost', 'lost',
-            'not interested', 'unsubscribed', 'unresponsive', 'disqualified',
+            'unsubscribed', 'unresponsive',
         ])) {
             return $this->findStageMatching($stages, ['closed lost', 'lost'], 8)
                 ?: $stages->last();

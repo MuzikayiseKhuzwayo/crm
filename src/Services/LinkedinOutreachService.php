@@ -53,6 +53,8 @@ class LinkedinOutreachService
         'do not contact',
         'unsubscribed',
         'disqualified',
+        'not qualified',
+        'not interested',
     ];
 
     public const SKIP_ERROR_CODES = [

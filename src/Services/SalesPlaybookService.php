@@ -858,7 +858,7 @@ class SalesPlaybookService
 
         $stageName = strtolower(trim((string) ($lead->pipelineStage?->name ?? '')));
         if ($stageName !== '' && $this->matchesKeywords($stageName, [
-            'closed won', 'closed lost', 'disqualified', 'unsubscribed', 'do not contact',
+            'closed won', 'closed lost', 'disqualified', 'not qualified', 'not interested', 'unsubscribed', 'do not contact',
         ])) {
             return false;
         }

@@ -585,13 +585,15 @@ test('laravelcrm:analyze-conversations supports --dry-run, --stale-only queued d
         ->and($staleLead->conversation_intelligence['summary_bullets'] ?? [])->toContain('CTO shared direct email for follow-up.');
 });
 
-test('ConversationIntelligenceService v2 evaluates sentiment shift, offer interest, affordability fit, and keeps unqualified leads at Connected / DM Sent (never Closed Lost)', function () {
+test('ConversationIntelligenceService v2 routes polite/cooling to Not Interested, low-affordability to Not Qualified, and qualified buyers to Engaged / Qualified (never Closed Lost)', function () {
     $pipeline = Pipeline::create(['name' => 'Lead Pipeline', 'model' => Lead::class]);
     $connectedStage = PipelineStage::create(['name' => 'Connected / DM Sent', 'pipeline_id' => $pipeline->id, 'order' => 3]);
     $engagedStage = PipelineStage::create(['name' => 'Engaged / Qualified', 'pipeline_id' => $pipeline->id, 'order' => 4]);
     PipelineStage::create(['name' => 'Closed Lost', 'pipeline_id' => $pipeline->id, 'order' => 8]);
+    $notQualifiedStage = PipelineStage::create(['name' => 'Not Qualified', 'pipeline_id' => $pipeline->id, 'order' => 9]);
+    $notInterestedStage = PipelineStage::create(['name' => 'Not Interested', 'pipeline_id' => $pipeline->id, 'order' => 10]);
 
-    // 1. Polite-only reply currently sitting in Engaged / Qualified -> downgraded to Connected / DM Sent (NOT Closed Lost)
+    // 1. Polite-only reply currently sitting in Engaged / Qualified -> routed to Not Interested (NOT Closed Lost)
     $politeFixture = createConversationLeadFixture();
     $politeLead = $politeFixture['lead'];
     $politeLead->forceFill(['pipeline_id' => $pipeline->id, 'pipeline_stage_id' => $engagedStage->id, 'qualified' => 1])->saveQuietly();
@@ -658,6 +660,28 @@ test('ConversationIntelligenceService v2 evaluates sentiment shift, offer intere
                             'sentiment' => 'positive',
                             'sentiment_trajectory' => 'warming',
                             'offer_interest' => 'explicit',
+                            'affordability_fit' => 'low',
+                            'qualified_for_offer' => true, // Deterministic guardrail must override to false
+                            'qualification_rationale' => 'Solo student without institutional budget for this offer.',
+                            'summary_bullets' => ['Solo student expressed curiosity without budget.'],
+                            'stakeholders' => [],
+                            'company_details' => ['name' => 'Numida Technologies', 'domain' => null, 'industry' => null, 'size' => null],
+                            'pain_points' => [],
+                            'objections' => [],
+                            'buying_signals' => ['Asked about product'],
+                            'committed_next_step' => null,
+                            'preferred_channel' => 'linkedin',
+                        ]),
+                    ],
+                ]],
+            ], 200)
+            ->push([
+                'choices' => [[
+                    'message' => [
+                        'content' => json_encode([
+                            'sentiment' => 'positive',
+                            'sentiment_trajectory' => 'warming',
+                            'offer_interest' => 'explicit',
                             'affordability_fit' => 'high',
                             'qualified_for_offer' => true,
                             'qualification_rationale' => 'Head of systematic desk ($150M AUM) explicitly requested an eval walkthrough.',
@@ -684,11 +708,36 @@ test('ConversationIntelligenceService v2 evaluates sentiment shift, offer intere
         ->and($politeIntel['offer_interest'])->toBe('polite_only')
         ->and($politeIntel['qualified_for_offer'])->toBeFalse()
         ->and((int) $politeLead->qualified)->toBe(0)
-        ->and((int) $politeLead->pipeline_stage_id)->toBe($connectedStage->id)
+        ->and((int) $politeLead->pipeline_stage_id)->toBe($notInterestedStage->id)
         ->and($politeRecipient->metadata['qualified_for_offer'])->toBeFalse()
         ->and($politeRecipient->metadata['sentiment'])->toBe('polite_pass');
 
-    // 2. Genuine interested + high affordability fit currently in Connected / DM Sent -> promoted to Engaged / Qualified
+    // 2. Low-affordability reply -> routed to Not Qualified (NOT Closed Lost)
+    $lowAffFixture = createConversationLeadFixture();
+    $lowAffLead = $lowAffFixture['lead'];
+    $lowAffLead->forceFill(['pipeline_id' => $pipeline->id, 'pipeline_stage_id' => $connectedStage->id, 'qualified' => 0])->saveQuietly();
+    OutreachActivity::create([
+        'external_id' => Uuid::uuid4()->toString(),
+        'content_hash' => hash('sha256', 'low-aff-msg-1'),
+        'lead_id' => $lowAffLead->id,
+        'person_id' => $lowAffFixture['person']->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'activity_type' => OutreachActivity::TYPE_MESSAGE_RECEIVED,
+        'actor' => OutreachActivity::ACTOR_LEAD,
+        'direction' => OutreachActivity::DIRECTION_INBOUND,
+        'body' => 'Looks cool, I am a student trading $500 on my own account, do you have a free tier?',
+        'occurred_at' => now()->subMinutes(25),
+    ]);
+
+    $lowAffIntel = app(ConversationIntelligenceService::class)->analyzeLead($lowAffLead);
+    $lowAffLead->refresh();
+
+    expect($lowAffIntel['affordability_fit'])->toBe('low')
+        ->and($lowAffIntel['qualified_for_offer'])->toBeFalse()
+        ->and((int) $lowAffLead->qualified)->toBe(0)
+        ->and((int) $lowAffLead->pipeline_stage_id)->toBe($notQualifiedStage->id);
+
+    // 3. Genuine interested + high affordability fit currently in Connected / DM Sent -> promoted to Engaged / Qualified
     $qualFixture = createConversationLeadFixture();
     $qualLead = $qualFixture['lead'];
     $qualLead->forceFill(['pipeline_id' => $pipeline->id, 'pipeline_stage_id' => $connectedStage->id, 'qualified' => 0])->saveQuietly();

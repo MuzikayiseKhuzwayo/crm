@@ -76,6 +76,14 @@ class LaravelCrmSetupLeadPipeline extends Command
                 'name' => 'Closed Lost',
                 'color' => 'ef4444',
             ],
+            9 => [
+                'name' => 'Not Qualified',
+                'color' => 'f97316',
+            ],
+            10 => [
+                'name' => 'Not Interested',
+                'color' => '6b7280',
+            ],
         ];
 
         $existingStages = PipelineStage::where('pipeline_id', $pipeline->id)
@@ -121,7 +129,7 @@ class LaravelCrmSetupLeadPipeline extends Command
             $canonicalStageIds[] = $stage->id;
         }
 
-        // Clean up or remap any extra stages beyond the canonical 8 stages
+        // Clean up or remap any extra stages beyond the canonical 10 stages
         $extraStages = PipelineStage::where('pipeline_id', $pipeline->id)
             ->whereNotIn('id', $canonicalStageIds)
             ->get();

@@ -720,7 +720,7 @@ class OutreachAnalyticsService
         }
 
         $stageName = strtolower(trim((string) ($lead?->pipelineStage?->name ?? '')));
-        if ($stageName === '' || str_contains($stageName, 'lost') || str_contains($stageName, 'disqualif')) {
+        if ($stageName === '' || str_contains($stageName, 'lost') || str_contains($stageName, 'disqualif') || str_contains($stageName, 'not qualified') || str_contains($stageName, 'not interested')) {
             return false;
         }
 
@@ -739,7 +739,7 @@ class OutreachAnalyticsService
     protected function isPositiveOrQualified(?Lead $lead, array $metadata): bool
     {
         $stageName = strtolower(trim((string) ($lead?->pipelineStage?->name ?? '')));
-        if ($stageName !== '' && (str_contains($stageName, 'lost') || str_contains($stageName, 'disqualif'))) {
+        if ($stageName !== '' && (str_contains($stageName, 'lost') || str_contains($stageName, 'disqualif') || str_contains($stageName, 'not qualified') || str_contains($stageName, 'not interested'))) {
             return false;
         }
 

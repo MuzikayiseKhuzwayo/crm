@@ -168,7 +168,7 @@ class ConversationIntelligenceService
         $lead->forceFill($leadUpdates)->saveQuietly();
 
         if ($llmRaw !== null) {
-            $this->syncQualificationToRecipientsAndStage($lead, $normalized);
+            $this->syncQualificationToRecipientsAndStage($lead, $normalized, $hasInboundReply);
         }
 
         return $payload;
@@ -751,12 +751,14 @@ PROMPT;
 
     /**
      * Persist AI qualification & sentiment shift onto linked campaign recipients and sync
-     * the lead's pipeline stage (never auto-moving to Closed Lost — only Connected / DM Sent
-     * or Engaged / Qualified).
+     * the lead's pipeline stage (routing low-affordability replies to Not Qualified,
+     * polite/cooling/declined replies to Not Interested, active exploratory replies to
+     * Connected / DM Sent, and qualified buyers to Engaged / Qualified — never auto-moving
+     * to Closed Lost).
      *
      * @param  array<string, mixed>  $normalized
      */
-    protected function syncQualificationToRecipientsAndStage(Lead $lead, array $normalized): void
+    protected function syncQualificationToRecipientsAndStage(Lead $lead, array $normalized, bool $hasInboundReply = false): void
     {
         try {
             $recipientTable = (new LinkedinCampaignRecipient)->getTable();
@@ -813,29 +815,60 @@ PROMPT;
             }
 
             $qualified = (bool) ($normalized['qualified_for_offer'] ?? false);
-            $isCurrentlyQualifiedStage = str_contains($currentStage, 'engaged') || str_contains($currentStage, 'qualified');
+            $isCurrentlyQualifiedStage = (str_contains($currentStage, 'engaged') || str_contains($currentStage, 'qualified'))
+                && ! str_contains($currentStage, 'not qualified');
+
+            $findStage = static function (array $exactNames, ?string $fallbackContains = null, ?string $excludeContains = null) use ($stages): ?PipelineStage {
+                foreach ($exactNames as $name) {
+                    $match = $stages->last(fn (PipelineStage $s): bool => strtolower(trim((string) $s->name)) === $name);
+                    if ($match) {
+                        return $match;
+                    }
+                }
+                if ($fallbackContains !== null) {
+                    return $stages->last(function (PipelineStage $s) use ($fallbackContains, $excludeContains): bool {
+                        $lower = strtolower(trim((string) $s->name));
+
+                        return str_contains($lower, $fallbackContains)
+                            && ($excludeContains === null || ! str_contains($lower, $excludeContains));
+                    });
+                }
+
+                return null;
+            };
+
+            $target = null;
 
             if ($qualified && ! $isCurrentlyQualifiedStage) {
-                $target = $stages->last(fn (PipelineStage $s): bool => strtolower(trim((string) $s->name)) === 'engaged / qualified')
-                    ?? $stages->last(fn (PipelineStage $s): bool => str_contains(strtolower((string) $s->name), 'qualified'));
+                $target = $findStage(['engaged / qualified'], 'qualified', 'not qualified');
+            } elseif (! $qualified) {
+                $sentiment = strtolower(trim((string) ($normalized['sentiment'] ?? '')));
+                $trajectory = strtolower(trim((string) ($normalized['sentiment_trajectory'] ?? '')));
+                $offerInterest = strtolower(trim((string) ($normalized['offer_interest'] ?? '')));
+                $affordability = strtolower(trim((string) ($normalized['affordability_fit'] ?? '')));
 
-                if ($target && (int) $lead->pipeline_stage_id !== (int) $target->id) {
-                    $lead->forceFill([
-                        'pipeline_id' => $pipelineId,
-                        'pipeline_stage_id' => $target->id,
-                    ])->saveQuietly();
+                if ($hasInboundReply && $affordability === 'low') {
+                    $target = $findStage(['not qualified'])
+                        ?? ($isCurrentlyQualifiedStage ? $findStage(['connected / dm sent'], 'connected') : null);
+                } elseif ($hasInboundReply && (
+                    in_array($sentiment, ['polite_pass', 'negative'], true)
+                    || $trajectory === 'cooling'
+                    || in_array($offerInterest, ['polite_only', 'none'], true)
+                )) {
+                    $target = $findStage(['not interested'])
+                        ?? ($isCurrentlyQualifiedStage ? $findStage(['connected / dm sent'], 'connected') : null);
+                } elseif ($isCurrentlyQualifiedStage) {
+                    // Active exploratory warm reply that hasn't crossed qualification threshold yet -> keep at Connected / DM Sent.
+                    $target = $findStage(['connected / dm sent'], 'connected');
                 }
-            } elseif (! $qualified && $isCurrentlyQualifiedStage) {
-                // Keep unqualified / polite replies at Connected / DM Sent; never auto-move to Closed Lost.
-                $connectedTarget = $stages->last(fn (PipelineStage $s): bool => strtolower(trim((string) $s->name)) === 'connected / dm sent')
-                    ?? $stages->last(fn (PipelineStage $s): bool => str_contains(strtolower((string) $s->name), 'connected'));
+            }
 
-                if ($connectedTarget && (int) $lead->pipeline_stage_id !== (int) $connectedTarget->id) {
-                    $lead->forceFill([
-                        'pipeline_id' => $pipelineId,
-                        'pipeline_stage_id' => $connectedTarget->id,
-                    ])->saveQuietly();
-                }
+            if ($target && (int) $lead->pipeline_stage_id !== (int) $target->id) {
+                $lead->forceFill([
+                    'pipeline_id' => $pipelineId,
+                    'pipeline_stage_id' => $target->id,
+                    'pipeline_stage_order' => $target->order,
+                ])->saveQuietly();
             }
         } catch (Throwable) {
             // Non-fatal in minimal test schemas.
