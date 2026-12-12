@@ -3003,3 +3003,78 @@ test('claimNextTask prioritizes due follow-ups (in_sequence) ahead of first DMs 
         Carbon::setTestNow();
     }
 });
+
+test('claimNextTask and completeTask treat reconciled step-1 connect note as has_connect_note even when connect_sent_at is null', function () {
+    $now = Carbon::parse('2026-12-12 06:00:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    try {
+        $service = new LinkedinOutreachService;
+
+        $campaign = LinkedinCampaign::create([
+            'team_id' => 1,
+            'name' => 'Reconciled Connect Note Campaign',
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'account_key' => 'techfusion_automata',
+            'status' => LinkedinCampaign::STATUS_ACTIVE,
+            'daily_connect_limit' => 50,
+            'daily_dm_limit' => 50,
+            'min_delay_seconds' => 0,
+            'max_delay_seconds' => 0,
+            'active_days' => [1, 2, 3, 4, 5, 6, 7],
+            'active_start_hour' => 0,
+            'active_end_hour' => 23,
+            'timezone' => 'UTC',
+            'sequence_steps' => [
+                ['step' => 1, 'action' => 'connect', 'body' => 'Connect {{first_name}}', 'delay_hours' => 0],
+                ['step' => 2, 'action' => 'dm', 'body' => 'Audit briefing for {{first_name}}', 'delay_hours' => 4],
+                ['step' => 3, 'action' => 'follow_up', 'body' => 'Phase 1 fix sheet for {{first_name}}', 'delay_hours' => 72],
+            ],
+        ]);
+
+        // Step 1 found already_connected (connect_sent_at stays null), while thread_reconcile saved the prior connect note at step 1.
+        $recipient = LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'linkedin_url' => 'https://www.linkedin.com/in/oliver-polli/',
+            'normalized_linkedin_slug' => 'oliver-polli',
+            'status' => LinkedinCampaignRecipient::STATUS_CONNECTED,
+            'current_step' => 1,
+            'connect_sent_at' => null,
+            'connected_at' => $now->copy()->subDays(2),
+            'next_action_at' => $now->copy()->subMinute(),
+        ]);
+
+        LinkedinOutreachMessage::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'linkedin_campaign_recipient_id' => $recipient->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'account_key' => 'techfusion_automata',
+            'direction' => LinkedinOutreachMessage::DIRECTION_OUTBOUND,
+            'step' => 1,
+            'source' => LinkedinOutreachMessage::SOURCE_THREAD_RECONCILE,
+            'body_snippet' => 'Hey Oliver — mapped gaps in a full PDF I wanna send. Would love to connect!',
+            'content_hash' => LinkedinOutreachMessage::computeContentHash('Hey Oliver — mapped gaps in a full PDF I wanna send. Would love to connect!'),
+            'occurred_at' => $now->copy()->subDays(10),
+        ]);
+
+        $claimed = $service->claimNextTask(1, 'worker-1', 300, null, 'techfusion_automata', ['linkedin']);
+        expect($claimed)->not->toBeNull()
+            ->and($claimed['step'])->toBe(2)
+            ->and($claimed['has_connect_note'])->toBeTrue()
+            ->and($claimed['outbound_messages_count'])->toBe(1);
+
+        $service->completeTask($recipient->fresh(), $claimed['lease_token'], [
+            'sent_text' => 'Audit briefing for Oliver',
+            'prior_outbound_count' => 1,
+        ]);
+
+        $recipient->refresh();
+        expect($recipient->current_step)->toBe(2)
+            ->and($recipient->status)->toBe(LinkedinCampaignRecipient::STATUS_IN_SEQUENCE);
+    } finally {
+        Carbon::setTestNow();
+    }
+});

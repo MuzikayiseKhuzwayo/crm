@@ -723,7 +723,7 @@ class LinkedinOutreachService
                     'person_name' => $personName,
                     'company_name' => $companyName,
                     'lead_stage' => $lead?->pipelineStage?->name,
-                    'has_connect_note' => $recipient->connect_sent_at !== null,
+                    'has_connect_note' => $this->hasConnectNoteEvidence($campaign, $recipient),
                     'outbound_messages_count' => $outboundCount,
                     'step_messages' => $stepMessages,
                     'metadata' => $recipientMetadata,
@@ -857,7 +857,7 @@ class LinkedinOutreachService
                 if ($priorOutboundCount !== null && ! $hasExplicitCopilotVariant) {
                     // LinkedIn displays a Step 1 connect note as an outbound message in the thread.
                     $priorDmCount = $priorOutboundCount;
-                    if ($recipient->connect_sent_at !== null && $priorDmCount > 0) {
+                    if ($this->hasConnectNoteEvidence($campaign, $recipient) && $priorDmCount > 0) {
                         $priorDmCount--;
                     }
                     $stepNumber = max($stepNumber, $this->resolveStepForDmCount($campaign, $priorDmCount + 1));
@@ -1105,7 +1105,7 @@ class LinkedinOutreachService
                 $priorDmCount = isset($metadata['prior_outbound_count']) && is_numeric($metadata['prior_outbound_count'])
                     ? (int) $metadata['prior_outbound_count']
                     : null;
-                if ($priorDmCount !== null && $recipient->connect_sent_at !== null && $priorDmCount > 0) {
+                if ($priorDmCount !== null && $this->hasConnectNoteEvidence($campaign, $recipient) && $priorDmCount > 0) {
                     $priorDmCount--;
                 }
                 $stepFromPrior = ($priorDmCount !== null && $priorDmCount > 0)
@@ -3004,7 +3004,7 @@ class LinkedinOutreachService
     ): array {
         $outboundOrdinal = 0;
         $lastStep = (int) $recipient->current_step;
-        $hasConnectNote = $recipient->connect_sent_at !== null;
+        $hasConnectNote = $this->hasConnectNoteEvidence($campaign, $recipient);
         $annotated = [];
 
         foreach ($threadMessages as $msg) {
@@ -3198,6 +3198,30 @@ class LinkedinOutreachService
             ->where('linkedin_campaign_recipient_id', $recipient->id)
             ->where('direction', LinkedinOutreachMessage::DIRECTION_OUTBOUND)
             ->count();
+    }
+
+    /**
+     * Detect whether a connect note was already sent (via connect_sent_at or a reconciled step<=1 message)
+     * so already-connected recipients do not miscount a historical invite note as a prior DM.
+     */
+    protected function hasConnectNoteEvidence(LinkedinCampaign $campaign, LinkedinCampaignRecipient $recipient): bool
+    {
+        if ($recipient->connect_sent_at !== null) {
+            return true;
+        }
+
+        $firstStep = $this->sortedSteps($campaign)[0] ?? null;
+        if ($firstStep === null || $this->normalizeStepAction((string) ($firstStep['action'] ?? '')) !== 'connect') {
+            return false;
+        }
+
+        $connectStepNumber = max(1, (int) ($firstStep['step'] ?? 1));
+
+        return LinkedinOutreachMessage::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->where('linkedin_campaign_recipient_id', $recipient->id)
+            ->where('direction', LinkedinOutreachMessage::DIRECTION_OUTBOUND)
+            ->where('step', '<=', $connectStepNumber)
+            ->exists();
     }
 
     protected function hasSubstantiveInboxSnippet(string $snippet): bool
