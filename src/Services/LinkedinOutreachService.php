@@ -161,6 +161,8 @@ class LinkedinOutreachService
                 continue;
             }
 
+            $isBlockedRelay = in_array(strtolower(trim((string) ($lead->relay_status ?? ''))), ['fallen_off', 'disqualified'], true);
+
             $recipient = LinkedinCampaignRecipient::create([
                 'team_id' => $campaign->team_id,
                 'linkedin_campaign_id' => $campaign->id,
@@ -171,9 +173,13 @@ class LinkedinOutreachService
                 'normalized_handle' => $handle,
                 'linkedin_url' => $platform === LinkedinCampaign::PLATFORM_LINKEDIN ? $profileUrl : '',
                 'normalized_linkedin_slug' => $platform === LinkedinCampaign::PLATFORM_LINKEDIN ? $handle : null,
-                'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+                'status' => $isBlockedRelay ? LinkedinCampaignRecipient::STATUS_SKIPPED : LinkedinCampaignRecipient::STATUS_QUEUED,
                 'current_step' => 0,
-                'next_action_at' => $now,
+                'next_action_at' => $isBlockedRelay ? null : $now,
+                'last_error_code' => $isBlockedRelay ? (string) $lead->relay_status : null,
+                'last_error_message' => $isBlockedRelay
+                    ? "Lead is {$lead->relay_status}; enrolled for tracking only and excluded from outreach queue."
+                    : null,
             ]);
 
             $seenHandles[$handle] = true;

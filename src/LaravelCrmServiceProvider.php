@@ -35,6 +35,7 @@ use VentureDrake\LaravelCrm\Console\LaravelCrmAgentHeartbeat;
 use VentureDrake\LaravelCrm\Console\LaravelCrmAgentTelegramPoll;
 use VentureDrake\LaravelCrm\Console\LaravelCrmAgentTelegramWebhook;
 use VentureDrake\LaravelCrm\Console\LaravelCrmArchive;
+use VentureDrake\LaravelCrm\Console\LaravelCrmAssignUnassignedLeads;
 use VentureDrake\LaravelCrm\Console\LaravelCrmContactTypes;
 use VentureDrake\LaravelCrm\Console\LaravelCrmDecrypt;
 use VentureDrake\LaravelCrm\Console\LaravelCrmEmailCampaignsDispatch;
@@ -1025,6 +1026,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
                 LaravelCrmSmsCampaignsDispatch::class,
                 LaravelCrmMonitorCheck::class,
                 LaravelCrmSeedLinkedinTasks::class,
+                LaravelCrmAssignUnassignedLeads::class,
                 LaravelCrmSetupLeadPipeline::class,
                 LaravelCrmImportLinkedinLeads::class,
                 LaravelCrmImportOutreachLeads::class,

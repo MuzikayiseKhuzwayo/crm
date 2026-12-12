@@ -10,6 +10,7 @@ use VentureDrake\LaravelCrm\Models\Deal;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\Order;
 use VentureDrake\LaravelCrm\Models\Quote;
+use VentureDrake\LaravelCrm\Services\LeadCampaignClassifierService;
 use VentureDrake\LaravelCrm\Services\NumberGeneratorService;
 use VentureDrake\LaravelCrm\Services\SettingService;
 
@@ -51,7 +52,13 @@ class LeadObserver
      */
     public function created(Lead $lead)
     {
-        //
+        $autoEnroll = app()->runningUnitTests()
+            ? (bool) config('laravel-crm.auto_enroll_leads_in_campaigns', false)
+            : (bool) config('laravel-crm.auto_enroll_leads_in_campaigns', true);
+
+        if ($autoEnroll) {
+            app(LeadCampaignClassifierService::class)->ensureLeadAssigned($lead);
+        }
     }
 
     /**
@@ -77,6 +84,10 @@ class LeadObserver
             $status = $lead->relay_status;
 
             if ($status === 'fallen_off' || $status === 'disqualified' || $status === 'standby') {
+                if ($status === 'fallen_off' || $status === 'disqualified') {
+                    app(LeadCampaignClassifierService::class)->suppressNonActiveRecipientsForLead($lead);
+                }
+
                 // Operational cog: When a lead enters standby, falls off, or is disqualified, soft-delete all incomplete tasks ("unless completed")
                 $lead->tasks()->whereNull('completed_at')->each(function ($task) use ($status) {
                     $note = $status === 'standby'
