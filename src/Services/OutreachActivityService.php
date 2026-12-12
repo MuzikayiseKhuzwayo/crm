@@ -13,6 +13,7 @@ use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachEvent;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachMessage;
 use VentureDrake\LaravelCrm\Models\OutreachActivity;
+use VentureDrake\LaravelCrm\Models\OutreachBackfillCursor;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\Task;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
@@ -407,14 +408,16 @@ class OutreachActivityService
                 ->orderByDesc('updated_at')
                 ->get();
 
-            $accountKeys = LinkedinOutreachService::expandAccountKeyFilter($accountKey) ?? [$accountKey];
-            $recipient = $matchingRecipients->first(
-                fn (LinkedinCampaignRecipient $cand): bool => in_array(
-                    $cand->campaign?->effectiveAccountKey() ?? 'default',
-                    $accountKeys,
-                    true
-                )
-            );
+            $expandedAccountKeys = LinkedinOutreachService::expandAccountKeyFilter($accountKey);
+            $recipient = $expandedAccountKeys === null
+                ? $matchingRecipients->first()
+                : $matchingRecipients->first(
+                    fn (LinkedinCampaignRecipient $cand): bool => in_array(
+                        $cand->campaign?->effectiveAccountKey() ?? 'default',
+                        $expandedAccountKeys,
+                        true
+                    )
+                );
 
             if (! $recipient && ! $isBackfill) {
                 $recipient = $matchingRecipients->first();
@@ -442,6 +445,17 @@ class OutreachActivityService
         $backfillCursorId = isset($context['backfill_cursor_id']) && is_numeric($context['backfill_cursor_id'])
             ? (int) $context['backfill_cursor_id']
             : null;
+        if (LinkedinOutreachService::expandAccountKeyFilter($accountKey) === null) {
+            $cursorAccountKey = null;
+            if ($backfillCursorId !== null) {
+                $cursorAccountKey = OutreachBackfillCursor::withoutGlobalScope(BelongsToTeamsScope::class)
+                    ->where('id', $backfillCursorId)
+                    ->value('account_key');
+            }
+            $accountKey = $campaign?->effectiveAccountKey()
+                ?: ($cursorAccountKey && LinkedinOutreachService::expandAccountKeyFilter($cursorAccountKey) !== null ? $cursorAccountKey : null)
+                ?: 'default';
+        }
         $reachedThreadStart = (bool) ($context['reached_thread_start'] ?? false);
         $threadUrl = isset($context['thread_url']) ? trim((string) $context['thread_url']) : null;
 

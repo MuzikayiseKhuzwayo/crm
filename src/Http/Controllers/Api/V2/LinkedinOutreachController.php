@@ -622,7 +622,10 @@ class LinkedinOutreachController extends ApiController
         $validated = $request->validated();
 
         $defaultPlatform = strtolower((string) ($validated['platform'] ?? LinkedinCampaign::PLATFORM_LINKEDIN));
-        $defaultAccountKey = $this->resolveAccountKeyFilter($request, $validated['account_key'] ?? null) ?? 'default';
+        $rawDefaultAccountKey = $this->resolveAccountKeyFilter($request, $validated['account_key'] ?? null) ?? 'default';
+        $concreteDefaultAccountKey = LinkedinOutreachService::expandAccountKeyFilter($rawDefaultAccountKey) === null
+            ? 'default'
+            : $rawDefaultAccountKey;
         $mode = strtolower((string) ($validated['mode'] ?? 'live'));
         $defaultCursorId = isset($validated['backfill_cursor_id']) ? (int) $validated['backfill_cursor_id'] : null;
         $defaultReachedStart = (bool) ($validated['reached_thread_start'] ?? false);
@@ -639,7 +642,7 @@ class LinkedinOutreachController extends ApiController
             app(OutreachBackfillService::class)->markSynced(
                 $teamId,
                 $defaultPlatform,
-                $defaultAccountKey,
+                $rawDefaultAccountKey,
                 null,
                 $defaultCursorId,
                 null,
@@ -651,7 +654,7 @@ class LinkedinOutreachController extends ApiController
 
         foreach ($conversations as $conv) {
             $platform = strtolower((string) ($conv['platform'] ?? $defaultPlatform));
-            $accountKey = trim((string) ($conv['account_key'] ?? $defaultAccountKey)) ?: 'default';
+            $accountKey = trim((string) ($conv['account_key'] ?? $rawDefaultAccountKey)) ?: 'default';
 
             $res = $this->activityService->syncThreadTranscript(
                 $teamId,
@@ -682,7 +685,10 @@ class LinkedinOutreachController extends ApiController
 
         foreach ($validated['events'] ?? [] as $evt) {
             $platform = strtolower((string) ($evt['platform'] ?? $defaultPlatform));
-            $accountKey = trim((string) ($evt['account_key'] ?? $defaultAccountKey)) ?: 'default';
+            $rawEventAccountKey = trim((string) ($evt['account_key'] ?? $concreteDefaultAccountKey)) ?: 'default';
+            $accountKey = LinkedinOutreachService::expandAccountKeyFilter($rawEventAccountKey) === null
+                ? 'default'
+                : $rawEventAccountKey;
 
             $recipient = null;
             if (! empty($evt['recipient_external_id'])) {

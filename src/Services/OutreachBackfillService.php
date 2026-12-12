@@ -28,13 +28,13 @@ class OutreachBackfillService
     public function claimNext(
         ?int $teamId,
         string $platform = LinkedinCampaign::PLATFORM_LINKEDIN,
-        string $accountKey = 'default',
+        ?string $accountKey = 'default',
         int $limit = 5,
         ?Carbon $now = null
     ): Collection {
         $now = $now ? $now->copy() : now();
         $platform = strtolower(trim($platform)) ?: LinkedinCampaign::PLATFORM_LINKEDIN;
-        $accountKey = trim($accountKey) ?: 'default';
+        $accountKey = $accountKey !== null && trim($accountKey) !== '' ? trim($accountKey) : 'default';
         $limit = max(1, min(50, $limit));
         $staleCutoff = $now->copy()->subMinutes(self::LEASE_TIMEOUT_MINUTES);
 
@@ -106,10 +106,13 @@ class OutreachBackfillService
     public function seed(
         ?int $teamId,
         string $platform = LinkedinCampaign::PLATFORM_LINKEDIN,
-        string $accountKey = 'default'
+        ?string $accountKey = 'default'
     ): array {
         $platform = strtolower(trim($platform)) ?: LinkedinCampaign::PLATFORM_LINKEDIN;
-        $accountKey = trim($accountKey) ?: 'default';
+        $accountKey = $accountKey !== null && trim($accountKey) !== '' ? trim($accountKey) : 'default';
+        $expandedAccountKeys = LinkedinOutreachService::expandAccountKeyFilter($accountKey);
+        $isWildcardAccount = $expandedAccountKeys === null;
+        $fallbackStorageAccountKey = $this->resolveConcreteAccountKey($accountKey);
 
         $seeded = 0;
         $updated = 0;
@@ -149,8 +152,8 @@ class OutreachBackfillService
                 continue;
             }
 
-            $recipientAccountKey = $recipient->campaign?->effectiveAccountKey() ?: $accountKey;
-            if ($recipientAccountKey !== $accountKey) {
+            $recipientAccountKey = $recipient->campaign?->effectiveAccountKey() ?: $fallbackStorageAccountKey;
+            if (! $isWildcardAccount && ! in_array($recipientAccountKey, $expandedAccountKeys, true)) {
                 if ($recipient->lead_id) {
                     $foreignAccountLeadIds[$recipient->lead_id] = true;
                 }
@@ -172,7 +175,7 @@ class OutreachBackfillService
                 'person_id' => $recipient->person_id ?? $recipient->lead?->person_id,
                 'linkedin_campaign_recipient_id' => $recipient->id,
                 'platform' => $platform,
-                'account_key' => $accountKey,
+                'account_key' => $recipientAccountKey,
                 'normalized_handle' => $handle,
                 'priority' => $priority,
             ]);
@@ -203,6 +206,12 @@ class OutreachBackfillService
                 continue;
             }
 
+            if ($isWildcardAccount && (isset($matchingAccountLeadIds[$lead->id]) || isset($matchingAccountHandles[$handle]))) {
+                $skipped++;
+
+                continue;
+            }
+
             if (
                 (isset($foreignAccountLeadIds[$lead->id]) && ! isset($matchingAccountLeadIds[$lead->id]))
                 || (isset($foreignAccountHandles[$handle]) && ! isset($matchingAccountHandles[$handle]))
@@ -220,7 +229,7 @@ class OutreachBackfillService
                 'person_id' => $lead->person_id,
                 'linkedin_campaign_recipient_id' => null,
                 'platform' => $platform,
-                'account_key' => $accountKey,
+                'account_key' => $fallbackStorageAccountKey,
                 'normalized_handle' => $handle,
                 'priority' => $priority,
             ]);
@@ -285,7 +294,8 @@ class OutreachBackfillService
         array $context = []
     ): ?OutreachBackfillCursor {
         $platform = strtolower(trim($platform)) ?: LinkedinCampaign::PLATFORM_LINKEDIN;
-        $accountKey = trim($accountKey) ?: 'default';
+        $lookupAccountKey = trim($accountKey) ?: 'default';
+        $storageAccountKey = $this->resolveConcreteAccountKey($lookupAccountKey);
 
         $cursor = null;
         if ($cursorId !== null) {
@@ -296,7 +306,7 @@ class OutreachBackfillService
         }
 
         if (! $cursor && $normalizedHandle !== null && $normalizedHandle !== '') {
-            $cursor = $this->baseQuery($teamId, $platform, $accountKey)
+            $cursor = $this->baseQuery($teamId, $platform, $lookupAccountKey)
                 ->where('normalized_handle', $normalizedHandle)
                 ->first();
         }
@@ -318,7 +328,7 @@ class OutreachBackfillService
                 'person_id' => $context['person_id'] ?? null,
                 'linkedin_campaign_recipient_id' => $context['recipient_id'] ?? null,
                 'platform' => $platform,
-                'account_key' => $accountKey,
+                'account_key' => $storageAccountKey,
                 'normalized_handle' => $normalizedHandle,
                 'thread_url' => $context['thread_url'] ?? null,
                 'priority' => OutreachBackfillCursor::PRIORITY_INBOX_DISCOVERED,
@@ -391,10 +401,11 @@ class OutreachBackfillService
         }
 
         $platform = strtolower(trim($platform)) ?: LinkedinCampaign::PLATFORM_LINKEDIN;
-        $accountKey = trim($accountKey) ?: 'default';
+        $lookupAccountKey = trim($accountKey) ?: 'default';
+        $storageAccountKey = $this->resolveConcreteAccountKey($lookupAccountKey);
         $normalizedHandle = $this->normalizeHandle($platform, $normalizedHandle) ?? strtolower(trim($normalizedHandle));
 
-        $cursor = $this->baseQuery($teamId, $platform, $accountKey)
+        $cursor = $this->baseQuery($teamId, $platform, $lookupAccountKey)
             ->where('normalized_handle', $normalizedHandle)
             ->first();
 
@@ -409,7 +420,7 @@ class OutreachBackfillService
                     'person_id' => $context['person_id'] ?? null,
                     'linkedin_campaign_recipient_id' => $context['recipient_id'] ?? null,
                     'platform' => $platform,
-                    'account_key' => $accountKey,
+                    'account_key' => $storageAccountKey,
                     'normalized_handle' => $normalizedHandle,
                     'priority' => OutreachBackfillCursor::PRIORITY_STALE_INBOX,
                     'status' => OutreachBackfillCursor::STATUS_PENDING,
@@ -673,12 +684,24 @@ class OutreachBackfillService
     /**
      * @return Builder<OutreachBackfillCursor>
      */
-    protected function baseQuery(?int $teamId, string $platform, string $accountKey): Builder
+    protected function baseQuery(?int $teamId, string $platform, ?string $accountKey): Builder
     {
+        $expandedAccountKeys = LinkedinOutreachService::expandAccountKeyFilter($accountKey);
+
         return OutreachBackfillCursor::withoutGlobalScope(BelongsToTeamsScope::class)
             ->when($teamId === null, fn (Builder $q) => $q->whereNull('team_id'), fn (Builder $q) => $q->where('team_id', $teamId))
             ->where('platform', $platform)
-            ->where('account_key', $accountKey);
+            ->when($expandedAccountKeys !== null, fn (Builder $q) => $q->whereIn('account_key', $expandedAccountKeys));
+    }
+
+    protected function resolveConcreteAccountKey(?string $accountKey): string
+    {
+        $trimmed = trim((string) $accountKey);
+        if ($trimmed === '' || LinkedinOutreachService::expandAccountKeyFilter($trimmed) === null) {
+            return 'default';
+        }
+
+        return $trimmed;
     }
 
     protected function normalizeHandle(string $platform, string $raw): ?string

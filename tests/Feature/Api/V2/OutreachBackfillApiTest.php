@@ -1048,3 +1048,113 @@ test('mode=backfill marks active recipient replied on post-outreach inbound repl
         ->and($cursor->status)->toBe(OutreachBackfillCursor::STATUS_COMPLETE)
         ->and(OutreachBackfillCursor::withoutGlobalScopes()->where('normalized_handle', 'benedict-nyambu-')->count())->toBe(1);
 });
+
+test('GET outreach/backfill/next expands account_key=all and aliases across all account buckets and sync preserves concrete account_key', function () {
+    Bus::fake([ProcessInboundOutreachReplyJob::class]);
+
+    $user = bfApiUser(['current_team_id' => 14]);
+    $headers = bfApiHeaders($user);
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 14,
+        'name' => 'Techfusion LinkedIn',
+        'platform' => 'linkedin',
+        'account_key' => 'techfusion_automata',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'message_template' => 'Hi'],
+        ],
+    ]);
+
+    $lead = Lead::create([
+        'team_id' => 14,
+        'lead_status_id' => 1,
+        'title' => 'Techfusion Prospect',
+        'linkedin' => 'https://www.linkedin.com/in/techfusion-prospect',
+    ]);
+
+    $recipient = LinkedinCampaignRecipient::create([
+        'team_id' => 14,
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $lead->id,
+        'platform' => 'linkedin',
+        'profile_url' => 'https://www.linkedin.com/in/techfusion-prospect',
+        'normalized_handle' => 'techfusion-prospect',
+        'linkedin_url' => 'https://www.linkedin.com/in/techfusion-prospect',
+        'normalized_linkedin_slug' => 'techfusion-prospect',
+        'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+        'current_step' => 1,
+    ]);
+
+    $defaultCursor = OutreachBackfillCursor::create([
+        'team_id' => 14,
+        'platform' => 'linkedin',
+        'account_key' => 'default',
+        'normalized_handle' => 'default-stale-cursor',
+        'priority' => OutreachBackfillCursor::PRIORITY_CONTACTED,
+        'status' => OutreachBackfillCursor::STATUS_IN_PROGRESS,
+        'claimed_at' => now()->subMinutes(20),
+    ]);
+
+    $tfCursor = OutreachBackfillCursor::create([
+        'team_id' => 14,
+        'lead_id' => $lead->id,
+        'linkedin_campaign_recipient_id' => $recipient->id,
+        'platform' => 'linkedin',
+        'account_key' => 'techfusion_automata',
+        'normalized_handle' => 'techfusion-prospect',
+        'priority' => OutreachBackfillCursor::PRIORITY_REPLIED,
+        'status' => OutreachBackfillCursor::STATUS_PENDING,
+    ]);
+
+    // Alias 'techfusion' should claim 'techfusion_automata'
+    $aliasRes = $this->withHeaders($headers)
+        ->getJson('/crm/api/v2/outreach/backfill/next?platform=linkedin&account_key=techfusion&limit=1')
+        ->assertOk();
+    expect($aliasRes->json('data'))->toHaveCount(1)
+        ->and($aliasRes->json('data.0.cursor_id'))->toBe($tfCursor->id)
+        ->and($aliasRes->json('data.0.account_key'))->toBe('techfusion_automata');
+
+    // Wildcard 'all' should reclaim stale 'default' cursor across buckets
+    $allRes = $this->withHeaders($headers)
+        ->getJson('/crm/api/v2/outreach/backfill/next?platform=linkedin&account_key=all&limit=5')
+        ->assertOk();
+    expect($allRes->json('data'))->toHaveCount(1)
+        ->and($allRes->json('data.0.cursor_id'))->toBe($defaultCursor->id);
+
+    // Syncing with account_key=all must match the recipient and never store account_key='all'
+    $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/outreach/activities/sync', [
+            'platform' => 'linkedin',
+            'account_key' => 'all',
+            'mode' => 'backfill',
+            'backfill_cursor_id' => $tfCursor->id,
+            'reached_thread_start' => true,
+            'conversations' => [
+                [
+                    'handle' => 'techfusion-prospect',
+                    'thread_url' => 'https://www.linkedin.com/messaging/thread/tf-1/',
+                    'messages' => [
+                        [
+                            'direction' => 'outbound',
+                            'body' => 'Following up on our workflow audit.',
+                            'occurred_at' => '2026-12-08T10:00:00Z',
+                            'timestamp_precision' => 'parsed',
+                            'message_index' => 0,
+                        ],
+                    ],
+                ],
+            ],
+        ])
+        ->assertOk();
+
+    $tfCursor->refresh();
+    $activity = OutreachActivity::withoutGlobalScopes()
+        ->where('lead_id', $lead->id)
+        ->first();
+
+    expect($tfCursor->status)->toBe(OutreachBackfillCursor::STATUS_COMPLETE)
+        ->and($tfCursor->account_key)->toBe('techfusion_automata')
+        ->and($activity)->not->toBeNull()
+        ->and($activity?->account_key)->toBe('techfusion_automata');
+});
