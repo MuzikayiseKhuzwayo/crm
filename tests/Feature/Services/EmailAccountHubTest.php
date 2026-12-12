@@ -1,5 +1,6 @@
 <?php
 
+use Carbon\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
@@ -14,6 +15,8 @@ use VentureDrake\LaravelCrm\Models\EmailCampaign;
 use VentureDrake\LaravelCrm\Models\EmailCampaignRecipient;
 use VentureDrake\LaravelCrm\Services\EmailAccountMailerService;
 use VentureDrake\LaravelCrm\Services\EmailAccountSelectorService;
+use VentureDrake\LaravelCrm\Services\EmailCrossWarmupService;
+use VentureDrake\LaravelCrm\Services\EmailWarmupGovernor;
 
 beforeEach(function () {
     Cache::flush();
@@ -356,4 +359,127 @@ test('send job falls back to default Laravel Mail when no EmailAccount exists', 
     Mail::assertSent(EmailCampaignMessage::class, function ($mail) {
         return $mail->hasTo('legacy@prospect.test');
     });
+});
+
+test('sendRaw over smtp attaches RFC-5322 Message-ID, In-Reply-To, and References as IdentificationHeaders', function () {
+    $captured = [];
+    $fakeTransport = new class($captured) implements TransportInterface
+    {
+        public array $messages;
+
+        public function __construct(array &$captured)
+        {
+            $this->messages = &$captured;
+        }
+
+        public function send(RawMessage $message, ?Envelope $envelope = null): ?SentMessage
+        {
+            $this->messages[] = $message->toString();
+
+            return new SentMessage($message, $envelope ?? Envelope::create($message));
+        }
+
+        public function __toString(): string
+        {
+            return 'fake-smtp';
+        }
+    };
+
+    $account = EmailAccount::create([
+        'name' => 'SMTP Headers',
+        'from_email' => 'sender@techfusion-alchemy.xyz',
+        'driver' => 'smtp',
+        'credentials' => ['host' => 'smtp.example.com', 'port' => 587],
+        'is_active' => true,
+    ]);
+
+    $mailer = (new EmailAccountMailerService)->setSmtpTransportFactory(fn () => $fakeTransport);
+
+    $mailer->sendRaw(
+        $account,
+        'peer@dubstrata.com',
+        'Re: Warmup check',
+        '<p>Works well.</p>',
+        'Works well.',
+        [
+            'X-CRM-Warmup' => '1',
+            'Message-ID' => '<crm-warmup-reply-1@techfusion-alchemy.xyz>',
+            'In-Reply-To' => '<crm-warmup-orig-1@dubstrata.com>',
+            'References' => '<crm-warmup-root@dubstrata.com> <crm-warmup-orig-1@dubstrata.com>',
+        ]
+    );
+
+    $unfolded = preg_replace("/\r\n[ \t]+/", ' ', $captured[0]);
+
+    expect($captured)->toHaveCount(1)
+        ->and($unfolded)->toContain('Message-ID: <crm-warmup-reply-1@techfusion-alchemy.xyz>')
+        ->and($unfolded)->toContain('In-Reply-To: <crm-warmup-orig-1@dubstrata.com>')
+        ->and($unfolded)->toContain('References: <crm-warmup-root@dubstrata.com> <crm-warmup-orig-1@dubstrata.com>')
+        ->and($unfolded)->toContain('X-CRM-Warmup: 1');
+});
+
+test('cross-inbox warmup over smtp sends and replies without tripping the circuit breaker', function () {
+    $captured = [];
+    $fakeTransport = new class($captured) implements TransportInterface
+    {
+        public array $messages;
+
+        public function __construct(array &$captured)
+        {
+            $this->messages = &$captured;
+        }
+
+        public function send(RawMessage $message, ?Envelope $envelope = null): ?SentMessage
+        {
+            $this->messages[] = $message->toString();
+
+            return new SentMessage($message, $envelope ?? Envelope::create($message));
+        }
+
+        public function __toString(): string
+        {
+            return 'fake-smtp';
+        }
+    };
+
+    $inboxA = EmailAccount::create([
+        'name' => 'SMTP Inbox A',
+        'from_email' => 'muzi@techfusion-alchemy.xyz',
+        'driver' => 'smtp',
+        'credentials' => ['host' => 'smtp.example.com', 'port' => 587],
+        'daily_limit' => 50,
+        'is_active' => true,
+        'cross_warmup_enabled' => true,
+        'cross_warmup_daily_target' => 5,
+    ]);
+
+    $inboxB = EmailAccount::create([
+        'name' => 'SMTP Inbox B',
+        'from_email' => 'muzi@dubstrata.com',
+        'driver' => 'smtp',
+        'credentials' => ['host' => 'smtp.example.com', 'port' => 587],
+        'daily_limit' => 50,
+        'is_active' => true,
+        'cross_warmup_enabled' => true,
+        'cross_warmup_daily_target' => 5,
+    ]);
+
+    $mailer = (new EmailAccountMailerService)->setSmtpTransportFactory(fn () => $fakeTransport);
+    $warmup = new EmailCrossWarmupService($mailer, new EmailWarmupGovernor);
+
+    $now = Carbon::parse('2026-12-12 08:00:00', 'UTC');
+    $first = $warmup->runCycle(null, $now);
+
+    expect($first['sent'])->toBe(2)
+        ->and($first['failed'])->toBe(0);
+
+    $second = $warmup->runCycle(null, $now->copy()->addHour());
+
+    expect($second['replies_sent'])->toBe(2)
+        ->and($second['failed'])->toBe(0)
+        ->and($inboxA->fresh()->circuit_broken)->toBeFalse()
+        ->and($inboxB->fresh()->circuit_broken)->toBeFalse()
+        ->and($inboxA->fresh()->consecutive_failures)->toBe(0)
+        ->and($inboxB->fresh()->consecutive_failures)->toBe(0)
+        ->and(count($captured))->toBeGreaterThanOrEqual(4);
 });

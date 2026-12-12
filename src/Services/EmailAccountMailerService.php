@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Http;
 use RuntimeException;
 use Symfony\Component\Mailer\Transport\Smtp\EsmtpTransport;
 use Symfony\Component\Mailer\Transport\TransportInterface;
+use Symfony\Component\Mime\Header\Headers;
 use Throwable;
 use VentureDrake\LaravelCrm\Models\EmailAccount;
 
@@ -106,7 +107,7 @@ class EmailAccountMailerService
                 }
 
                 foreach ($headers as $headerName => $headerValue) {
-                    $message->getHeaders()->addTextHeader((string) $headerName, (string) $headerValue);
+                    $this->applySymfonyHeader($message->getHeaders(), (string) $headerName, (string) $headerValue);
                 }
             });
 
@@ -114,6 +115,33 @@ class EmailAccountMailerService
         }
 
         $this->sendViaHttpDriver($account, $to, $subject, $html, $text, $headers);
+    }
+
+    /**
+     * Symfony Mime requires RFC-5322 identification headers (Message-ID, In-Reply-To, References)
+     * to be IdentificationHeader instances rather than UnstructuredHeader.
+     */
+    protected function applySymfonyHeader(Headers $messageHeaders, string $headerName, string $headerValue): void
+    {
+        $normalized = strtolower(trim($headerName));
+
+        if (in_array($normalized, ['message-id', 'in-reply-to', 'references', 'content-id', 'resent-message-id'], true)) {
+            $ids = array_values(array_filter(array_map(
+                static fn (string $token): string => trim($token, " \t\r\n<>"),
+                preg_split('/\s+/', trim($headerValue)) ?: []
+            )));
+
+            if ($ids === []) {
+                return;
+            }
+
+            $messageHeaders->remove($headerName);
+            $messageHeaders->addIdHeader($headerName, count($ids) === 1 ? $ids[0] : $ids);
+
+            return;
+        }
+
+        $messageHeaders->addTextHeader($headerName, $headerValue);
     }
 
     public function verify(EmailAccount $account): array
