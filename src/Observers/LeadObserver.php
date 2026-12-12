@@ -76,12 +76,16 @@ class LeadObserver
         if ($lead->wasChanged('relay_status')) {
             $status = $lead->relay_status;
 
-            if ($status === 'fallen_off' || $status === 'disqualified') {
-                // Operational cog: When a lead falls off or is disqualified, remove/soft-delete all its incomplete tasks ("unless completed")
+            if ($status === 'fallen_off' || $status === 'disqualified' || $status === 'standby') {
+                // Operational cog: When a lead enters standby, falls off, or is disqualified, soft-delete all incomplete tasks ("unless completed")
                 $lead->tasks()->whereNull('completed_at')->each(function ($task) use ($status) {
-                    $note = "[Account Relay: Inactive due to lead {$status}]";
-                    $task->description = trim(($task->description ?? '')."\n".$note);
-                    $task->saveQuietly();
+                    $note = $status === 'standby'
+                        ? '[Account Relay: Deferred while lead on standby]'
+                        : "[Account Relay: Inactive due to lead {$status}]";
+                    if (! str_contains((string) $task->description, $note)) {
+                        $task->description = trim(($task->description ?? '')."\n".$note);
+                        $task->saveQuietly();
+                    }
                     $task->delete();
                 });
             } elseif ($status === 'active') {

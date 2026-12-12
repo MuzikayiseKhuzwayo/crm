@@ -332,6 +332,12 @@ class AccountRelayService
             $overdueTask->update(['due_at' => Carbon::now()->addDay()]);
         });
 
+        // Assign initial playbook task on activation when the lead has no open tasks yet
+        $freshLead = $lead->fresh();
+        if ($freshLead && ! $freshLead->tasks()->whereNull('completed_at')->exists()) {
+            app(SalesPlaybookService::class)->ensureInitialTaskForLead($freshLead);
+        }
+
         return $lead->fresh();
     }
 

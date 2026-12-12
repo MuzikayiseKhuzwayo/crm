@@ -62,6 +62,12 @@ class LaravelCrmSeedLinkedinTasks extends Command
                 foreach ($chunk as $lead) {
                     $bar->advance();
 
+                    if (in_array($lead->relay_status, ['standby', 'fallen_off', 'disqualified'], true)) {
+                        $skippedLeadsCount++;
+
+                        continue;
+                    }
+
                     // Check if this lead already has a "Send a DM", "Send an Offer DM", or "Send an introductory DM" task
                     $hasDmTask = Task::where('taskable_type', get_class($lead))
                         ->where('taskable_id', $lead->id)

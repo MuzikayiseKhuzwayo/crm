@@ -126,12 +126,14 @@ class LaravelCrmReconcileOutreachTasks extends Command
                 /** @var Lead|null $lead */
                 $lead = $leadsById->get($task->taskable_id);
                 if ($lead) {
-                    if (in_array($lead->relay_status, ['fallen_off', 'disqualified'], true)) {
+                    if (in_array($lead->relay_status, ['standby', 'fallen_off', 'disqualified'], true)) {
                         $softDeletedStaleTasks++;
                         $affectedLeads[$lead->id] = true;
 
                         if (! $dryRun) {
-                            $note = "[Account Relay: Inactive due to lead {$lead->relay_status}]";
+                            $note = $lead->relay_status === 'standby'
+                                ? '[Account Relay: Deferred while lead on standby]'
+                                : "[Account Relay: Inactive due to lead {$lead->relay_status}]";
                             if (! str_contains((string) $task->description, $note)) {
                                 $task->description = trim(($task->description ?? '')."\n".$note);
                                 $task->saveQuietly();

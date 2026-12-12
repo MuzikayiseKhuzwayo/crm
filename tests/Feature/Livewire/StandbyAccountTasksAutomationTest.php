@@ -10,6 +10,7 @@ use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\Organization;
 use VentureDrake\LaravelCrm\Models\Task;
 use VentureDrake\LaravelCrm\Services\AccountRelayService;
+use VentureDrake\LaravelCrm\Services\SalesPlaybookService;
 use VentureDrake\LaravelCrm\Tests\Stubs\User;
 
 it('correctly marks incomplete tasks as standby under standby leads while keeping completed tasks active', function () {
@@ -340,4 +341,73 @@ it('bulk releases standby leads across the CRM while skipping disqualified compa
         ->and($standby1->fresh()->relay_status)->toBe('active')
         ->and($standby2->fresh()->relay_status)->toBe('active')
         ->and($standbyDnc->fresh()->relay_status)->toBe('standby');
+});
+
+it('does not assign initial playbook tasks to standby leads and assigns them on activation', function () {
+    $user = User::first() ?: User::create([
+        'name' => 'Test Agent',
+        'email' => 'agent-standby@example.com',
+        'password' => bcrypt('secret'),
+    ]);
+
+    $org = Organization::create([
+        'external_id' => Str::uuid()->toString(),
+        'name' => 'Cyberdyne Automation',
+    ]);
+
+    $standbyLead = Lead::create([
+        'external_id' => Str::uuid()->toString(),
+        'title' => 'Cyberdyne - VP Operations',
+        'description' => 'Lead velocity and speed-to-lead intake workflows',
+        'organization_id' => $org->id,
+        'relay_status' => 'standby',
+        'relay_order' => 2,
+        'user_owner_id' => $user->id,
+        'user_assigned_id' => $user->id,
+    ]);
+
+    $playbook = app(SalesPlaybookService::class);
+
+    // Standby lead must not receive an initial task
+    expect($playbook->isEligibleForInitialTask($standbyLead))->toBeFalse()
+        ->and($playbook->ensureInitialTaskForLead($standbyLead))->toBeNull()
+        ->and($standbyLead->tasks()->count())->toBe(0);
+
+    // Activating the standby lead assigns its initial task immediately
+    $activated = app(AccountRelayService::class)->activateStandbyLead($standbyLead);
+
+    $tasks = $activated->tasks()->whereNull('completed_at')->get();
+    expect($activated->relay_status)->toBe('active')
+        ->and($tasks)->toHaveCount(1)
+        ->and($tasks->first()->due_at->isFuture())->toBeTrue();
+});
+
+it('defers incomplete tasks when an active lead is moved to standby while preserving completed tasks', function () {
+    $lead = Lead::create([
+        'external_id' => Str::uuid()->toString(),
+        'title' => 'Globex - Operations Director',
+        'relay_status' => 'active',
+        'relay_order' => 1,
+    ]);
+
+    $openTask = Task::create([
+        'external_id' => Str::uuid()->toString(),
+        'name' => 'Open Standby Check Task',
+        'taskable_type' => Lead::class,
+        'taskable_id' => $lead->id,
+    ]);
+
+    $doneTask = Task::create([
+        'external_id' => Str::uuid()->toString(),
+        'name' => 'Completed History Task',
+        'taskable_type' => Lead::class,
+        'taskable_id' => $lead->id,
+        'completed_at' => Carbon::now()->subDay(),
+    ]);
+
+    $lead->update(['relay_status' => 'standby']);
+
+    expect(Task::find($openTask->id))->toBeNull()
+        ->and(Task::withTrashed()->find($openTask->id)->deleted_at)->not->toBeNull()
+        ->and(Task::find($doneTask->id))->not->toBeNull();
 });

@@ -852,7 +852,7 @@ class SalesPlaybookService
             return false;
         }
 
-        if (in_array($lead->relay_status, ['fallen_off', 'disqualified'], true)) {
+        if (in_array($lead->relay_status, ['standby', 'fallen_off', 'disqualified'], true)) {
             return false;
         }
 
