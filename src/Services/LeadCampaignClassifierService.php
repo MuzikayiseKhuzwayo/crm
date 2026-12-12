@@ -422,7 +422,12 @@ class LeadCampaignClassifierService
             ->orderBy('id', 'asc');
 
         if ($teamId !== null) {
-            $query->where('team_id', $teamId);
+            $scoped = (clone $query)->where('team_id', $teamId)->get();
+            if ($scoped->isNotEmpty()) {
+                return $scoped;
+            }
+
+            return (clone $query)->whereNull('team_id')->get();
         }
 
         return $query->get();

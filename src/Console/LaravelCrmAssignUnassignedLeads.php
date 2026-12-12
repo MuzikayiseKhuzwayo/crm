@@ -36,11 +36,9 @@ class LaravelCrmAssignUnassignedLeads extends Command
         $total = count($unassignedIds);
         if ($total === 0) {
             $this->info('All active leads are already assigned to at least one campaign.');
-
-            return self::SUCCESS;
+        } else {
+            $this->info(($dryRun ? '[DRY RUN] ' : '')."Found {$total} unassigned active lead(s). Classifying...");
         }
-
-        $this->info(($dryRun ? '[DRY RUN] ' : '')."Found {$total} unassigned active lead(s). Classifying...");
 
         $campaignsByTeam = [];
         $byCampaign = [];
@@ -85,20 +83,48 @@ class LaravelCrmAssignUnassignedLeads extends Command
             }
         }
 
-        arsort($byCampaign);
-        $this->newLine();
-        $this->info(($dryRun ? '[DRY RUN] ' : '').'Campaign Assignment Summary:');
-        foreach ($byCampaign as $label => $count) {
-            $this->line(sprintf('  %4d -> %s', $count, $label));
+        if ($byCampaign !== []) {
+            arsort($byCampaign);
+            $this->newLine();
+            $this->info(($dryRun ? '[DRY RUN] ' : '').'Campaign Assignment Summary:');
+            foreach ($byCampaign as $label => $count) {
+                $this->line(sprintf('  %4d -> %s', $count, $label));
+            }
+        }
+
+        // Sweep any pre-existing fallen_off/disqualified recipients still sitting in active queues.
+        $suppressedExisting = 0;
+        if (! $dryRun) {
+            $blockedLeadIds = DB::table("{$recipientTable} as r")
+                ->join("{$leadTable} as l", 'l.id', '=', 'r.lead_id')
+                ->whereIn('l.relay_status', ['fallen_off', 'disqualified'])
+                ->whereIn('r.status', [
+                    LinkedinCampaignRecipient::STATUS_QUEUED,
+                    LinkedinCampaignRecipient::STATUS_CONNECT_SENT,
+                    LinkedinCampaignRecipient::STATUS_CONNECTED,
+                    LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+                    LinkedinCampaignRecipient::STATUS_AWAITING_COMMENT_REPLY,
+                ])
+                ->distinct()
+                ->pluck('l.id')
+                ->all();
+
+            foreach (array_chunk($blockedLeadIds, 200) as $chunkIds) {
+                $blockedLeads = Lead::withoutGlobalScope(BelongsToTeamsScope::class)->whereIn('id', $chunkIds)->get();
+                foreach ($blockedLeads as $blockedLead) {
+                    $suppressedExisting += $classifier->suppressNonActiveRecipientsForLead($blockedLead);
+                }
+            }
         }
 
         $this->newLine();
         $this->info(sprintf(
-            '%sTotals: queued=%d, skipped(never messaged)=%d, unmatched=%d',
+            '%sTotals: queued=%d, skipped(never messaged)=%d, unmatched=%d, suppressed_existing_fallen_off=%d',
             $dryRun ? '[DRY RUN] ' : '',
             $byStatus['queued'],
             $byStatus['skipped'],
-            $byStatus['unmatched']
+            $byStatus['unmatched'],
+            $suppressedExisting
         ));
 
         return self::SUCCESS;
