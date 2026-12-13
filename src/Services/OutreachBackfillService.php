@@ -323,6 +323,20 @@ class OutreachBackfillService
                 ->first();
         }
 
+        $candidateThreadUrl = ! empty($context['thread_url']) ? trim((string) $context['thread_url']) : null;
+        if ($candidateThreadUrl !== null && ! OutreachBackfillCursor::isValidThreadUrl($platform, $candidateThreadUrl)) {
+            $candidateThreadUrl = null;
+        }
+        if ($candidateThreadUrl !== null && $normalizedHandle !== null && $normalizedHandle !== '') {
+            $collides = $this->baseQuery($teamId, $platform, $lookupAccountKey)
+                ->where('thread_url', $candidateThreadUrl)
+                ->where('normalized_handle', '!=', $normalizedHandle)
+                ->exists();
+            if ($collides) {
+                $candidateThreadUrl = null;
+            }
+        }
+
         if (
             ! $cursor
             && $normalizedHandle !== null
@@ -342,7 +356,7 @@ class OutreachBackfillService
                 'platform' => $platform,
                 'account_key' => $storageAccountKey,
                 'normalized_handle' => $normalizedHandle,
-                'thread_url' => $context['thread_url'] ?? null,
+                'thread_url' => $candidateThreadUrl,
                 'priority' => OutreachBackfillCursor::PRIORITY_INBOX_DISCOVERED,
                 'status' => OutreachBackfillCursor::STATUS_PENDING,
             ]);
@@ -384,8 +398,10 @@ class OutreachBackfillService
         if (! $cursor->linkedin_campaign_recipient_id && ! empty($context['recipient_id'])) {
             $updates['linkedin_campaign_recipient_id'] = (int) $context['recipient_id'];
         }
-        if (! empty($context['thread_url'])) {
-            $updates['thread_url'] = trim((string) $context['thread_url']);
+        if ($candidateThreadUrl !== null) {
+            $updates['thread_url'] = $candidateThreadUrl;
+        } elseif ($cursor->thread_url !== null && ! OutreachBackfillCursor::isValidThreadUrl($platform, $cursor->thread_url)) {
+            $updates['thread_url'] = null;
         }
 
         $cursor->update($updates);

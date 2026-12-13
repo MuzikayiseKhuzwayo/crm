@@ -457,7 +457,10 @@ class OutreachActivityService
                 ?: 'default';
         }
         $reachedThreadStart = (bool) ($context['reached_thread_start'] ?? false);
-        $threadUrl = isset($context['thread_url']) ? trim((string) $context['thread_url']) : null;
+        $rawThreadUrl = isset($context['thread_url']) ? trim((string) $context['thread_url']) : null;
+        $threadUrl = ($rawThreadUrl !== null && $rawThreadUrl !== '' && OutreachBackfillCursor::isValidThreadUrl($platform, $rawThreadUrl))
+            ? $rawThreadUrl
+            : null;
 
         if (! $lead && ! $person) {
             if ($backfillCursorId !== null) {
@@ -515,6 +518,40 @@ class OutreachActivityService
             return $outreachService ??= app(LinkedinOutreachService::class);
         };
 
+        $parsedTimestamps = [];
+        $hasRealTimestamp = [];
+        $lastRealTs = null;
+        foreach ($messages as $idx => $msg) {
+            if (! is_array($msg)) {
+                continue;
+            }
+            $precision = strtolower(trim((string) ($msg['timestamp_precision'] ?? '')));
+            $parsed = $this->parseTimestamp($msg['occurred_at'] ?? null);
+            $isReal = $parsed !== null && $precision !== 'estimated';
+            $hasRealTimestamp[$idx] = $isReal;
+            if ($isReal) {
+                $parsedTimestamps[$idx] = $parsed;
+                $lastRealTs = $parsed->copy();
+            } elseif ($lastRealTs !== null) {
+                $parsedTimestamps[$idx] = $lastRealTs->copy()->addSeconds($idx % 60);
+            }
+        }
+
+        $nextRealTs = null;
+        for ($idx = count($messages) - 1; $idx >= 0; $idx--) {
+            if (! empty($hasRealTimestamp[$idx]) && isset($parsedTimestamps[$idx])) {
+                $nextRealTs = $parsedTimestamps[$idx]->copy();
+            } elseif (! isset($parsedTimestamps[$idx]) && $nextRealTs !== null) {
+                $parsedTimestamps[$idx] = $nextRealTs->copy();
+            }
+        }
+
+        $historicalFallbackTs = $recipient?->last_dm_sent_at
+            ?? $recipient?->connected_at
+            ?? $recipient?->connect_sent_at
+            ?? $recipient?->created_at
+            ?? $lead?->created_at;
+
         foreach ($messages as $idx => $msg) {
             if (! is_array($msg)) {
                 continue;
@@ -532,18 +569,28 @@ class OutreachActivityService
                 : OutreachActivity::TYPE_MESSAGE_SENT;
             $actor = $isInbound ? OutreachActivity::ACTOR_LEAD : OutreachActivity::ACTOR_USER;
 
-            $occurredAt = $this->parseTimestamp($msg['occurred_at'] ?? null) ?? now();
+            $isRealTs = ! empty($hasRealTimestamp[$idx]);
+            if (isset($parsedTimestamps[$idx])) {
+                $occurredAt = $parsedTimestamps[$idx]->copy();
+            } elseif ($isBackfill && $historicalFallbackTs !== null) {
+                $occurredAt = $historicalFallbackTs->copy()->addSeconds($idx % 60);
+            } else {
+                $occurredAt = $this->parseTimestamp($msg['occurred_at'] ?? null) ?? now();
+            }
+
             $currentMinuteKey = $occurredAt->format('Y-m-d H:i');
             if ($isBackfill && $prevMinuteKey !== null && $currentMinuteKey === $prevMinuteKey && $occurredAt->second === 0) {
                 $occurredAt = $occurredAt->copy()->addSeconds($idx % 60);
             }
             $prevMinuteKey = $currentMinuteKey;
 
-            if ($earliestOccurredAt === null || $occurredAt->lt($earliestOccurredAt)) {
-                $earliestOccurredAt = $occurredAt->copy();
-            }
-            if ($latestOccurredAt === null || $occurredAt->gt($latestOccurredAt)) {
-                $latestOccurredAt = $occurredAt->copy();
+            if ($isRealTs) {
+                if ($earliestOccurredAt === null || $occurredAt->lt($earliestOccurredAt)) {
+                    $earliestOccurredAt = $occurredAt->copy();
+                }
+                if ($latestOccurredAt === null || $occurredAt->gt($latestOccurredAt)) {
+                    $latestOccurredAt = $occurredAt->copy();
+                }
             }
 
             $metadata = array_filter([
@@ -907,8 +954,14 @@ class OutreachActivityService
 
         $oldPrecision = $this->precisionRank($existing->metadata['timestamp_precision'] ?? null);
         $newPrecision = $this->precisionRank($metadata['timestamp_precision'] ?? null);
-        if ($newPrecision > $oldPrecision) {
+        $wasIngestedAsNow = $existing->created_at !== null
+            && $existing->occurred_at !== null
+            && abs($existing->created_at->diffInSeconds($existing->occurred_at)) <= 300
+            && $occurredAt->lt($existing->occurred_at->copy()->subMinutes(5));
+
+        if ($newPrecision > $oldPrecision || ($wasIngestedAsNow && $newPrecision >= 2)) {
             $preserveHistoricalParsed = $oldPrecision >= 2
+                && ! $wasIngestedAsNow
                 && $existing->occurred_at !== null
                 && abs($existing->occurred_at->diffInSeconds($occurredAt)) > 86400;
 
@@ -942,7 +995,10 @@ class OutreachActivityService
             Activity::withoutGlobalScope(BelongsToTeamsScope::class)
                 ->where('recordable_type', $existing->getMorphClass())
                 ->where('recordable_id', $existing->id)
-                ->update(['created_at' => $occurredAt]);
+                ->update([
+                    'created_at' => $occurredAt,
+                    'updated_at' => $occurredAt,
+                ]);
         }
 
         return true;
@@ -1002,13 +1058,22 @@ class OutreachActivityService
 
         $contentHash = LinkedinOutreachMessage::computeContentHash($cleaned);
 
-        $exists = LinkedinOutreachMessage::withoutGlobalScope(BelongsToTeamsScope::class)
+        $existing = LinkedinOutreachMessage::withoutGlobalScope(BelongsToTeamsScope::class)
             ->where('linkedin_campaign_recipient_id', $recipient->id)
             ->where('direction', $direction)
             ->where('content_hash', $contentHash)
-            ->exists();
+            ->first();
 
-        if ($exists) {
+        if ($existing) {
+            $wasIngestedAsNow = $existing->created_at !== null
+                && $existing->occurred_at !== null
+                && abs($existing->created_at->diffInSeconds($existing->occurred_at)) <= 300
+                && $occurredAt->lt($existing->occurred_at->copy()->subMinutes(5));
+
+            if ($wasIngestedAsNow) {
+                $existing->update(['occurred_at' => $occurredAt]);
+            }
+
             return;
         }
 

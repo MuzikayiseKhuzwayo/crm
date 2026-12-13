@@ -114,12 +114,29 @@ class OutreachBackfillCursor extends Model
         };
     }
 
+    public static function isValidThreadUrl(?string $platform, ?string $url): bool
+    {
+        $trimmed = trim((string) $url);
+        if ($trimmed === '' || (! str_starts_with($trimmed, 'http://') && ! str_starts_with($trimmed, 'https://'))) {
+            return false;
+        }
+
+        $platform = strtolower(trim((string) $platform)) ?: LinkedinCampaign::PLATFORM_LINKEDIN;
+
+        if ($platform === LinkedinCampaign::PLATFORM_LINKEDIN) {
+            return preg_match('~^https?://(?:[a-z0-9-]+\.)?linkedin\.com/messaging/thread/(?!new(?:[/?#]|$))[^/?#]+~i', $trimmed) === 1;
+        }
+
+        return true;
+    }
+
     /**
      * @return array<string, mixed>
      */
     public function toClaimArray(): array
     {
         $personName = trim((string) ($this->person?->name ?? $this->lead?->person?->name ?? ''));
+        $validThreadUrl = self::isValidThreadUrl($this->platform, $this->thread_url) ? $this->thread_url : null;
 
         return [
             'cursor_id' => $this->id,
@@ -131,7 +148,7 @@ class OutreachBackfillCursor extends Model
             'handle' => $this->normalized_handle,
             'person_name' => $personName !== '' ? $personName : null,
             'profile_url' => $this->resolvedProfileUrl(),
-            'thread_url' => $this->thread_url,
+            'thread_url' => $validThreadUrl,
             'priority' => (int) $this->priority,
             'status' => $this->status,
             'oldest_synced_at' => $this->oldest_synced_at?->toIso8601String(),

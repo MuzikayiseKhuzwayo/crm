@@ -1349,3 +1349,168 @@ test('ChannelConnectorService::enqueueSocialSync re-queues complete and failed c
         ->and($failed->fresh()->last_error)->toBeNull()
         ->and($failed->fresh()->next_retry_at)->not->toBeNull();
 });
+
+test('backfill does not label estimated messages with now() and upgrades them when parsed timestamps arrive', function () {
+    Bus::fake([ProcessInboundOutreachReplyJob::class]);
+
+    $user = bfApiUser(['current_team_id' => 14]);
+    $headers = bfApiHeaders($user);
+
+    $person = Person::create([
+        'team_id' => 14,
+        'first_name' => 'Hist',
+        'last_name' => 'Anchor',
+        'linkedin' => 'https://www.linkedin.com/in/hist-anchor',
+    ]);
+    $lead = Lead::create([
+        'team_id' => 14,
+        'person_id' => $person->id,
+        'lead_status_id' => 1,
+        'title' => 'Hist Anchor',
+        'linkedin' => 'https://www.linkedin.com/in/hist-anchor',
+    ]);
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 14,
+        'name' => 'Hist Anchor Campaign',
+        'platform' => 'linkedin',
+        'account_key' => 'default',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'message_template' => 'Hi'],
+        ],
+    ]);
+    $recipient = LinkedinCampaignRecipient::create([
+        'team_id' => 14,
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $lead->id,
+        'person_id' => $person->id,
+        'platform' => 'linkedin',
+        'profile_url' => 'https://www.linkedin.com/in/hist-anchor',
+        'normalized_handle' => 'hist-anchor',
+        'linkedin_url' => 'https://www.linkedin.com/in/hist-anchor',
+        'normalized_linkedin_slug' => 'hist-anchor',
+        'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+        'current_step' => 2,
+        'connect_sent_at' => Carbon::parse('2026-11-18T09:00:00Z'),
+        'connected_at' => Carbon::parse('2026-11-19T10:00:00Z'),
+        'last_dm_sent_at' => Carbon::parse('2026-11-20T11:00:00Z'),
+    ]);
+
+    $cursor = OutreachBackfillCursor::create([
+        'team_id' => 14,
+        'lead_id' => $lead->id,
+        'person_id' => $person->id,
+        'linkedin_campaign_recipient_id' => $recipient->id,
+        'platform' => 'linkedin',
+        'account_key' => 'default',
+        'normalized_handle' => 'hist-anchor',
+        'status' => OutreachBackfillCursor::STATUS_PENDING,
+    ]);
+
+    // First backfill has estimated timestamp (e.g. scraper fell back to now()) + non-canonical /messaging/thread/new/ URL
+    $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/outreach/activities/sync', [
+            'platform' => 'linkedin',
+            'account_key' => 'default',
+            'mode' => 'backfill',
+            'backfill_cursor_id' => $cursor->id,
+            'reached_thread_start' => true,
+            'conversations' => [
+                [
+                    'recipient_external_id' => $recipient->external_id,
+                    'handle' => 'hist-anchor',
+                    'thread_url' => 'https://www.linkedin.com/messaging/thread/new/?recipientUrns=List%28ACoAA1234567890%29',
+                    'reached_thread_start' => true,
+                    'messages' => [
+                        [
+                            'direction' => 'outbound',
+                            'body' => 'Historical outbound DM from November.',
+                            'occurred_at' => now()->toIso8601String(),
+                            'timestamp_precision' => 'estimated',
+                            'message_index' => 0,
+                        ],
+                    ],
+                ],
+            ],
+        ])
+        ->assertOk();
+
+    $activity = OutreachActivity::withoutGlobalScopes()
+        ->where('linkedin_campaign_recipient_id', $recipient->id)
+        ->firstOrFail();
+
+    expect($activity->occurred_at->toIso8601String())->toBe('2026-11-20T11:00:00+00:00')
+        ->and($activity->thread_url)->toBeNull()
+        ->and($cursor->fresh()->thread_url)->toBeNull()
+        ->and($cursor->fresh()->oldest_synced_at)->toBeNull()
+        ->and($cursor->fresh()->newest_synced_at)->toBeNull();
+
+    // Second backfill with parsed timestamp + canonical thread_url upgrades occurred_at and stores thread_url
+    $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/outreach/activities/sync', [
+            'platform' => 'linkedin',
+            'account_key' => 'default',
+            'mode' => 'backfill',
+            'backfill_cursor_id' => $cursor->id,
+            'reached_thread_start' => true,
+            'conversations' => [
+                [
+                    'recipient_external_id' => $recipient->external_id,
+                    'handle' => 'hist-anchor',
+                    'thread_url' => 'https://www.linkedin.com/messaging/thread/2-canonical-hist-anchor/',
+                    'reached_thread_start' => true,
+                    'messages' => [
+                        [
+                            'direction' => 'outbound',
+                            'body' => 'Historical outbound DM from November.',
+                            'occurred_at' => '2026-11-20T11:05:00Z',
+                            'timestamp_precision' => 'parsed',
+                            'message_index' => 0,
+                        ],
+                    ],
+                ],
+            ],
+        ])
+        ->assertOk();
+
+    expect($activity->fresh()->occurred_at->toIso8601String())->toBe('2026-11-20T11:05:00+00:00')
+        ->and($activity->fresh()->thread_url)->toBe('https://www.linkedin.com/messaging/thread/2-canonical-hist-anchor/')
+        ->and($cursor->fresh()->thread_url)->toBe('https://www.linkedin.com/messaging/thread/2-canonical-hist-anchor/')
+        ->and($cursor->fresh()->oldest_synced_at->toIso8601String())->toBe('2026-11-20T11:05:00+00:00');
+});
+
+test('OutreachBackfillService::markSynced prevents colliding thread_url across different handles and toClaimArray hides non-canonical URLs', function () {
+    $cursorA = OutreachBackfillCursor::create([
+        'team_id' => null,
+        'platform' => 'linkedin',
+        'account_key' => 'default',
+        'normalized_handle' => 'person-a',
+        'thread_url' => 'https://www.linkedin.com/messaging/thread/2-shared-thread/',
+        'status' => OutreachBackfillCursor::STATUS_COMPLETE,
+    ]);
+    $cursorB = OutreachBackfillCursor::create([
+        'team_id' => null,
+        'platform' => 'linkedin',
+        'account_key' => 'default',
+        'normalized_handle' => 'person-b',
+        'thread_url' => 'https://www.linkedin.com/in/person-b/',
+        'status' => OutreachBackfillCursor::STATUS_PENDING,
+    ]);
+
+    expect($cursorB->toClaimArray()['thread_url'])->toBeNull();
+
+    app(OutreachBackfillService::class)->markSynced(
+        null,
+        'linkedin',
+        'default',
+        'person-b',
+        $cursorB->id,
+        Carbon::parse('2026-11-25T10:00:00Z'),
+        Carbon::parse('2026-11-25T10:00:00Z'),
+        1,
+        true,
+        ['thread_url' => 'https://www.linkedin.com/messaging/thread/2-shared-thread/']
+    );
+
+    expect($cursorB->fresh()->thread_url)->toBeNull();
+});
