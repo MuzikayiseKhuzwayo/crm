@@ -24,6 +24,7 @@ use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\ProductController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\PurchaseOrderController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\QuoteController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\TaskController;
+use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\WhopProvisionController;
 
 /*
  * Laravel CRM API routes (v2).
@@ -37,6 +38,14 @@ use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\TaskController;
 Route::post('auth/token', [AuthController::class, 'issueToken'])
     ->middleware('throttle:6,1')
     ->name('laravel-crm.api.v2.auth.token.issue');
+
+// Internal Whop -> Alchemy tenant provisioning endpoints (Bearer secret guarded)
+Route::post('internal/whop/provision', [WhopProvisionController::class, 'provision'])
+    ->middleware('throttle:60,1')
+    ->name('laravel-crm.api.v2.internal.whop.provision');
+Route::post('internal/whop/resend', [WhopProvisionController::class, 'resend'])
+    ->middleware('throttle:10,1')
+    ->name('laravel-crm.api.v2.internal.whop.resend');
 
 // Allow unauthenticated CORS preflight for Chrome extension outreach clients.
 Route::options('linkedin/{any}', fn () => response('', 204))

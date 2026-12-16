@@ -489,4 +489,45 @@ return [
         'webhook_id' => env('PAYPAL_WEBHOOK_ID', ''),
     ],
 
+    'whop' => [
+        'provision_secret' => env('LARAVEL_CRM_WHOP_PROVISION_SECRET', ''),
+        'plans' => [
+            'plan_WTL7ZFV6KtF6C' => [
+                'tier' => 'ignition',
+                'is_test' => true,
+                'max_seats' => 2,
+                'max_mailboxes' => 5,
+                'max_linkedin_seats' => 1,
+            ],
+            'plan_aCkqIRlAT9yZA' => [
+                'tier' => 'ignition',
+                'is_test' => false,
+                'max_seats' => 2,
+                'max_mailboxes' => 5,
+                'max_linkedin_seats' => 1,
+            ],
+            'plan_esCvHybdBPa0P' => [
+                'tier' => 'ignition',
+                'is_test' => false,
+                'max_seats' => 2,
+                'max_mailboxes' => 5,
+                'max_linkedin_seats' => 1,
+            ],
+            'plan_gc19aGxaIXqGL' => [
+                'tier' => 'velocity',
+                'is_test' => false,
+                'max_seats' => 8,
+                'max_mailboxes' => 25,
+                'max_linkedin_seats' => 5,
+            ],
+            'plan_U7KTyIjFjqCGz' => [
+                'tier' => 'velocity',
+                'is_test' => false,
+                'max_seats' => 8,
+                'max_mailboxes' => 25,
+                'max_linkedin_seats' => 5,
+            ],
+        ],
+    ],
+
 ];

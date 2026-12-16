@@ -54,9 +54,15 @@ class SocialAccountHealth extends Model
         return $this->belongsTo(ChannelIdentity::class, 'channel_identity_id');
     }
 
-    public function isProbationActive(): bool
+    public function isProbationActive(?\DateTimeInterface $asOf = null): bool
     {
-        return $this->probation_until !== null && $this->probation_until->isFuture();
+        if ($this->probation_until === null) {
+            return false;
+        }
+
+        return $asOf !== null
+            ? $this->probation_until->greaterThan($asOf)
+            : $this->probation_until->isFuture();
     }
 
     public function isHealthy(): bool

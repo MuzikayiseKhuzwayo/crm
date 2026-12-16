@@ -50,10 +50,16 @@ class ResetPassword extends Component
                 'token' => $this->token,
             ],
             function ($user, string $password) {
-                $user->forceFill([
+                $attributes = [
                     'password' => Hash::make($password),
                     'remember_token' => Str::random(60),
-                ])->save();
+                ];
+
+                if (empty($user->email_verified_at)) {
+                    $attributes['email_verified_at'] = now();
+                }
+
+                $user->forceFill($attributes)->save();
 
                 event(new PasswordReset($user));
             }

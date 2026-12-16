@@ -177,41 +177,47 @@ test('Phase 2: Cross-inbox email warmup sends tagged messages, replies on next c
 
 test('Phase 2: SocialWarmupService advances clean accounts, SocialAccountHealthService auto-enforces probation, and Playbook generates DNS snippets', function () {
     $now = Carbon::parse('2026-12-10 10:00:00', 'UTC');
+    Carbon::setTestNow($now);
 
-    $cleanSocial = SocialAccountHealth::create([
-        'platform' => 'linkedin',
-        'account_key' => 'clean_acct',
-        'score' => 92,
-        'status' => 'healthy',
-        'warmup_enabled' => true,
-        'warmup_stage' => 1,
-        'warmup_started_at' => $now->copy()->subDays(5),
-    ]);
+    try {
+        $cleanSocial = SocialAccountHealth::create([
+            'platform' => 'linkedin',
+            'account_key' => 'clean_acct',
+            'score' => 92,
+            'status' => 'healthy',
+            'warmup_enabled' => true,
+            'warmup_stage' => 1,
+            'warmup_started_at' => $now->copy()->subDays(5),
+        ]);
 
-    $summary = app(SocialWarmupService::class)->tickAll(null, $now);
-    expect($summary['advanced'])->toBe(1);
-    expect($cleanSocial->fresh()->warmup_stage)->toBe(2);
+        $summary = app(SocialWarmupService::class)->tickAll(null, $now);
+        expect($summary['advanced'])->toBe(1);
+        expect($cleanSocial->fresh()->warmup_stage)->toBe(2);
 
-    // Record a severe incident -> probation active -> auto_enforced must flip to true and mode to enforced
-    $tripped = app(SocialAccountHealthService::class)->recordIncident('instagram', 'ig_test', 'rate_limited', null, $now);
-    expect($tripped->isProbationActive())->toBeTrue();
-    expect($tripped->auto_enforced)->toBeTrue();
-    expect($tripped->mode)->toBe(SocialAccountHealth::MODE_ENFORCED);
+        // Record a severe incident -> probation active -> auto_enforced must flip to true and mode to enforced
+        $tripped = app(SocialAccountHealthService::class)->recordIncident('instagram', 'ig_test', 'rate_limited', null, $now);
+        expect($tripped->isProbationActive($now))->toBeTrue();
+        expect($tripped->isProbationActive())->toBeTrue();
+        expect($tripped->auto_enforced)->toBeTrue();
+        expect($tripped->mode)->toBe(SocialAccountHealth::MODE_ENFORCED);
 
-    $domain = EmailDomainHealth::create([
-        'domain' => 'dubstrata.com',
-        'score' => 65,
-        'status' => 'warning',
-        'spf_status' => 'pass',
-        'dkim_status' => 'missing',
-        'dmarc_status' => 'missing',
-        'mx_status' => 'pass',
-    ]);
+        $domain = EmailDomainHealth::create([
+            'domain' => 'dubstrata.com',
+            'score' => 65,
+            'status' => 'warning',
+            'spf_status' => 'pass',
+            'dkim_status' => 'missing',
+            'dmarc_status' => 'missing',
+            'mx_status' => 'pass',
+        ]);
 
-    $playbook = app(ChannelHealthPlaybookService::class);
-    $dnsSnippets = $playbook->dnsRemediationSnippets($domain);
-    expect(count($dnsSnippets))->toBe(2);
-    expect($playbook->socialPlaybook($tripped))->not->toBeEmpty();
+        $playbook = app(ChannelHealthPlaybookService::class);
+        $dnsSnippets = $playbook->dnsRemediationSnippets($domain);
+        expect(count($dnsSnippets))->toBe(2);
+        expect($playbook->socialPlaybook($tripped))->not->toBeEmpty();
+    } finally {
+        Carbon::setTestNow();
+    }
 });
 
 test('Phase 3: Portable Identity Proof returns 404 when disabled and valid HMAC-SHA256 signed JSON & HTML card when enabled', function () {

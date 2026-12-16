@@ -2156,5 +2156,38 @@ class TestSchema
                 );
             });
         }
+
+        if (! Schema::hasTable('password_reset_tokens')) {
+            Schema::create('password_reset_tokens', function (Blueprint $table) {
+                $table->string('email')->primary();
+                $table->string('token');
+                $table->timestamp('created_at')->nullable();
+            });
+        }
+
+        if (! Schema::hasTable($prefix.'team_subscriptions')) {
+            Schema::create($prefix.'team_subscriptions', function (Blueprint $table) {
+                $table->bigIncrements('id');
+                $table->string('external_id')->unique();
+                $table->unsignedBigInteger('team_id')->nullable()->index();
+                $table->unsignedBigInteger('user_id')->nullable()->index();
+                $table->string('provider', 32)->default('whop')->index();
+                $table->string('whop_membership_id', 128)->nullable()->unique();
+                $table->string('whop_user_id', 128)->nullable()->index();
+                $table->string('whop_plan_id', 128)->nullable()->index();
+                $table->string('tier', 32)->default('ignition')->index();
+                $table->string('status', 32)->default('active')->index();
+                $table->boolean('is_test')->default(false);
+                $table->unsignedInteger('max_seats')->nullable();
+                $table->unsignedInteger('max_mailboxes')->nullable();
+                $table->unsignedInteger('max_linkedin_seats')->nullable();
+                $table->string('email', 255)->index();
+                $table->timestamp('activated_at')->nullable();
+                $table->timestamp('cancelled_at')->nullable();
+                $table->json('raw_payload')->nullable();
+                $table->timestamps();
+                $table->softDeletes();
+            });
+        }
     }
 }
