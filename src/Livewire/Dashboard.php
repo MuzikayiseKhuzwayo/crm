@@ -474,8 +474,15 @@ class Dashboard extends Component
         }
 
         // Use PHP-side grouping for reliable results across MySQL versions
-        $records = $query->whereBetween($dateColumn, [$start, $end])
+        $columns = $sumColumn === null ? [$dateColumn] : [$dateColumn, $sumColumn];
+
+        // Charts only need their date and (optionally) aggregate value. Avoid
+        // hydrating full Eloquent models here; CRM models may decrypt many
+        // attributes on every row, which makes dashboard chart loads costly.
+        $records = $query->select($columns)
+            ->whereBetween($dateColumn, [$start, $end])
             ->orderBy($dateColumn)
+            ->toBase()
             ->get();
 
         $grouped = [];

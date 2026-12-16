@@ -10,6 +10,7 @@ use VentureDrake\LaravelCrm\Models\Role;
 use VentureDrake\LaravelCrm\Traits\HasCrmAccess;
 use VentureDrake\LaravelCrm\Traits\HasCrmActivities;
 use VentureDrake\LaravelCrm\Traits\HasCrmTeams;
+use VentureDrake\LaravelCrm\Traits\SendsCrmPasswordReset;
 
 class User extends Authenticatable
 {
@@ -19,6 +20,7 @@ class User extends Authenticatable
     use HasCrmTeams;
     use HasFactory;
     use Notifiable;
+    use SendsCrmPasswordReset;
 
     protected $table = 'users';
 

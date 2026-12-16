@@ -527,23 +527,26 @@ class LinkedinOutreachService
             $prefix = config('laravel-crm.db_table_prefix', 'crm_');
             $tasksTable = $prefix.'tasks';
             $recipientsTable = $prefix.'linkedin_campaign_recipients';
-            $candidatesQuery->orderByRaw(
-                "CASE WHEN EXISTS (
-                    SELECT 1 FROM {$tasksTable} t
-                    WHERE t.deleted_at IS NULL
-                      AND t.completed_at IS NULL
-                      AND t.due_at IS NOT NULL
-                      AND t.due_at < ?
-                      AND (
-                          (t.taskable_type = ? AND {$recipientsTable}.lead_id IS NOT NULL AND t.taskable_id = {$recipientsTable}.lead_id)
-                          OR (t.taskable_type = ? AND {$recipientsTable}.person_id IS NOT NULL AND t.taskable_id = {$recipientsTable}.person_id)
-                      )
-                ) THEN 0 ELSE 1 END",
-                [$now->toDateTimeString(), Lead::class, Person::class]
-            );
 
+            // Always prefer fresh (attempt_count = 0) leads ahead of retrying leads so
+            // repeated transient/lease failures—even on leads with overdue CRM tasks—cannot
+            // starve untouched prospects in the same campaign priority tier.
             $candidatesQuery
                 ->orderByRaw('CASE WHEN attempt_count = 0 THEN 0 ELSE 1 END')
+                ->orderByRaw(
+                    "CASE WHEN EXISTS (
+                        SELECT 1 FROM {$tasksTable} t
+                        WHERE t.deleted_at IS NULL
+                          AND t.completed_at IS NULL
+                          AND t.due_at IS NOT NULL
+                          AND t.due_at < ?
+                          AND (
+                              (t.taskable_type = ? AND {$recipientsTable}.lead_id IS NOT NULL AND t.taskable_id = {$recipientsTable}.lead_id)
+                              OR (t.taskable_type = ? AND {$recipientsTable}.person_id IS NOT NULL AND t.taskable_id = {$recipientsTable}.person_id)
+                          )
+                    ) THEN 0 ELSE 1 END",
+                    [$now->toDateTimeString(), Lead::class, Person::class]
+                )
                 ->orderByRaw("CASE status WHEN 'in_sequence' THEN 1 WHEN 'connected' THEN 2 WHEN 'queued' THEN 3 ELSE 4 END")
                 ->orderByRaw('CASE WHEN next_action_at IS NULL THEN 1 ELSE 0 END')
                 ->orderBy('next_action_at', 'asc')
@@ -2668,13 +2671,60 @@ class LinkedinOutreachService
             ->get();
 
         foreach ($expired as $recipient) {
-            $recipient->update([
-                'status' => $this->resolveReclaimStatus($recipient),
+            $clearLease = [
                 'lease_token' => null,
                 'leased_at' => null,
                 'lease_expires_at' => null,
                 'worker_id' => null,
-            ]);
+            ];
+
+            $isReplyDraftLease = ! empty(($recipient->metadata ?? [])['pending_reply_draft_id']);
+            if ($isReplyDraftLease) {
+                $recipient->update(array_merge($clearLease, [
+                    'status' => $this->resolveReclaimStatus($recipient),
+                ]));
+
+                continue;
+            }
+
+            $attempts = (int) $recipient->attempt_count + 1;
+            if ($attempts >= self::MAX_TRANSIENT_ATTEMPTS) {
+                $errorMessage = 'Task lease expired repeatedly before the worker reported an outcome.';
+
+                $recipient->update(array_merge($clearLease, [
+                    'status' => LinkedinCampaignRecipient::STATUS_FAILED,
+                    'attempt_count' => $attempts,
+                    'next_action_at' => null,
+                    'last_error_code' => 'lease_expired',
+                    'last_error_message' => $errorMessage,
+                ]));
+
+                $campaign = $this->resolveCampaign($recipient);
+                $campaign->increment('failed_count');
+
+                LinkedinOutreachEvent::create([
+                    'team_id' => $recipient->team_id ?? $campaign->team_id,
+                    'linkedin_campaign_id' => $campaign->id,
+                    'linkedin_campaign_recipient_id' => $recipient->id,
+                    'platform' => $campaign->effectivePlatform(),
+                    'account_key' => $campaign->effectiveAccountKey(),
+                    'action' => LinkedinOutreachEvent::ACTION_FAILED,
+                    'step' => (int) $recipient->current_step + 1,
+                    'payload' => [
+                        'error_code' => 'lease_expired',
+                        'message' => $errorMessage,
+                        'attempts' => $attempts,
+                    ],
+                    'occurred_at' => $now,
+                ]);
+            } else {
+                $recipient->update(array_merge($clearLease, [
+                    'status' => $this->resolveReclaimStatus($recipient),
+                    'attempt_count' => $attempts,
+                    'last_error_code' => 'lease_expired',
+                    'last_error_message' => 'Task lease expired before the worker reported an outcome.',
+                ]));
+            }
         }
 
         return $expired->count();

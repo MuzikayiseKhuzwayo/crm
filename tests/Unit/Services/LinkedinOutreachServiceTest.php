@@ -15,6 +15,7 @@ use VentureDrake\LaravelCrm\Models\OutreachActivity;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\Pipeline;
 use VentureDrake\LaravelCrm\Models\PipelineStage;
+use VentureDrake\LaravelCrm\Models\Task;
 use VentureDrake\LaravelCrm\Services\LinkedinOutreachService;
 use VentureDrake\LaravelCrm\Services\OutreachActivityService;
 
@@ -3185,6 +3186,186 @@ test('completeTask and failTask step_already_sent infer step-1 connect note from
         $rFail->refresh();
         expect($rFail->current_step)->toBe(2)
             ->and($rFail->status)->toBe(LinkedinCampaignRecipient::STATUS_IN_SEQUENCE);
+    } finally {
+        Carbon::setTestNow();
+    }
+});
+
+test('reclaimExpiredLeases increments attempt_count, serves fresh leads first, and fails after max transient attempts', function () {
+    $now = Carbon::parse('2026-12-16 10:00:00', 'Africa/Johannesburg')->utc();
+    Carbon::setTestNow($now);
+
+    try {
+        $service = new LinkedinOutreachService;
+
+        $connectTemplate = LinkedinTemplate::create([
+            'team_id' => 1,
+            'name' => 'Lease Connect',
+            'type' => LinkedinTemplate::TYPE_CONNECT_NOTE,
+            'body' => 'Hi {{first_name}}, would love to connect.',
+        ]);
+
+        $campaign = LinkedinCampaign::create([
+            'team_id' => 1,
+            'name' => 'Stale Lease Protection',
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'account_key' => 'techfusion_automata',
+            'status' => LinkedinCampaign::STATUS_ACTIVE,
+            'min_delay_seconds' => 0,
+            'max_delay_seconds' => 0,
+            'timezone' => 'Africa/Johannesburg',
+            'active_days' => [1, 2, 3, 4, 5, 6, 7],
+            'active_start_hour' => 0,
+            'active_end_hour' => 23,
+            'sequence_steps' => [
+                ['step' => 1, 'action' => 'connect', 'template_id' => $connectTemplate->id, 'delay_hours' => 0],
+            ],
+        ]);
+
+        $staleRecipient = LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'linkedin_url' => 'https://www.linkedin.com/in/stale-lease-lead/',
+            'normalized_linkedin_slug' => 'stale-lease-lead',
+            'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+            'current_step' => 0,
+            'attempt_count' => 0,
+            'next_action_at' => $now->copy()->subHours(2),
+            'lease_token' => 'expired-tok-1',
+            'leased_at' => $now->copy()->subMinutes(10),
+            'lease_expires_at' => $now->copy()->subMinute(),
+            'worker_id' => 'crashed-worker',
+        ]);
+
+        $freshRecipient = LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'linkedin_url' => 'https://www.linkedin.com/in/fresh-queued-lead/',
+            'normalized_linkedin_slug' => 'fresh-queued-lead',
+            'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+            'current_step' => 0,
+            'attempt_count' => 0,
+            'next_action_at' => $now->copy()->subMinute(),
+        ]);
+
+        // Reclaiming the expired lease bumps attempt_count to 1, so the fresh lead is claimed first.
+        $firstClaim = $service->claimNextTask(1, 'worker-2', 300, null, 'techfusion_automata', ['linkedin']);
+        expect($firstClaim)->not->toBeNull()
+            ->and($firstClaim['recipient_external_id'])->toBe($freshRecipient->external_id);
+
+        $staleRecipient->refresh();
+        expect($staleRecipient->status)->toBe(LinkedinCampaignRecipient::STATUS_QUEUED)
+            ->and($staleRecipient->attempt_count)->toBe(1)
+            ->and($staleRecipient->last_error_code)->toBe('lease_expired')
+            ->and($staleRecipient->lease_token)->toBeNull();
+
+        // Simulate 2 more expired leases on the same poison recipient -> reaches MAX_TRANSIENT_ATTEMPTS (3) and fails.
+        $staleRecipient->update([
+            'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+            'attempt_count' => 2,
+            'lease_token' => 'expired-tok-3',
+            'leased_at' => $now->copy()->subMinutes(10),
+            'lease_expires_at' => $now->copy()->subMinute(),
+            'worker_id' => 'crashed-worker',
+        ]);
+
+        $reclaimed = $service->reclaimTeamExpiredLeases(1, $now);
+        expect($reclaimed)->toBe(1);
+
+        $staleRecipient->refresh();
+        $campaign->refresh();
+        expect($staleRecipient->status)->toBe(LinkedinCampaignRecipient::STATUS_FAILED)
+            ->and($staleRecipient->attempt_count)->toBe(3)
+            ->and($staleRecipient->next_action_at)->toBeNull()
+            ->and($staleRecipient->last_error_code)->toBe('lease_expired')
+            ->and($campaign->failed_count)->toBe(1);
+
+        $failedEvent = LinkedinOutreachEvent::where('linkedin_campaign_recipient_id', $staleRecipient->id)
+            ->where('action', LinkedinOutreachEvent::ACTION_FAILED)
+            ->first();
+        expect($failedEvent)->not->toBeNull()
+            ->and($failedEvent->payload['error_code'] ?? null)->toBe('lease_expired');
+    } finally {
+        Carbon::setTestNow();
+    }
+});
+
+test('claimNextTask prioritizes fresh queued leads ahead of retrying leads even when the retrying lead has an overdue task', function () {
+    $now = Carbon::parse('2026-12-16 10:00:00', 'Africa/Johannesburg')->utc();
+    Carbon::setTestNow($now);
+
+    try {
+        $service = new LinkedinOutreachService;
+
+        $connectTemplate = LinkedinTemplate::create([
+            'team_id' => 1,
+            'name' => 'Fresh First Connect',
+            'type' => LinkedinTemplate::TYPE_CONNECT_NOTE,
+            'body' => 'Hi {{first_name}}, would love to connect.',
+        ]);
+
+        $campaign = LinkedinCampaign::create([
+            'team_id' => 1,
+            'name' => 'Retry vs Fresh Ordering',
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'account_key' => 'techfusion_automata',
+            'status' => LinkedinCampaign::STATUS_ACTIVE,
+            'min_delay_seconds' => 0,
+            'max_delay_seconds' => 0,
+            'timezone' => 'Africa/Johannesburg',
+            'active_days' => [1, 2, 3, 4, 5, 6, 7],
+            'active_start_hour' => 0,
+            'active_end_hour' => 23,
+            'sequence_steps' => [
+                ['step' => 1, 'action' => 'connect', 'template_id' => $connectTemplate->id, 'delay_hours' => 0],
+            ],
+        ]);
+
+        $retryingLead = Lead::create([
+            'team_id' => 1,
+            'title' => 'Retrying Overdue Lead',
+            'linkedin' => 'https://www.linkedin.com/in/retrying-overdue-lead/',
+        ]);
+
+        Task::create([
+            'team_id' => 1,
+            'name' => 'Overdue follow-up',
+            'taskable_type' => Lead::class,
+            'taskable_id' => $retryingLead->id,
+            'due_at' => $now->copy()->subDays(2),
+        ]);
+
+        $retryingRecipient = LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'lead_id' => $retryingLead->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'linkedin_url' => 'https://www.linkedin.com/in/retrying-overdue-lead/',
+            'normalized_linkedin_slug' => 'retrying-overdue-lead',
+            'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+            'current_step' => 0,
+            'attempt_count' => 1,
+            'last_error_code' => 'transient_dom_error',
+            'next_action_at' => $now->copy()->subHours(3),
+        ]);
+
+        $freshRecipient = LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'linkedin_url' => 'https://www.linkedin.com/in/fresh-lead-no-task/',
+            'normalized_linkedin_slug' => 'fresh-lead-no-task',
+            'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+            'current_step' => 0,
+            'attempt_count' => 0,
+            'next_action_at' => $now->copy()->subMinute(),
+        ]);
+
+        $claimed = $service->claimNextTask(1, 'worker-1', 300, null, 'techfusion_automata', ['linkedin']);
+        expect($claimed)->not->toBeNull()
+            ->and($claimed['recipient_external_id'])->toBe($freshRecipient->external_id);
     } finally {
         Carbon::setTestNow();
     }
