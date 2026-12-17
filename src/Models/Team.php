@@ -2,9 +2,11 @@
 
 namespace VentureDrake\LaravelCrm\Models;
 
-use App\User;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Schema;
 use VentureDrake\LaravelCrm\Traits\BelongsToTeams;
 
 class Team extends Model
@@ -28,9 +30,28 @@ class Team extends Model
         'name', 'user_id', 'personal_team',
     ];
 
-    public function userCreated()
+    protected function resolveUserModel(): string
     {
-        return $this->belongsTo(User::class, 'user_id');
+        $configured = config('auth.providers.users.model');
+        if (is_string($configured) && class_exists($configured)) {
+            return $configured;
+        }
+
+        if (class_exists(\App\Models\User::class)) {
+            return \App\Models\User::class;
+        }
+
+        return \App\User::class;
+    }
+
+    public function userCreated(): BelongsTo
+    {
+        return $this->belongsTo($this->resolveUserModel(), 'user_id');
+    }
+
+    public function owner(): BelongsTo
+    {
+        return $this->userCreated();
     }
 
     /**
@@ -40,6 +61,34 @@ class Team extends Model
      */
     public function users()
     {
-        return $this->belongsToMany(User::class, 'crm_team_user', 'crm_team_id', 'user_id');
+        return $this->belongsToMany($this->resolveUserModel(), 'crm_team_user', 'crm_team_id', 'user_id');
+    }
+
+    /**
+     * Get all users that belong to or own this team (Jetstream-compatible contract).
+     *
+     * @return Collection<int, \Illuminate\Foundation\Auth\User>
+     */
+    public function allUsers(): Collection
+    {
+        $userModel = $this->resolveUserModel();
+        $members = collect();
+
+        if (Schema::hasTable('crm_team_user')) {
+            $members = $members->merge($this->users()->get());
+        }
+
+        if ($this->user_id && ($owner = $this->userCreated()->first())) {
+            $members->push($owner);
+        }
+
+        $userTable = (new $userModel)->getTable();
+        if (Schema::hasColumn($userTable, 'current_team_id')) {
+            $members = $members->merge(
+                $userModel::query()->where('current_team_id', $this->getKey())->get()
+            );
+        }
+
+        return $members->filter()->unique('id')->values();
     }
 }

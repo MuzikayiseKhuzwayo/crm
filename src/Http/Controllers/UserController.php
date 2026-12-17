@@ -66,6 +66,17 @@ class UserController extends Controller
      */
     public function store(StoreUserRequest $request)
     {
+        $seatUsage = app(\VentureDrake\LaravelCrm\Services\PlanEntitlementService::class)->seatUsage($request->user());
+        if (! $seatUsage['allowed']) {
+            if ($request->expectsJson()) {
+                abort(403, (string) $seatUsage['reason']);
+            }
+
+            flash((string) $seatUsage['reason'])->error()->important();
+
+            return redirect()->back()->withInput()->withErrors(['seat_limit' => (string) $seatUsage['reason']]);
+        }
+
         // Resolve and vet the role *before* the user row is written. StoreUserRequest
         // already rejects an unassignable role, so this is belt-and-braces for any
         // caller that skips the form request -- but it has to abort before the

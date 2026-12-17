@@ -235,6 +235,13 @@ class EmailAccountIndex extends Component
             $this->authorize('update', $existing);
         } else {
             $this->authorize('create', EmailAccount::class);
+
+            $mailboxUsage = app(\VentureDrake\LaravelCrm\Services\PlanEntitlementService::class)->mailboxUsage();
+            if (! $mailboxUsage['allowed']) {
+                $this->error((string) $mailboxUsage['reason']);
+
+                return;
+            }
         }
 
         $this->validate();

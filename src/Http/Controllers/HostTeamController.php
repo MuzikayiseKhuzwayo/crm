@@ -8,21 +8,40 @@ use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\Schema;
 use Spatie\Permission\PermissionRegistrar;
+use VentureDrake\LaravelCrm\Services\PlanEntitlementService;
 
 class HostTeamController extends Controller
 {
-    public function create()
+    public function create(Request $request, PlanEntitlementService $entitlements)
     {
-        return view('laravel-crm::host-teams.create');
+        $user = $request->user();
+
+        return view('laravel-crm::host-teams.create', [
+            'enterpriseUsage' => $entitlements->enterpriseUsage($user),
+            'checkoutUrls' => $entitlements->checkoutUrls($user),
+        ]);
     }
 
-    public function store(Request $request): RedirectResponse
+    public function store(Request $request, PlanEntitlementService $entitlements): RedirectResponse
     {
+        $user = $request->user();
+        $usage = $entitlements->enterpriseUsage($user);
+
+        if (! $usage['allowed']) {
+            if ($request->expectsJson()) {
+                abort(403, (string) $usage['reason']);
+            }
+
+            return redirect()
+                ->route('laravel-crm.host-teams.create')
+                ->withInput()
+                ->withErrors(['enterprise_limit' => (string) $usage['reason']]);
+        }
+
         $data = $request->validate([
             'name' => ['required', 'string', 'max:255'],
         ]);
 
-        $user = $request->user();
         $teamClass = $this->resolveHostTeamModel($user);
 
         if (! $teamClass) {
@@ -39,6 +58,8 @@ class HostTeamController extends Controller
             }
             $team = $teamClass::create($attributes);
         }
+
+        $entitlements->inheritOwnerSubscription($user, (int) $team->id);
 
         if (method_exists($user, 'switchTeam')) {
             $user->switchTeam($team);

@@ -26,9 +26,12 @@
             @if(! ($hideNav ?? false))
             <x-mary-nav sticky full-width>
                 <x-slot:brand>
-                    <a href="{{ url('/') }}" class="navbar-brand">
-                        <img src="{{ asset('vendor/laravel-crm/img/laravel-crm-logo.png') }}" width="215" class="block dark:hidden" />
-                        <img src="{{ asset('vendor/laravel-crm/img/laravel-crm-dark-logo.png') }}" width="215" class="hidden dark:inline" />
+                    <a href="{{ url('/') }}" class="navbar-brand inline-flex items-center gap-2.5 text-xl font-bold tracking-tight text-base-content">
+                        <img src="{{ asset('vendor/laravel-crm/img/alchemy-logo.png') }}" alt="Alchemy" width="32" height="32" class="h-8 w-8 rounded-lg object-contain shrink-0" />
+                        <span class="leading-none">
+                            <span class="block">Alchemy</span>
+                            <span class="block text-[10px] font-medium uppercase tracking-widest text-base-content/60">Techfusion Automata</span>
+                        </span>
                     </a>
                 </x-slot:brand>
 

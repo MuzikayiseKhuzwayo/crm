@@ -40,10 +40,22 @@ class LinkedinCampaignCreate extends Component
 
         $this->validate();
 
+        $accountKey = trim($this->account_key) ?: 'default';
+        if (strtolower((string) $this->platform) === 'linkedin') {
+            $linkedinUsage = app(\VentureDrake\LaravelCrm\Services\PlanEntitlementService::class)
+                ->canUseLinkedinAccountKey($accountKey);
+
+            if (! $linkedinUsage['allowed']) {
+                $this->error((string) $linkedinUsage['reason']);
+
+                return;
+            }
+        }
+
         $campaign = LinkedinCampaign::create([
             'name' => $this->name,
             'platform' => $this->platform,
-            'account_key' => trim($this->account_key) ?: 'default',
+            'account_key' => $accountKey,
             'email_account_id' => $this->rotation_enabled ? null : $this->email_account_id,
             'rotation_enabled' => $this->rotation_enabled,
             'brand_persona' => trim($this->brand_persona) !== '' ? trim($this->brand_persona) : null,

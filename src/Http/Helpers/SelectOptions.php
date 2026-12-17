@@ -36,11 +36,19 @@ function users($null = true)
     $users = [];
 
     if (config('laravel-crm.teams')) {
-        if (auth()->user()->currentTeam) {
-            $users = auth()->user()->currentTeam->allUsers();
+        $currentTeam = auth()->user()?->currentTeam;
+        if ($currentTeam) {
+            if (method_exists($currentTeam, 'allUsers')) {
+                $users = $currentTeam->allUsers();
+            } elseif (isset($currentTeam->id) && ($resolvedTeam = \VentureDrake\LaravelCrm\Models\Team::withoutGlobalScopes()->find($currentTeam->id))) {
+                $users = $resolvedTeam->allUsers();
+            } else {
+                $users = $currentTeam->users ?? collect();
+            }
         }
     } else {
-        $users = User::all();
+        $userModel = config('auth.providers.users.model', \App\Models\User::class);
+        $users = class_exists($userModel) ? $userModel::all() : User::all();
     }
 
     foreach ($users as $item) {

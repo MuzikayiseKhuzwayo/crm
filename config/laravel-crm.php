@@ -513,6 +513,18 @@ return [
 
     'whop' => [
         'provision_secret' => env('LARAVEL_CRM_WHOP_PROVISION_SECRET', ''),
+        'checkout_urls' => [
+            'velocity_upgrade' => env('LARAVEL_CRM_WHOP_VELOCITY_URL', 'https://whop.com/checkout/plan_gc19aGxaIXqGL'),
+            'enterprise_addon' => env('LARAVEL_CRM_WHOP_ENTERPRISE_ADDON_URL', ''),
+            'seat_addon' => env('LARAVEL_CRM_WHOP_SEAT_ADDON_URL', ''),
+        ],
+        'enterprise_addon_plan_id' => env('LARAVEL_CRM_WHOP_ENTERPRISE_ADDON_PLAN_ID', ''),
+        'seat_addon_plan_id' => env('LARAVEL_CRM_WHOP_SEAT_ADDON_PLAN_ID', ''),
+        'addons' => [
+            // Map additional Whop plan IDs to add-on packs:
+            // 'plan_xxx' => ['type' => 'enterprise_slot', 'quantity' => 1],
+            // 'plan_yyy' => ['type' => 'seat_pack', 'quantity' => 2],
+        ],
         'plans' => [
             'plan_WTL7ZFV6KtF6C' => [
                 'tier' => 'ignition',

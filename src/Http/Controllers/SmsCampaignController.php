@@ -17,6 +17,13 @@ class SmsCampaignController extends Controller
     {
         $this->authorize('create', SmsCampaign::class);
 
+        $smsAccess = app(\VentureDrake\LaravelCrm\Services\PlanEntitlementService::class)->canUseSmsWhatsapp();
+        if (! $smsAccess['allowed']) {
+            flash((string) $smsAccess['reason'])->error()->important();
+
+            return redirect()->route('laravel-crm.sms-campaigns.index');
+        }
+
         return view('laravel-crm::sms-campaigns.create');
     }
 

@@ -454,6 +454,11 @@ class OutreachAssetPortalController extends Controller
 
     protected function brandLogoPath(): string
     {
+        $alchemyLogo = dirname(__DIR__, 4).'/resources/assets/alchemy-logo.png';
+        if (is_file($alchemyLogo)) {
+            return $alchemyLogo;
+        }
+
         return dirname(__DIR__, 4).'/resources/assets/techfusion_automata_logo.png';
     }
 

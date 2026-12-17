@@ -46,7 +46,7 @@
                 <x-mary-icon name="o-bars-3" class="cursor-pointer" />
             </label>
             <a class="navbar-brand inline-flex items-center gap-2.5 text-xl font-bold tracking-tight text-base-content" href="{{ url(route('laravel-crm.dashboard')) }}">
-                <span class="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-content text-sm font-black">A</span>
+                <img src="{{ asset('vendor/laravel-crm/img/alchemy-logo.png') }}" alt="Alchemy" width="32" height="32" class="h-8 w-8 rounded-lg object-contain shrink-0" />
                 <span class="leading-none">
                     <span class="block">Alchemy</span>
                     <span class="block text-[10px] font-medium uppercase tracking-widest text-base-content/60">Techfusion Automata</span>

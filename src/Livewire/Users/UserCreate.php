@@ -10,6 +10,7 @@ use Livewire\Component;
 use VentureDrake\LaravelCrm\Http\Rules\AssignableRole;
 use VentureDrake\LaravelCrm\Livewire\Users\Traits\HasUserCommon;
 use VentureDrake\LaravelCrm\Models\Role;
+use VentureDrake\LaravelCrm\Services\PlanEntitlementService;
 
 class UserCreate extends Component
 {
@@ -39,6 +40,13 @@ class UserCreate extends Component
     public function save()
     {
         $this->authorize('create', User::class);
+
+        $seatUsage = app(PlanEntitlementService::class)->seatUsage();
+        if (! $seatUsage['allowed']) {
+            $this->error((string) $seatUsage['reason']);
+
+            return;
+        }
 
         $this->validate();
 

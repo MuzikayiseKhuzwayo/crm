@@ -24,7 +24,7 @@
         <div class="min-h-screen flex flex-col justify-center items-center p-4">
             <div class="mb-6">
                 <a href="{{ route('laravel-crm.login') }}" class="inline-flex items-center gap-3 text-2xl font-bold tracking-tight text-base-content">
-                    <span class="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-primary text-primary-content text-lg font-black">A</span>
+                    <img src="{{ asset('vendor/laravel-crm/img/alchemy-logo.png') }}" alt="Alchemy" width="40" height="40" class="h-10 w-10 rounded-xl object-contain shrink-0" />
                     <span class="leading-none">
                         <span class="block">Alchemy</span>
                         <span class="block text-[11px] font-medium uppercase tracking-widest text-base-content/60">Techfusion Automata</span>

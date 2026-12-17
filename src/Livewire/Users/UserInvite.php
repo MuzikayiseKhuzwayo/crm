@@ -11,6 +11,7 @@ use Mary\Traits\Toast;
 use VentureDrake\LaravelCrm\Models\Role;
 use VentureDrake\LaravelCrm\Models\UserInvitation;
 use VentureDrake\LaravelCrm\Notifications\UserInvitationNotification;
+use VentureDrake\LaravelCrm\Services\PlanEntitlementService;
 
 class UserInvite extends Component
 {
@@ -94,6 +95,13 @@ class UserInvite extends Component
     public function save()
     {
         $this->authorize('create', User::class);
+
+        $seatUsage = app(PlanEntitlementService::class)->seatUsage();
+        if (! $seatUsage['allowed']) {
+            $this->error((string) $seatUsage['reason']);
+
+            return null;
+        }
 
         $data = $this->validate();
 

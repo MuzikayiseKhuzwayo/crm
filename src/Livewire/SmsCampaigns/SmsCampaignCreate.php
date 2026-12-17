@@ -91,6 +91,13 @@ class SmsCampaignCreate extends Component
     {
         $this->authorize('create', SmsCampaign::class);
 
+        $smsAccess = app(\VentureDrake\LaravelCrm\Services\PlanEntitlementService::class)->canUseSmsWhatsapp();
+        if (! $smsAccess['allowed']) {
+            $this->error((string) $smsAccess['reason']);
+
+            return;
+        }
+
         $this->validate();
 
         $campaign = $service->create([

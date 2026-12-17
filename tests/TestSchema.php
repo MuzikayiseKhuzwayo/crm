@@ -2181,6 +2181,8 @@ class TestSchema
                 $table->unsignedInteger('max_seats')->nullable();
                 $table->unsignedInteger('max_mailboxes')->nullable();
                 $table->unsignedInteger('max_linkedin_seats')->nullable();
+                $table->unsignedInteger('extra_seats')->default(0);
+                $table->unsignedInteger('extra_enterprise_slots')->default(0);
                 $table->string('email', 255)->index();
                 $table->timestamp('activated_at')->nullable();
                 $table->timestamp('cancelled_at')->nullable();

@@ -17,6 +17,8 @@ class TeamSubscription extends Model
         'max_seats' => 'integer',
         'max_mailboxes' => 'integer',
         'max_linkedin_seats' => 'integer',
+        'extra_seats' => 'integer',
+        'extra_enterprise_slots' => 'integer',
         'activated_at' => 'datetime',
         'cancelled_at' => 'datetime',
         'raw_payload' => 'array',
@@ -32,8 +34,49 @@ class TeamSubscription extends Model
         return $this->status === 'active';
     }
 
+    public function isUnlimitedTier(): bool
+    {
+        return $this->tier === 'scale';
+    }
+
     public function allowsSmsWhatsapp(): bool
     {
         return in_array($this->tier, ['velocity', 'scale'], true);
+    }
+
+    public function effectiveMaxSeats(): ?int
+    {
+        if ($this->isUnlimitedTier() || $this->max_seats === null) {
+            return null;
+        }
+
+        return $this->max_seats + max(0, (int) ($this->extra_seats ?? 0));
+    }
+
+    public function effectiveMaxMailboxes(): ?int
+    {
+        if ($this->isUnlimitedTier() || $this->max_mailboxes === null) {
+            return null;
+        }
+
+        return $this->max_mailboxes;
+    }
+
+    public function effectiveMaxLinkedinSeats(): ?int
+    {
+        if ($this->isUnlimitedTier() || $this->max_linkedin_seats === null) {
+            return null;
+        }
+
+        return $this->max_linkedin_seats;
+    }
+
+    public function effectiveMaxEnterprises(): ?int
+    {
+        if ($this->isUnlimitedTier()) {
+            return null;
+        }
+
+        return 1 + max(0, (int) ($this->extra_enterprise_slots ?? 0));
     }
 }
