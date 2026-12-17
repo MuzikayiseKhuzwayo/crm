@@ -7,10 +7,12 @@ use Illuminate\Support\Str;
 use Livewire\Component;
 use Livewire\WithFileUploads;
 use Mary\Traits\Toast;
+use VentureDrake\LaravelCrm\Models\Opportunity;
 use VentureDrake\LaravelCrm\Models\SocialAccountHealth;
 use VentureDrake\LaravelCrm\Models\WorkspaceProfile;
 use VentureDrake\LaravelCrm\Services\Onboarding\DomainCrawlService;
 use VentureDrake\LaravelCrm\Services\Onboarding\IcpProfileService;
+use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityDiscoveryService;
 
 class OnboardingWizard extends Component
 {
@@ -179,13 +181,31 @@ class OnboardingWizard extends Component
             'onboarding_step' => 4,
         ]);
 
+        // Discover real high-intent opportunities immediately so Step 4 shows live data.
+        try {
+            if (Schema::hasTable((new Opportunity)->getTable())) {
+                app(OpportunityDiscoveryService::class)->discoverForWorkspace($profile->fresh(), null, 3);
+            }
+        } catch (\Throwable) {
+            // Non-blocking if discovery provider is temporarily unavailable.
+        }
+
         $this->step = 4;
-        $this->success('Social channels saved and reputation baseline initialized.');
+        $this->success('Social channels saved and live opportunities discovered.');
+    }
+
+    public function refreshLiveOpportunities(): void
+    {
+        $profile = $this->profile();
+        if (Schema::hasTable((new Opportunity)->getTable())) {
+            $found = app(OpportunityDiscoveryService::class)->discoverForWorkspace($profile, null, 4);
+            $this->success("Refreshed {$found->count()} live opportunities.");
+        }
     }
 
     public function setWalkthroughStop(int $index): void
     {
-        $this->walkthroughStop = max(0, min(4, $index));
+        $this->walkthroughStop = max(0, min(5, $index));
     }
 
     public function finishOnboarding(): void
@@ -219,47 +239,60 @@ class OnboardingWizard extends Component
     public function render()
     {
         $profile = $this->profile();
-        $icp = is_array($profile->icp_structured_json) ? $profile->icp_structured_json : [];
-        $keywords = array_slice((array) ($icp['search_keywords'] ?? ['b2b outbound', 'lead generation']), 0, 3);
-        $signals = array_slice((array) ($icp['buying_signals'] ?? ['Asking for tool recommendations']), 0, 3);
-
-        $previewOpportunities = [];
-        foreach ($keywords as $idx => $kw) {
-            $previewOpportunities[] = [
-                'type' => $idx % 2 === 0 ? 'High-Intent Post to Comment' : 'High-Intent Prospect to DM',
-                'keyword' => $kw,
-                'signal' => $signals[$idx] ?? 'Active buying intent signal matched to your ICP',
-                'channel' => ($profile->selected_channels_json[$idx]['platform'] ?? ($profile->selected_channels_json[0]['platform'] ?? 'linkedin')),
-            ];
+        $liveOpportunities = collect();
+        try {
+            if (Schema::hasTable((new Opportunity)->getTable())) {
+                $liveOpportunities = Opportunity::withoutGlobalScopes()
+                    ->where('team_id', $profile->team_id)
+                    ->where('status', '!=', Opportunity::STATUS_DISMISSED)
+                    ->orderByDesc('intent_score')
+                    ->orderByDesc('discovered_at')
+                    ->limit(6)
+                    ->get();
+            }
+        } catch (\Throwable) {
+            $liveOpportunities = collect();
         }
 
         $walkthroughStops = [
             [
+                'target' => 'dashboard',
                 'title' => '1. Command Dashboard',
                 'desc' => 'Track live pipeline value, new leads, deals won, and recent workspace activity at a glance.',
                 'route' => route('laravel-crm.dashboard'),
                 'cta' => 'Open Dashboard',
             ],
             [
+                'target' => 'alchemy-ai',
                 'title' => '2. Alchemy AI Copilot',
                 'desc' => 'Your internal Cloudflare-powered AI copilot is now grounded in your domain, ICP, and channel health. Draft sequences, replies, and comments in one click.',
                 'route' => route('laravel-crm.chat.index'),
                 'cta' => 'Open Alchemy AI',
             ],
             [
-                'title' => '3. Channel Health & Internal Warmup',
+                'target' => 'opportunities',
+                'title' => '3. Opportunities Radar',
+                'desc' => 'Discover real high-intent posts to comment under and prospects to DM — then Engage via Extension, Copy & Open, or Promote directly to a CRM Lead.',
+                'route' => route('laravel-crm.opportunities.index'),
+                'cta' => 'Open Opportunities',
+            ],
+            [
+                'target' => 'channel-health',
+                'title' => '4. Channel Health & Internal Warmup',
                 'desc' => 'Monitor SPF/DKIM/DMARC domain readiness, internal mailbox cross-warmup, and 3-stage social safety governors before ramping volume.',
                 'route' => route('laravel-crm.channels.index'),
                 'cta' => 'Open Channel Health',
             ],
             [
-                'title' => '4. Social & Email Outreach',
+                'target' => 'social-outreach',
+                'title' => '5. Social & Email Outreach',
                 'desc' => 'Launch coordinated multichannel sequences across LinkedIn, X, Instagram, Facebook, Skool, Email, and SMS/WhatsApp with automatic stop-on-reply.',
                 'route' => route('laravel-crm.linkedin-campaigns.index'),
                 'cta' => 'Open Social Outreach',
             ],
             [
-                'title' => '5. Pipeline & Branded Documents',
+                'target' => 'leads',
+                'title' => '6. Pipeline & Branded Documents',
                 'desc' => 'Manage Leads, Deals, Quotes, and Invoices — every generated PDF and outreach asset now carries your extracted Brand Kit styling automatically.',
                 'route' => route('laravel-crm.leads.index'),
                 'cta' => 'Open Leads Pipeline',
@@ -271,7 +304,7 @@ class OnboardingWizard extends Component
             'brandKit' => $profile->resolvedBrandKit(),
             'presets' => WorkspaceProfile::BRAND_PRESETS,
             'availableChannels' => self::AVAILABLE_CHANNELS,
-            'previewOpportunities' => $previewOpportunities,
+            'liveOpportunities' => $liveOpportunities,
             'walkthroughStops' => $walkthroughStops,
             'trustpilotUrl' => (string) config('laravel-crm.trustpilot_url', 'https://www.trustpilot.com/evaluate/techfusion-alchemy.xyz'),
         ]);

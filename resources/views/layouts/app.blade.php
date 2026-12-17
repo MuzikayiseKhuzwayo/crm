@@ -23,6 +23,19 @@
         <!-- Styles -->
         @livewireStyles
 
+        <style>
+            .alchemy-walkthrough-spotlight {
+                position: relative;
+                z-index: 40;
+                border-radius: 0.75rem;
+                outline: 2px solid var(--color-primary, #ff6b1a);
+                outline-offset: 2px;
+                background: color-mix(in srgb, var(--color-primary, #ff6b1a) 14%, transparent);
+                box-shadow: 0 0 0 6px color-mix(in srgb, var(--color-primary, #ff6b1a) 22%, transparent);
+                transition: all 200ms ease;
+            }
+        </style>
+
         @include('laravel-crm::layouts.partials.favicon')
     </head>
     <body class="font-sans antialiased bg-base-200">
@@ -145,8 +158,15 @@
             <x-mary-menu activate-by-route class="w-full bg-base-100 rounded-none pt-3">
                 {{-- Group 1: Command --}}
                 <li class="menu-title text-[11px] uppercase tracking-wider text-base-content/50 px-3 pt-1">Command</li>
-                <x-mary-menu-item title="Dashboard" icon="bxs.dashboard" link="{{ url(route('laravel-crm.dashboard')) }}" />
-                <x-mary-menu-item title="Alchemy AI" icon="o-sparkles" link="{{ url(route('laravel-crm.chat.index')) }}" />
+                <div data-walkthrough-id="dashboard">
+                    <x-mary-menu-item title="Dashboard" icon="bxs.dashboard" link="{{ url(route('laravel-crm.dashboard')) }}" />
+                </div>
+                <div data-walkthrough-id="alchemy-ai">
+                    <x-mary-menu-item title="Alchemy AI" icon="o-sparkles" link="{{ url(route('laravel-crm.chat.index')) }}" />
+                </div>
+                <div data-walkthrough-id="opportunities">
+                    <x-mary-menu-item title="Opportunities" icon="o-bolt" link="{{ url(route('laravel-crm.opportunities.index')) }}" />
+                </div>
                 <x-mary-menu-item title="Onboarding" icon="o-rocket-launch" link="{{ url(route('laravel-crm.onboarding.index')) }}" />
                 @can('view crm tasks')
                     <x-mary-menu-item title="Tasks" icon="fas.tasks" link="{{ url(route('laravel-crm.tasks.index')) }}" />
@@ -158,11 +178,15 @@
                 <li class="menu-title text-[11px] uppercase tracking-wider text-base-content/50 px-3 pt-1">Outreach &amp; Reputation</li>
                 @hasemailmarketingenabled
                     @can('view crm email-campaigns')
-                        <x-mary-menu-item title="Channel Health" icon="o-signal" link="{{ url(route('laravel-crm.channels.index')) }}" />
+                        <div data-walkthrough-id="channel-health">
+                            <x-mary-menu-item title="Channel Health" icon="o-signal" link="{{ url(route('laravel-crm.channels.index')) }}" />
+                        </div>
                     @endcan
                 @endhasemailmarketingenabled
                 @can('viewAny', \VentureDrake\LaravelCrm\Models\LinkedinCampaign::class)
-                    <x-mary-menu-item title="Social Outreach" icon="o-megaphone" link="{{ url(route('laravel-crm.linkedin-campaigns.index')) }}" />
+                    <div data-walkthrough-id="social-outreach">
+                        <x-mary-menu-item title="Social Outreach" icon="o-megaphone" link="{{ url(route('laravel-crm.linkedin-campaigns.index')) }}" />
+                    </div>
                 @endcan
                 @hasemailmarketingenabled
                     @can('view crm email-campaigns')
@@ -187,7 +211,9 @@
                 <li class="menu-title text-[11px] uppercase tracking-wider text-base-content/50 px-3 pt-1">Pipeline</li>
                 @hasleadsenabled
                     @can('view crm leads')
-                        <x-mary-menu-item title="Leads" icon="fas.crosshairs" link="{{ url(route('laravel-crm.leads.index')) }}" />
+                        <div data-walkthrough-id="leads">
+                            <x-mary-menu-item title="Leads" icon="fas.crosshairs" link="{{ url(route('laravel-crm.leads.index')) }}" />
+                        </div>
                     @endcan
                 @endhasleadsenabled
                 @hasdealsenabled

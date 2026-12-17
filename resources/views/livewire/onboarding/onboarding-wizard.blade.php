@@ -191,21 +191,58 @@
                 </div>
             </div>
 
-            {{-- Initial Matched Opportunity Signals --}}
+            {{-- Live Discovered Opportunities (Powered by Treg + Reddit + Cloudflare AI) --}}
             <div class="rounded-2xl border border-base-content/10 bg-base-100 p-5 space-y-3">
-                <div class="flex items-center justify-between">
-                    <h2 class="text-base font-semibold">Initial Opportunity Radar Signals</h2>
-                    <span class="badge badge-success badge-soft badge-sm">{{ count($previewOpportunities) }} Signal Tracks Ready</span>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                        <h2 class="text-base font-semibold">Live Discovered Opportunities</h2>
+                        <p class="text-xs text-base-content/60">Real public posts &amp; high-intent prospects matched to your ICP right now.</p>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <span class="badge badge-success badge-soft badge-sm">{{ $liveOpportunities->count() }} Live Found</span>
+                        <x-mary-button
+                            label="Refresh Live"
+                            icon="o-arrow-path"
+                            class="btn-ghost btn-xs"
+                            wire:click="refreshLiveOpportunities"
+                            spinner="refreshLiveOpportunities"
+                        />
+                        <a href="{{ route('laravel-crm.opportunities.index') }}" class="btn btn-outline btn-xs">
+                            Open Opportunities Radar →
+                        </a>
+                    </div>
                 </div>
-                <div class="grid gap-3 md:grid-cols-3">
-                    @foreach ($previewOpportunities as $opp)
-                        <div class="rounded-xl border border-base-content/10 p-3.5 text-sm space-y-1.5">
-                            <div class="text-xs font-mono uppercase text-primary">{{ $opp['channel'] }} · {{ $opp['type'] }}</div>
-                            <div class="font-semibold">Keyword: "{{ $opp['keyword'] }}"</div>
-                            <p class="text-xs text-base-content/70">{{ $opp['signal'] }}</p>
-                        </div>
-                    @endforeach
-                </div>
+
+                @if ($liveOpportunities->isEmpty())
+                    <div class="rounded-xl border border-dashed border-base-content/20 p-4 text-sm text-base-content/70 flex flex-wrap items-center justify-between gap-3">
+                        <span>No live opportunities fetched yet — click Refresh Live to scan LinkedIn &amp; Reddit for your ICP keywords.</span>
+                        <x-mary-button label="Scan Now" class="btn-primary btn-xs" wire:click="refreshLiveOpportunities" spinner="refreshLiveOpportunities" />
+                    </div>
+                @else
+                    <div class="grid gap-3 md:grid-cols-2">
+                        @foreach ($liveOpportunities->take(4) as $opp)
+                            <div class="rounded-xl border border-base-content/10 p-4 text-sm space-y-2 flex flex-col justify-between">
+                                <div class="space-y-1.5">
+                                    <div class="flex items-center justify-between gap-2 text-xs">
+                                        <span class="font-mono uppercase text-primary">{{ $opp->platform }} · {{ $opp->type === 'high_intent_dm' ? 'High-Intent DM' : 'Comment Post' }}</span>
+                                        <span class="badge badge-success badge-soft badge-xs font-mono">Intent {{ $opp->intent_score }}/100</span>
+                                    </div>
+                                    <div class="font-semibold line-clamp-1">{{ $opp->author_name ?: 'Prospect' }} — {{ \Illuminate\Support\Str::limit($opp->title, 70) }}</div>
+                                    <p class="text-xs text-base-content/70 line-clamp-3">{{ $opp->snippet }}</p>
+                                    @if ($opp->ai_draft)
+                                        <div class="rounded-lg bg-primary/5 border border-primary/15 px-2.5 py-2 text-xs text-base-content/85 line-clamp-2">
+                                            <strong class="text-primary">Suggested draft:</strong> {{ $opp->ai_draft }}
+                                        </div>
+                                    @endif
+                                </div>
+                                <div class="flex items-center justify-between pt-2 border-t border-base-content/10 text-xs">
+                                    <a href="{{ $opp->source_url }}" target="_blank" rel="noopener noreferrer" class="link link-primary">View Original ↗</a>
+                                    <a href="{{ route('laravel-crm.opportunities.index') }}" class="font-medium text-base-content/70 hover:text-primary">Engage in Radar →</a>
+                                </div>
+                            </div>
+                        @endforeach
+                    </div>
+                @endif
             </div>
 
             {{-- Non-Blocking, ToS-Neutral Trustpilot Review Prompt --}}
@@ -236,13 +273,34 @@
         </div>
     @endif
 
-    {{-- STEP 5: INTERACTIVE APP WALKTHROUGH --}}
+    {{-- STEP 5: INTERACTIVE APP WALKTHROUGH WITH LIVE SIDEBAR SPOTLIGHT --}}
     @if ($step === 5)
         @php($currentStop = $walkthroughStops[$walkthroughStop] ?? $walkthroughStops[0])
-        <div class="rounded-2xl border border-base-content/10 bg-base-100 p-6 shadow-sm space-y-5">
+        <div
+            wire:key="walkthrough-stop-{{ $walkthroughStop }}"
+            x-data="{
+                target: {{ \Illuminate\Support\Js::from($currentStop['target']) }},
+                highlight() {
+                    document.querySelectorAll('.alchemy-walkthrough-spotlight').forEach(el => el.classList.remove('alchemy-walkthrough-spotlight'));
+                    const el = document.querySelector(`[data-walkthrough-id='${this.target}']`);
+                    if (el) {
+                        el.classList.add('alchemy-walkthrough-spotlight');
+                        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    }
+                },
+                destroy() {
+                    document.querySelectorAll('.alchemy-walkthrough-spotlight').forEach(el => el.classList.remove('alchemy-walkthrough-spotlight'));
+                }
+            }"
+            x-init="highlight()"
+            class="rounded-2xl border border-base-content/10 bg-base-100 p-6 shadow-sm space-y-5"
+        >
             <div class="flex flex-wrap items-center justify-between gap-2">
-                <h2 class="text-lg font-bold">Interactive App Walkthrough</h2>
-                <span class="text-xs text-base-content/60">Stop {{ $walkthroughStop + 1 }} of {{ count($walkthroughStops) }}</span>
+                <div>
+                    <h2 class="text-lg font-bold">Interactive App Walkthrough</h2>
+                    <p class="text-xs text-base-content/60">Watch the highlighted section in your left sidebar as we walk through each workspace pillar.</p>
+                </div>
+                <span class="badge badge-primary badge-soft badge-sm">Stop {{ $walkthroughStop + 1 }} of {{ count($walkthroughStops) }}</span>
             </div>
 
             <div class="grid gap-4 md:grid-cols-3">

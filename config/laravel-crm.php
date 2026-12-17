@@ -504,6 +504,13 @@ return [
         ],
     ],
 
+    'treg' => [
+        'base_url' => env('TREG_BASE_URL', 'https://treg.to'),
+        'token' => env('TREG_TOKEN', ''),
+        'max_cost_usd' => (string) env('TREG_MAX_COST_USD', '0.02'),
+        'timeout' => (int) env('TREG_TIMEOUT', 25),
+    ],
+
     'whop' => [
         'provision_secret' => env('LARAVEL_CRM_WHOP_PROVISION_SECRET', ''),
         'plans' => [
