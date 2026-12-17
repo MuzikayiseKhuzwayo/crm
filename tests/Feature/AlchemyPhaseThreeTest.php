@@ -1,5 +1,6 @@
 <?php
 
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Http;
 use Livewire\Livewire;
 use VentureDrake\LaravelCrm\Livewire\Opportunities\OpportunitiesIndex;
@@ -102,6 +103,8 @@ it('discovers, deduplicates, scores, and persists opportunities from Treg and Re
 });
 
 it('promotes an opportunity to a CRM Lead, marks engaged, and dismisses via OpportunitiesIndex', function () {
+    $this->actingAsUser(['crm_access' => 1]);
+    Gate::before(fn () => true);
     $opp = Opportunity::withoutGlobalScopes()->create([
         'external_id' => 'opp-ext-1',
         'type' => Opportunity::TYPE_COMMENT_POST,

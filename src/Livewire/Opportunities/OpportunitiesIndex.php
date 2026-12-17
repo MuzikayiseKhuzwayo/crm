@@ -2,6 +2,7 @@
 
 namespace VentureDrake\LaravelCrm\Livewire\Opportunities;
 
+use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Support\Str;
 use Livewire\Component;
 use Mary\Traits\Toast;
@@ -13,6 +14,7 @@ use VentureDrake\LaravelCrm\Services\Treg\TregClient;
 
 class OpportunitiesIndex extends Component
 {
+    use AuthorizesRequests;
     use Toast;
 
     public string $statusFilter = Opportunity::STATUS_NEW;
@@ -34,6 +36,8 @@ class OpportunitiesIndex extends Component
 
     public function discover(): void
     {
+        $this->authorize('viewAny', Lead::class);
+
         $profile = WorkspaceProfile::forCurrentWorkspace();
         $query = trim($this->searchQuery) !== '' ? trim($this->searchQuery) : null;
 
@@ -51,6 +55,8 @@ class OpportunitiesIndex extends Component
 
     public function markActed(int $opportunityId): void
     {
+        $this->authorize('viewAny', Lead::class);
+
         $opp = Opportunity::findOrFail($opportunityId);
         $opp->update([
             'status' => Opportunity::STATUS_ACTED,
@@ -62,6 +68,8 @@ class OpportunitiesIndex extends Component
 
     public function dismiss(int $opportunityId): void
     {
+        $this->authorize('viewAny', Lead::class);
+
         $opp = Opportunity::findOrFail($opportunityId);
         $opp->update(['status' => Opportunity::STATUS_DISMISSED]);
 
@@ -70,6 +78,8 @@ class OpportunitiesIndex extends Component
 
     public function promoteToLead(int $opportunityId): void
     {
+        $this->authorize('create', Lead::class);
+
         $opp = Opportunity::findOrFail($opportunityId);
 
         if ($opp->lead_id) {

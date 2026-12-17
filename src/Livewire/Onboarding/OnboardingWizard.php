@@ -2,12 +2,14 @@
 
 namespace VentureDrake\LaravelCrm\Livewire\Onboarding;
 
+use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Livewire\Component;
 use Livewire\WithFileUploads;
 use Mary\Traits\Toast;
 use VentureDrake\LaravelCrm\Models\Opportunity;
+use VentureDrake\LaravelCrm\Models\Setting;
 use VentureDrake\LaravelCrm\Models\SocialAccountHealth;
 use VentureDrake\LaravelCrm\Models\WorkspaceProfile;
 use VentureDrake\LaravelCrm\Services\Onboarding\DomainCrawlService;
@@ -16,6 +18,7 @@ use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityDiscoveryService;
 
 class OnboardingWizard extends Component
 {
+    use AuthorizesRequests;
     use Toast;
     use WithFileUploads;
 
@@ -69,12 +72,16 @@ class OnboardingWizard extends Component
 
     public function goToStep(int $target): void
     {
+        $this->authorize('update', Setting::class);
+
         $this->step = max(1, min(5, $target));
         $this->profile()->update(['onboarding_step' => $this->step]);
     }
 
     public function saveDomainStep(): void
     {
+        $this->authorize('update', Setting::class);
+
         $this->validate([
             'domain' => ['required', 'string', 'max:255'],
             'themePreset' => ['required', 'string', 'in:obsidian,slate,paper'],
@@ -94,6 +101,8 @@ class OnboardingWizard extends Component
 
     public function saveIcpStep(): void
     {
+        $this->authorize('update', Setting::class);
+
         $this->validate([
             'icpText' => ['nullable', 'string', 'max:15000'],
             'icpFiles.*' => ['nullable', 'file', 'max:5120', 'mimes:txt,md,csv,json,pdf,docx'],
@@ -123,6 +132,8 @@ class OnboardingWizard extends Component
 
     public function saveChannelsStep(): void
     {
+        $this->authorize('update', Setting::class);
+
         $selected = [];
         $reputationPreview = [];
         $profile = $this->profile();
@@ -196,6 +207,8 @@ class OnboardingWizard extends Component
 
     public function refreshLiveOpportunities(): void
     {
+        $this->authorize('update', Setting::class);
+
         $profile = $this->profile();
         if (Schema::hasTable((new Opportunity)->getTable())) {
             $found = app(OpportunityDiscoveryService::class)->discoverForWorkspace($profile, null, 4);
@@ -210,6 +223,8 @@ class OnboardingWizard extends Component
 
     public function finishOnboarding(): void
     {
+        $this->authorize('update', Setting::class);
+
         $profile = $this->profile();
         $profile->update([
             'onboarding_step' => 5,

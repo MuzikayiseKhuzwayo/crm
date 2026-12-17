@@ -56,7 +56,7 @@ class ExtensionHub extends Component
         $zipSizeKb = $zipExists ? round(filesize($zipPath) / 1024, 1) : 0;
 
         return view('laravel-crm::livewire.extension.extension-hub', [
-            'apiBaseUrl' => rtrim((string) config('app.url'), '/').'/'.ltrim((string) config('laravel-crm.route_prefix', 'crm'), '/').'/api/v2',
+            'apiBaseUrl' => rtrim((string) config('app.url'), '/'),
             'lastHeartbeat' => $lastHeartbeat,
             'totalActivities' => $totalActivities,
             'commentTouchpoints' => $commentTouchpoints,

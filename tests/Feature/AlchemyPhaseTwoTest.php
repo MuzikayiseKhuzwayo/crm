@@ -1,5 +1,6 @@
 <?php
 
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Http;
 use Livewire\Livewire;
 use VentureDrake\LaravelCrm\Livewire\Onboarding\OnboardingWizard;
@@ -72,6 +73,8 @@ it('structures typed ICP input and feeds it into AlchemyAiContextBuilder', funct
 });
 
 it('walks through all 5 steps of OnboardingWizard and renders non-blocking Trustpilot CTA', function () {
+    $this->actingAsUser(['crm_access' => 1]);
+    Gate::before(fn () => true);
     config()->set('laravel-crm.alchemy_ai.cloudflare.account_id', '');
     config()->set('laravel-crm.alchemy_ai.cloudflare.api_token', '');
 
