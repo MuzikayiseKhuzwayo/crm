@@ -81,6 +81,60 @@ it('drafts mode-and-size-aware comments via Cloudflare Workers AI', function () 
         ->and($payload['data']['draft'])->toContain('warming up social accounts');
 });
 
+it('applies voice_profile, guardrails, and nullable post_text fallback in draftComment', function () {
+    config()->set('laravel-crm.alchemy_ai.cloudflare.account_id', 'acc_ext2');
+    config()->set('laravel-crm.alchemy_ai.cloudflare.api_token', 'tok_ext2');
+
+    Http::fake([
+        'https://api.cloudflare.com/client/v4/accounts/acc_ext2/ai/run/*' => Http::response([
+            'success' => true,
+            'result' => [
+                'model' => '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+                'response' => 'Most teams burn domains in week one by skipping warmup stages.',
+            ],
+        ], 200),
+    ]);
+
+    $controller = app(ExtensionContactController::class);
+    $request = \Illuminate\Http\Request::create('/crm/api/v2/outreach/copilot/draft', 'POST', [
+        'platform' => 'x',
+        'post_url' => 'https://x.com/founder/status/123',
+        'custom_instruction' => 'Point out why domain warmup matters.',
+        'mode' => 'contrarian',
+        'size' => 'micro',
+        'mode_instruction' => 'Challenge conventional cold volume advice politely.',
+        'voice_profile' => [
+            'name' => 'Muzi',
+            'role' => 'Founder',
+            'tone' => 'Direct and concise',
+            'voice_samples' => ['Volume without deliverability is just noise.'],
+        ],
+        'guardrails' => [
+            'banned_openers' => ['Great post!'],
+            'banned_words' => ['delve', 'synergy'],
+            'no_hashtags' => true,
+            'no_emojis' => true,
+            'no_em_dashes' => true,
+            'lowercase_only_on_x' => true,
+            'max_sentences' => 2,
+        ],
+    ]);
+
+    $response = $controller->draftComment($request);
+    $payload = $response->getData(true);
+
+    expect($response->getStatusCode())->toBe(200)
+        ->and($payload['data']['draft'])->toContain('warmup stages');
+
+    Http::assertSent(function ($req) {
+        $body = json_encode($req->data());
+        return str_contains($body, 'Great post!')
+            && str_contains($body, 'delve, synergy')
+            && str_contains($body, 'Direct and concise')
+            && str_contains($body, 'casual lowercase only');
+    });
+});
+
 it('renders ExtensionHub with bundled Alchemy Companion zip package', function () {
     Livewire::test(ExtensionHub::class)
         ->assertSee('Alchemy Companion Extension')
