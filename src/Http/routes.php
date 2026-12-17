@@ -779,6 +779,10 @@ Route::group(['prefix' => 'tasks', 'middleware' => 'auth.laravel-crm'], function
 
 /* Chat */
 
+Route::middleware('auth.laravel-crm')->get('onboarding', function () {
+    return view('laravel-crm::onboarding.index');
+})->name('laravel-crm.onboarding.index');
+
 Route::group(['prefix' => 'chat', 'middleware' => 'auth.laravel-crm'], function () {
     Route::get('', 'VentureDrake\LaravelCrm\Http\Controllers\ChatController@index')
         ->name('laravel-crm.chat.index');

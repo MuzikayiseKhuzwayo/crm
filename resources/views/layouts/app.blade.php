@@ -147,6 +147,7 @@
                 <li class="menu-title text-[11px] uppercase tracking-wider text-base-content/50 px-3 pt-1">Command</li>
                 <x-mary-menu-item title="Dashboard" icon="bxs.dashboard" link="{{ url(route('laravel-crm.dashboard')) }}" />
                 <x-mary-menu-item title="Alchemy AI" icon="o-sparkles" link="{{ url(route('laravel-crm.chat.index')) }}" />
+                <x-mary-menu-item title="Onboarding" icon="o-rocket-launch" link="{{ url(route('laravel-crm.onboarding.index')) }}" />
                 @can('view crm tasks')
                     <x-mary-menu-item title="Tasks" icon="fas.tasks" link="{{ url(route('laravel-crm.tasks.index')) }}" />
                 @endcan

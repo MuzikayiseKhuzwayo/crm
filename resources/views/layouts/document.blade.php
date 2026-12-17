@@ -117,6 +117,7 @@
             line-height: 1.2;
         }
     </style>
+    @include('laravel-crm::partials.brand-kit-styles')
 </head>
 <body>
     <div class="container-document">

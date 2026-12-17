@@ -10,6 +10,7 @@ use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\OutreachBrandVoice;
 use VentureDrake\LaravelCrm\Models\SocialAccountHealth;
+use VentureDrake\LaravelCrm\Models\WorkspaceProfile;
 
 class AlchemyAiContextBuilder
 {
@@ -132,6 +133,24 @@ class AlchemyAiContextBuilder
         } catch (\Throwable) {
         }
 
+        $workspaceProfile = null;
+        try {
+            if (Schema::hasTable((new WorkspaceProfile)->getTable())) {
+                $wp = WorkspaceProfile::query()->first();
+                if ($wp) {
+                    $workspaceProfile = [
+                        'domain' => $wp->domain,
+                        'company_name' => $wp->company_name,
+                        'business_summary' => $wp->business_summary,
+                        'value_proposition' => $wp->value_proposition,
+                        'icp_summary' => $wp->icp_structured_json['summary'] ?? null,
+                        'target_titles' => $wp->icp_structured_json['target_titles'] ?? [],
+                    ];
+                }
+            }
+        } catch (\Throwable) {
+        }
+
         return [
             'team_name' => $teamName,
             'brand_voices' => $brandVoices,
@@ -141,12 +160,14 @@ class AlchemyAiContextBuilder
             'email_domains' => $emailDomains,
             'social_channels' => $socialChannels,
             'identities' => $identities,
+            'workspace_profile' => $workspaceProfile,
         ];
     }
 
     public function buildSystemPrompt(?array $snapshot = null): string
     {
         $s = $snapshot ?? $this->snapshot();
+        $wp = is_array($s['workspace_profile'] ?? null) ? $s['workspace_profile'] : [];
 
         $lines = [
             'You are Alchemy AI, the internal multichannel outreach, reputation management, and revenue copilot built into Alchemy (by Techfusion Automata).',
@@ -155,6 +176,10 @@ class AlchemyAiContextBuilder
             '',
             '--- ACTIVE WORKSPACE SNAPSHOT ---',
             'Workspace: '.$s['team_name'],
+            'Business Domain: '.($wp['domain'] ?? 'Not onboarded yet'),
+            'Business Summary: '.($wp['business_summary'] ?? 'Not crawled yet'),
+            'ICP Summary: '.($wp['icp_summary'] ?? 'Not configured yet'),
+            'Target Titles: '.(! empty($wp['target_titles']) ? implode(', ', (array) $wp['target_titles']) : 'Not configured yet'),
             'Open Leads: '.$s['open_leads'].' | Open Deals: '.$s['open_deals'].' | Outreach Campaigns: '.$s['active_campaigns'],
             'Brand Voices: '.(count($s['brand_voices']) ? implode(', ', $s['brand_voices']) : 'None configured yet'),
             'Channel Identities: '.(count($s['identities']) ? implode('; ', $s['identities']) : 'None synced yet'),

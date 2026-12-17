@@ -491,6 +491,8 @@ return [
 
     'public_chat_enabled' => (bool) env('LARAVEL_CRM_PUBLIC_CHAT_ENABLED', false),
 
+    'trustpilot_url' => env('LARAVEL_CRM_TRUSTPILOT_URL', 'https://www.trustpilot.com/evaluate/techfusion-alchemy.xyz'),
+
     'alchemy_ai' => [
         'provider' => env('ALCHEMY_AI_PROVIDER', 'cloudflare'),
         'cloudflare' => [
