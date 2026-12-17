@@ -1144,6 +1144,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
         Livewire::component('crm-alchemy-ai-chat', \VentureDrake\LaravelCrm\Livewire\AlchemyAi\ChatIndex::class);
         Livewire::component('crm-onboarding-wizard', \VentureDrake\LaravelCrm\Livewire\Onboarding\OnboardingWizard::class);
         Livewire::component('crm-opportunities-index', \VentureDrake\LaravelCrm\Livewire\Opportunities\OpportunitiesIndex::class);
+        Livewire::component('crm-extension-hub', \VentureDrake\LaravelCrm\Livewire\Extension\ExtensionHub::class);
         Livewire::component('crm-settings-chat-widget-edit', ChatWidgetEdit::class);
         Livewire::component('crm-settings-chat-widget-show', ChatWidgetShow::class);
 

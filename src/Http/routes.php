@@ -787,6 +787,19 @@ Route::middleware('auth.laravel-crm')->get('opportunities', function () {
     return view('laravel-crm::opportunities.index');
 })->name('laravel-crm.opportunities.index');
 
+Route::middleware('auth.laravel-crm')->get('extension', function () {
+    return view('laravel-crm::extension.index');
+})->name('laravel-crm.extension.index');
+
+Route::middleware('auth.laravel-crm')->get('extension/download', function () {
+    $path = __DIR__.'/../../resources/downloads/alchemy-companion.zip';
+    abort_unless(file_exists($path), 404, 'Extension package not built yet.');
+
+    return response()->download($path, 'alchemy-companion-3.0.0-chrome.zip', [
+        'Content-Type' => 'application/zip',
+    ]);
+})->name('laravel-crm.extension.download');
+
 Route::group(['prefix' => 'chat', 'middleware' => 'auth.laravel-crm'], function () {
     Route::get('', 'VentureDrake\LaravelCrm\Http\Controllers\ChatController@index')
         ->name('laravel-crm.chat.index');

@@ -8,6 +8,7 @@ use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\DeliveryController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\FeatureController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\InvoiceController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\LeadController;
+use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\ExtensionContactController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\LinkedinOutreachController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\MonitorController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OrderController;
@@ -181,6 +182,10 @@ Route::middleware(['auth:sanctum', 'crm-api', 'laravel-crm.api.team'])->group(fu
         ->name('laravel-crm.api.v2.outreach.draft_comment');
     Route::post('outreach/comments/draft', [LinkedinOutreachController::class, 'draftComment'])
         ->name('laravel-crm.api.v2.outreach.comments.draft');
+    Route::post('outreach/copilot/draft', [ExtensionContactController::class, 'draftComment'])
+        ->name('laravel-crm.api.v2.outreach.copilot.draft');
+    Route::post('outreach/contacts/classify', [ExtensionContactController::class, 'classify'])
+        ->name('laravel-crm.api.v2.outreach.contacts.classify');
 
     // Autonomous Inbound Reply Triage & Graduated Autonomy APIs
     Route::get('outreach/reply-drafts', [OutreachReplyDraftController::class, 'index'])

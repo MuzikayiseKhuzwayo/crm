@@ -204,6 +204,9 @@
                 @can('viewAny', \VentureDrake\LaravelCrm\Models\LinkedinCampaign::class)
                     <x-mary-menu-item title="Analytics" icon="o-chart-bar" link="{{ url(route('laravel-crm.outreach-analytics.index')) }}" />
                 @endcan
+                <div data-walkthrough-id="extension">
+                    <x-mary-menu-item title="Browser Extension" icon="o-puzzle-piece" link="{{ url(route('laravel-crm.extension.index')) }}" />
+                </div>
 
                 <hr class="my-2 border-t-[length:var(--border)] border-base-content/10">
 
