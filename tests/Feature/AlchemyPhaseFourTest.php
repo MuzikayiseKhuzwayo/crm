@@ -135,6 +135,65 @@ it('applies voice_profile, guardrails, and nullable post_text fallback in draftC
     });
 });
 
+it('routes multimodal post images to Llama 4 Scout vision and logs warming comment touchpoints as CRM Contacts', function () {
+    config()->set('laravel-crm.alchemy_ai.cloudflare.account_id', 'acc_vis');
+    config()->set('laravel-crm.alchemy_ai.cloudflare.api_token', 'tok_vis');
+
+    Http::fake([
+        'https://api.cloudflare.com/client/v4/accounts/acc_vis/ai/run/@cf/meta/llama-4-scout-17b-16e-instruct' => Http::response([
+            'success' => true,
+            'result' => [
+                'choices' => [
+                    ['message' => ['content' => 'That 42% reply drop after week 3 matches what we see when warmup caps are skipped.']],
+                ],
+            ],
+        ], 200),
+    ]);
+
+    $controller = app(ExtensionContactController::class);
+    $draftReq = \Illuminate\Http\Request::create('/crm/api/v2/outreach/copilot/draft', 'POST', [
+        'platform' => 'linkedin',
+        'post_text' => 'Here is our Q4 cold email benchmark chart.',
+        'top_comments' => ['Interesting numbers on open rates.'],
+        'images' => [
+            [
+                'data' => 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+                'mime_type' => 'image/png',
+            ],
+        ],
+        'mode' => 'authority',
+        'size' => 'micro',
+    ]);
+
+    $draftRes = $controller->draftComment($draftReq);
+    $draftPayload = $draftRes->getData(true);
+
+    expect($draftRes->getStatusCode())->toBe(200)
+        ->and($draftPayload['data']['images_used'])->toBe(1)
+        ->and($draftPayload['data']['draft'])->toContain('42% reply drop');
+
+    $touchReq = \Illuminate\Http\Request::create('/crm/api/v2/outreach/copilot/touchpoint', 'POST', [
+        'platform' => 'linkedin',
+        'post_url' => 'https://www.linkedin.com/posts/sarah-founder_q4-benchmarks',
+        'post_author' => 'Sarah Founder',
+        'post_author_url' => 'https://www.linkedin.com/in/sarah-founder',
+        'post_excerpt' => 'Here is our Q4 cold email benchmark chart.',
+        'comment_text' => $draftPayload['data']['draft'],
+        'mode' => 'authority',
+        'size' => 'micro',
+        'images_used' => 1,
+    ]);
+
+    $touchRes = $controller->logTouchpoint($touchReq);
+    $touchPayload = $touchRes->getData(true);
+
+    expect($touchRes->getStatusCode())->toBe(201)
+        ->and($touchPayload['data']['status'])->toBe('contact_warming')
+        ->and($touchPayload['data']['person_id'])->not->toBeNull()
+        ->and($touchPayload['data']['activity_id'])->not->toBeNull()
+        ->and(\VentureDrake\LaravelCrm\Models\OutreachActivity::withoutGlobalScopes()->find($touchPayload['data']['activity_id'])->body)->toContain('42% reply drop');
+});
+
 it('renders ExtensionHub with bundled Alchemy Companion zip package', function () {
     Livewire::test(ExtensionHub::class)
         ->assertSee('Alchemy Companion Extension')

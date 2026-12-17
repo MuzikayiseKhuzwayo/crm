@@ -184,6 +184,8 @@ Route::middleware(['auth:sanctum', 'crm-api', 'laravel-crm.api.team'])->group(fu
         ->name('laravel-crm.api.v2.outreach.comments.draft');
     Route::post('outreach/copilot/draft', [ExtensionContactController::class, 'draftComment'])
         ->name('laravel-crm.api.v2.outreach.copilot.draft');
+    Route::post('outreach/copilot/touchpoint', [ExtensionContactController::class, 'logTouchpoint'])
+        ->name('laravel-crm.api.v2.outreach.copilot.touchpoint');
     Route::post('outreach/contacts/classify', [ExtensionContactController::class, 'classify'])
         ->name('laravel-crm.api.v2.outreach.contacts.classify');
 
