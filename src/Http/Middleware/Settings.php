@@ -241,74 +241,8 @@ class Settings
                 }
             }
 
-            $installIdSetting = Setting::where([
-                'name' => 'install_id',
-            ])->first();
-
-            $versionCheckDue = $versionSetting
-                && ! Cache::get('crm.version-check-attempted')
-                && ($versionSetting->updated_at < Carbon::now()->subDays(3) || ! $installIdSetting);
-
-            if ($versionCheckDue) {
-                // Marked before the call rather than after. install_id is only
-                // written from a successful response, so a failing endpoint
-                // would otherwise leave the `! $installIdSetting` arm true
-                // forever and put a blocking outbound POST on every page load.
-                Cache::put('crm.version-check-attempted', true, self::VERSION_CHECK_BACKOFF);
-
-                try {
-                    $client = new Client;
-                    $url = 'https://api.laravelcrm.com/api/v2/public/version';
-
-                    if (Schema::hasColumn('users', 'crm_access')) {
-                        $userCount = User::where('crm_access', 1)->count();
-
-                        if ($userCount == 0) {
-                            $userCount = 1;
-                        }
-                    }
-
-                    $response = $client->request('POST', $url, [
-                        // Guzzle defaults both of these to 0, meaning "wait
-                        // forever". This call sits in front of every CRM page,
-                        // so slow DNS or a degraded API stalls the whole
-                        // request until the socket gives up.
-                        'connect_timeout' => 2,
-                        'timeout' => 3,
-                        'json' => [
-                            'id' => $installIdSetting->value ?? null,
-                            'name' => config('app.name') ?? null,
-                            'url' => config('app.url') ?? null,
-                            'env' => config('app.env') ?? null,
-                            'version' => config('laravel-crm.version') ?? null,
-                            'server_ip' => request()->server('SERVER_ADDR') ?? null,
-                            'user_ip' => request()->ip() ?? null,
-                            'user_count' => $userCount ?? 1,
-                        ],
-                    ]);
-
-                    $responseBody = json_decode($response->getBody());
-
-                    if (isset($responseBody->id) && ! $installIdSetting) {
-                        $installIdSetting = Setting::create([
-                            'name' => 'install_id',
-                            'value' => $responseBody->id,
-                        ]);
-                    }
-
-                    Setting::updateOrCreate([
-                        'name' => 'version_latest',
-                    ], [
-                        'value' => $responseBody->version,
-                    ]);
-                } catch (\Exception $e) {
-                    //
-                }
-
-                if ($versionSetting) {
-                    $versionSetting->touch();
-                }
-            }
+            // Upstream VentureDrake version check & telemetry phone-home removed.
+            // Alchemy is independently versioned and deployed by Techfusion Automata.
 
             Cache::put($this->seedCacheKey(), true, self::SEED_TTL);
         }

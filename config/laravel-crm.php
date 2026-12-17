@@ -299,7 +299,7 @@ return [
     |
     */
 
-    'update_notifications' => env('LARAVEL_CRM_UPDATE_NOTIFICATIONS', true),
+    'update_notifications' => env('LARAVEL_CRM_UPDATE_NOTIFICATIONS', false),
 
     /*
     |--------------------------------------------------------------------------
@@ -311,7 +311,7 @@ return [
     |
     */
 
-    'docs_url' => env('LARAVEL_CRM_DOCS_URL', 'https://github.com/venturedrake/laravel-crm'),
+    'docs_url' => env('LARAVEL_CRM_DOCS_URL', 'https://techfusion-alchemy.xyz'),
 
     /*
     |--------------------------------------------------------------------------
@@ -487,6 +487,19 @@ return [
         'client_id' => env('PAYPAL_CLIENT_ID', ''),
         'client_secret' => env('PAYPAL_CLIENT_SECRET', ''),
         'webhook_id' => env('PAYPAL_WEBHOOK_ID', ''),
+    ],
+
+    'public_chat_enabled' => (bool) env('LARAVEL_CRM_PUBLIC_CHAT_ENABLED', false),
+
+    'alchemy_ai' => [
+        'provider' => env('ALCHEMY_AI_PROVIDER', 'cloudflare'),
+        'cloudflare' => [
+            'account_id' => env('CLOUDFLARE_ACCOUNT_ID', ''),
+            'api_token' => env('CLOUDFLARE_AI_API_TOKEN', ''),
+            'model' => env('CLOUDFLARE_AI_MODEL', '@cf/meta/llama-3.3-70b-instruct-fp8-fast'),
+            'fallback_model' => env('CLOUDFLARE_AI_FALLBACK_MODEL', '@cf/meta/llama-3.1-8b-instruct-fast'),
+            'timeout' => (int) env('CLOUDFLARE_AI_TIMEOUT', 30),
+        ],
     ],
 
     'whop' => [

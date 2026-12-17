@@ -38,8 +38,8 @@ test('teams defaults to false', function () {
     expect((bool) config('laravel-crm.teams'))->toBeFalse();
 });
 
-test('docs url defaults to the laravel crm github url', function () {
-    expect(config('laravel-crm.docs_url'))->toBe('https://github.com/venturedrake/laravel-crm');
+test('docs url defaults to the alchemy url', function () {
+    expect(config('laravel-crm.docs_url'))->toBe('https://techfusion-alchemy.xyz');
 });
 
 test('upgrade guide url defaults to the published upgrade guide', function () {

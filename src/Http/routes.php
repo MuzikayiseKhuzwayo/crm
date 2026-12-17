@@ -781,8 +781,7 @@ Route::group(['prefix' => 'tasks', 'middleware' => 'auth.laravel-crm'], function
 
 Route::group(['prefix' => 'chat', 'middleware' => 'auth.laravel-crm'], function () {
     Route::get('', 'VentureDrake\LaravelCrm\Http\Controllers\ChatController@index')
-        ->name('laravel-crm.chat.index')
-        ->middleware(['can:viewAny,VentureDrake\LaravelCrm\Models\ChatConversation']);
+        ->name('laravel-crm.chat.index');
 
     Route::get('{chat}', 'VentureDrake\LaravelCrm\Http\Controllers\ChatController@show')
         ->name('laravel-crm.chat.show')

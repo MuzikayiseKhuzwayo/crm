@@ -6,7 +6,7 @@
         <meta name="robots" content="noindex">
         <meta name="csrf-token" content="{{ csrf_token() }}">
 
-        <title>{{ (config('app.name')) ? config('app.name').' - ' : null }} CRM</title>
+        <title>{{ config('app.name', 'Alchemy') }} — Techfusion Automata</title>
 
         <!-- Fonts -->
         <link rel="preconnect" href="https://fonts.bunny.net">
@@ -23,9 +23,12 @@
     <body class="font-sans antialiased bg-base-200">
         <div class="min-h-screen flex flex-col justify-center items-center p-4">
             <div class="mb-6">
-                <a href="{{ route('laravel-crm.login') }}">
-                    <img src="{{ asset('vendor/laravel-crm/img/laravel-crm-logo.png') }}" width="215" class="block dark:hidden" alt="CRM" />
-                    <img src="{{ asset('vendor/laravel-crm/img/laravel-crm-dark-logo.png') }}" width="215" class="hidden dark:inline" alt="CRM" />
+                <a href="{{ route('laravel-crm.login') }}" class="inline-flex items-center gap-3 text-2xl font-bold tracking-tight text-base-content">
+                    <span class="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-primary text-primary-content text-lg font-black">A</span>
+                    <span class="leading-none">
+                        <span class="block">Alchemy</span>
+                        <span class="block text-[11px] font-medium uppercase tracking-widest text-base-content/60">Techfusion Automata</span>
+                    </span>
                 </a>
             </div>
 
@@ -34,7 +37,7 @@
             </div>
 
             <div class="mt-6 flex items-center gap-3 text-sm text-base-content/50">
-                <span>&copy; {{ date('Y') }} Techfusion Automata | Alchemy CRM</span>
+                <span>&copy; {{ date('Y') }} Techfusion Automata · Alchemy</span>
                 <x-mary-theme-toggle class="btn btn-ghost btn-xs" />
             </div>
         </div>

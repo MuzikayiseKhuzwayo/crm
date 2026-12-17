@@ -32,28 +32,13 @@
             <label for="main-drawer" class="lg:hidden mr-3">
                 <x-mary-icon name="o-bars-3" class="cursor-pointer" />
             </label>
-            <x-mary-popover>
-                <x-slot:trigger>
-                    <a class="navbar-brand text-2xl font-extrabold" href="{{ url(route('laravel-crm.dashboard')) }}" @can('view crm updates')data-toggle="tooltip" data-placement="bottom" title="v{{ config('laravel-crm.version') }}"@endcan><img src="{{ asset('vendor/laravel-crm/img/laravel-crm-logo.png') }}" width="215" class="block dark:hidden" /> <img src="{{ asset('vendor/laravel-crm/img/laravel-crm-dark-logo.png') }}" width="215" class="hidden dark:inline" /> </a>
-                </x-slot:trigger>
-                <x-slot:content>
-                    Version {{ config('laravel-crm.version') }} <br>
-                    @php
-                        // Off the memoised settings map, not two raw queries on
-                        // every page render. version_compare rather than a
-                        // string compare: '2.2.0' < '2.10.0' is false
-                        // lexicographically, so the badge lied once the minor
-                        // hit double digits.
-                        $currentVersion = app('laravel-crm.settings')->get('version');
-                        $latestVersion = app('laravel-crm.settings')->get('version_latest');
-                    @endphp
-                    @if($currentVersion && $latestVersion && version_compare($currentVersion, $latestVersion, '<'))
-                        <x-mary-badge value="Upgrade Available" class="badge-success" />
-                    @else
-                        <x-mary-badge value="Latest Version" class="badge-primary" />
-                    @endif
-                </x-slot:content>
-            </x-mary-popover>
+            <a class="navbar-brand inline-flex items-center gap-2.5 text-xl font-bold tracking-tight text-base-content" href="{{ url(route('laravel-crm.dashboard')) }}">
+                <span class="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-content text-sm font-black">A</span>
+                <span class="leading-none">
+                    <span class="block">Alchemy</span>
+                    <span class="block text-[10px] font-medium uppercase tracking-widest text-base-content/60">Techfusion Automata</span>
+                </span>
+            </a>
         </x-slot:brand>
         
         <x-slot:actions>
@@ -158,139 +143,130 @@
 
             {{-- Activates the menu item when a route matches the `link` property --}}
             <x-mary-menu activate-by-route class="w-full bg-base-100 rounded-none pt-3">
-                <x-mary-menu-item title="{{ ucfirst(__('laravel-crm::lang.dashboard')) }}" icon="bxs.dashboard" link="{{ url(route('laravel-crm.dashboard')) }}" />
+                {{-- Group 1: Command --}}
+                <li class="menu-title text-[11px] uppercase tracking-wider text-base-content/50 px-3 pt-1">Command</li>
+                <x-mary-menu-item title="Dashboard" icon="bxs.dashboard" link="{{ url(route('laravel-crm.dashboard')) }}" />
+                <x-mary-menu-item title="Alchemy AI" icon="o-sparkles" link="{{ url(route('laravel-crm.chat.index')) }}" />
+                @can('view crm tasks')
+                    <x-mary-menu-item title="Tasks" icon="fas.tasks" link="{{ url(route('laravel-crm.tasks.index')) }}" />
+                @endcan
 
                 <hr class="my-2 border-t-[length:var(--border)] border-base-content/10">
 
-                @can('view crm tasks')
-                    <x-mary-menu-item title="{{ ucfirst(__('laravel-crm::lang.tasks')) }}" icon="fas.tasks" link="{{ url(route('laravel-crm.tasks.index')) }}" />
-                @endcan
-
-                @haschatenabled
-                    @can('view crm chat')
-                        <x-mary-menu-item title="{{ ucfirst(__('laravel-crm::lang.chat')) }}" icon="fas.comments" link="{{ url(route('laravel-crm.chat.index')) }}" />
-                    @endcan
-                @endhaschatenabled
-
+                {{-- Group 2: Outreach & Reputation --}}
+                <li class="menu-title text-[11px] uppercase tracking-wider text-base-content/50 px-3 pt-1">Outreach &amp; Reputation</li>
                 @hasemailmarketingenabled
                     @can('view crm email-campaigns')
-                        <x-mary-menu-item title="Channels" icon="o-signal" link="{{ url(route('laravel-crm.channels.index')) }}" />
-                        <x-mary-menu-item title="{{ ucfirst(__('laravel-crm::lang.email')) }}" icon="fas.envelope" link="{{ url(route('laravel-crm.email-campaigns.index')) }}" />
+                        <x-mary-menu-item title="Channel Health" icon="o-signal" link="{{ url(route('laravel-crm.channels.index')) }}" />
                     @endcan
                 @endhasemailmarketingenabled
-
+                @can('viewAny', \VentureDrake\LaravelCrm\Models\LinkedinCampaign::class)
+                    <x-mary-menu-item title="Social Outreach" icon="o-megaphone" link="{{ url(route('laravel-crm.linkedin-campaigns.index')) }}" />
+                @endcan
+                @hasemailmarketingenabled
+                    @can('view crm email-campaigns')
+                        <x-mary-menu-item title="Email Campaigns" icon="fas.envelope" link="{{ url(route('laravel-crm.email-campaigns.index')) }}" />
+                    @endcan
+                @endhasemailmarketingenabled
                 @hassmsmarketingenabled
                     @can('view crm sms-campaigns')
-                        <x-mary-menu-item title="{{ ucfirst(__('laravel-crm::lang.sms')) }}" icon="fas.sms" link="{{ url(route('laravel-crm.sms-campaigns.index')) }}" />
+                        <x-mary-menu-item title="SMS & WhatsApp" icon="fas.sms" link="{{ url(route('laravel-crm.sms-campaigns.index')) }}" />
                     @endcan
                 @endhassmsmarketingenabled
-
-                @can('viewAny', \VentureDrake\LaravelCrm\Models\LinkedinCampaign::class)
-                    <x-mary-menu-item title="{{ ucfirst(__('laravel-crm::lang.linkedin_outreach')) }}" icon="o-megaphone" link="{{ url(route('laravel-crm.linkedin-campaigns.index')) }}" />
-                    <x-mary-menu-item title="Outreach Analytics" icon="o-chart-bar" link="{{ url(route('laravel-crm.outreach-analytics.index')) }}" />
-                @endcan
                 @can('viewAny', \VentureDrake\LaravelCrm\Models\OutreachPost::class)
-                    <x-mary-menu-item title="Scheduled Posts" icon="o-calendar-days" link="{{ url(route('laravel-crm.outreach-posts.index')) }}" />
+                    <x-mary-menu-item title="Content Calendar" icon="o-calendar-days" link="{{ url(route('laravel-crm.outreach-posts.index')) }}" />
                 @endcan
-
-                @canany(['view crm activities', 'view crm tasks', 'view crm notes'])
-                    <x-mary-menu-item title="{{ ucfirst(__('laravel-crm::lang.activity')) }}" icon="fas.timeline" link="{{ url(route('laravel-crm.activities.index')) }}" />
-                @endcanany
+                @can('viewAny', \VentureDrake\LaravelCrm\Models\LinkedinCampaign::class)
+                    <x-mary-menu-item title="Analytics" icon="o-chart-bar" link="{{ url(route('laravel-crm.outreach-analytics.index')) }}" />
+                @endcan
 
                 <hr class="my-2 border-t-[length:var(--border)] border-base-content/10">
 
+                {{-- Group 3: Pipeline --}}
+                <li class="menu-title text-[11px] uppercase tracking-wider text-base-content/50 px-3 pt-1">Pipeline</li>
                 @hasleadsenabled
                     @can('view crm leads')
-                        <x-mary-menu-item title="{{ ucfirst(__('laravel-crm::lang.leads')) }}" icon="fas.crosshairs" link="{{ url(route('laravel-crm.leads.index')) }}" />
+                        <x-mary-menu-item title="Leads" icon="fas.crosshairs" link="{{ url(route('laravel-crm.leads.index')) }}" />
                     @endcan
                 @endhasleadsenabled
-
                 @hasdealsenabled
                     @can('view crm deals')
-                        <x-mary-menu-item title="{{ ucfirst(__('laravel-crm::lang.deals')) }}" icon="fas.dollar-sign" link="{{ url(route('laravel-crm.deals.index')) }}" />
+                        <x-mary-menu-item title="Deals" icon="fas.dollar-sign" link="{{ url(route('laravel-crm.deals.index')) }}" />
                     @endcan
                 @endhasdealsenabled
-
                 @hasquotesenabled
                     @can('view crm quotes')
-                        <x-mary-menu-item title="{{ ucfirst(__('laravel-crm::lang.quotes')) }}" icon="fas.file-lines" link="{{ url(route('laravel-crm.quotes.index')) }}" />
+                        <x-mary-menu-item title="Quotes" icon="fas.file-lines" link="{{ url(route('laravel-crm.quotes.index')) }}" />
                     @endcan
                 @endhasquotesenabled
-
-                <hr class="my-2 border-t-[length:var(--border)] border-base-content/10">
-
-                @hasordersenabled
-                    @can('view crm orders')
-                        <x-mary-menu-item title="{{ ucfirst(__('laravel-crm::lang.orders')) }}" icon="fas.shopping-cart" link="{{ url(route('laravel-crm.orders.index')) }}" />
-                    @endcan
-                @endhasordersenabled
-
-                @hasinvoicesenabled
-                    @can('view crm invoices')
-                        <x-mary-menu-item title="{{ ucfirst(__('laravel-crm::lang.invoices')) }}" icon="fas.file-invoice" link="{{ url(route('laravel-crm.invoices.index')) }}" />
-                    @endcan
-                @endhasinvoicesenabled
-
-                @hasdeliveriesenabled
-                    @can('view crm deliveries')
-                        <x-mary-menu-item title="{{ ucfirst(__('laravel-crm::lang.deliveries')) }}" icon="fas.shipping-fast" link="{{ url(route('laravel-crm.deliveries.index')) }}" />
-                    @endcan
-                @endhasdeliveriesenabled
-
-                @haspurchaseordersenabled
-                    @can('view crm purchase orders')
-                        <x-mary-menu-item title="{{ ucfirst(__('laravel-crm::lang.purchase_orders')) }}" icon="fas.file-invoice-dollar" link="{{ url(route('laravel-crm.purchase-orders.index')) }}" />
-                    @endcan
-                @endhaspurchaseordersenabled
-
-                <hr class="my-2 border-t-[length:var(--border)] border-base-content/10">
-
                 @can('view crm people')
-                    <x-mary-menu-item title="{{ ucfirst(__('laravel-crm::lang.people')) }}" icon="fas.user-circle" link="{{ url(route('laravel-crm.people.index')) }}" />
+                    <x-mary-menu-item title="Contacts" icon="fas.user-circle" link="{{ url(route('laravel-crm.people.index')) }}" />
                 @endcan
-
                 @can('view crm organizations')
-                    <x-mary-menu-item title="{{ ucfirst(__('laravel-crm::lang.organizations')) }}" icon="fas.building" link="{{ url(route('laravel-crm.organizations.index')) }}" />
+                    <x-mary-menu-item title="Companies" icon="fas.building" link="{{ url(route('laravel-crm.organizations.index')) }}" />
                 @endcan
-
-                @can('view crm users')
-                    <x-mary-menu-item title="{{ ucfirst(__('laravel-crm::lang.users')) }}" icon="fas.user" link="{{ url(route('laravel-crm.users.index')) }}" />
-                @endcan
-
-                @hasteamsenabled
-                    @can('view crm teams')
-                        <x-mary-menu-item title="{{ ucfirst(__('laravel-crm::lang.teams')) }}" icon="fas.users" link="{{ url(route('laravel-crm.teams.index')) }}" />
-                    @endcan
-                @endhasteamsenabled
-                
-                <hr class="my-2 border-t-[length:var(--border)] border-base-content/10">
-                @hasfeaturesenabled
-                    @can('view crm features')
-                    <x-mary-menu-item title="{{ ucfirst(__('laravel-crm::lang.features')) }}" icon="fas.lightbulb" link="{{ url(route('laravel-crm.features.index')) }}" />
-                    @endcan
-                @endhasfeaturesenabled
-
-                @hasmonitoringenabled
-                    @can('view crm monitors')
-                        <x-mary-menu-item title="{{ ucfirst(__('laravel-crm::lang.monitors')) }}" icon="fas.heartbeat" link="{{ url(route('laravel-crm.monitors.index')) }}" />
-                    @endcan
-                @endhasmonitoringenabled
-                
-                @canany(['view crm features', 'view crm monitors'])
-                    <hr class="my-2 border-t-[length:var(--border)] border-base-content/10">
+                @canany(['view crm activities', 'view crm tasks', 'view crm notes'])
+                    <x-mary-menu-item title="Activity" icon="fas.timeline" link="{{ url(route('laravel-crm.activities.index')) }}" />
                 @endcanany
-                
-                @can('view crm products')
-                    <x-mary-menu-item title="{{ ucfirst(__('laravel-crm::lang.products')) }}" icon="fas.tag" link="{{ url(route('laravel-crm.products.index')) }}" />
-                @endcan
+
+                <hr class="my-2 border-t-[length:var(--border)] border-base-content/10">
+
+                {{-- Group 4: Billing & Ops (Collapsed Submenus) --}}
+                <li class="menu-title text-[11px] uppercase tracking-wider text-base-content/50 px-3 pt-1">Billing &amp; Ops</li>
+                @canany(['view crm orders', 'view crm invoices', 'view crm deliveries', 'view crm purchase orders'])
+                    <x-mary-menu-sub title="Billing & Fulfillment" icon="fas.file-invoice-dollar" link="###">
+                        @hasordersenabled
+                            @can('view crm orders')
+                                <x-mary-menu-item title="Orders" link="{{ url(route('laravel-crm.orders.index')) }}" />
+                            @endcan
+                        @endhasordersenabled
+                        @hasinvoicesenabled
+                            @can('view crm invoices')
+                                <x-mary-menu-item title="Invoices" link="{{ url(route('laravel-crm.invoices.index')) }}" />
+                            @endcan
+                        @endhasinvoicesenabled
+                        @hasdeliveriesenabled
+                            @can('view crm deliveries')
+                                <x-mary-menu-item title="Deliveries" link="{{ url(route('laravel-crm.deliveries.index')) }}" />
+                            @endcan
+                        @endhasdeliveriesenabled
+                        @haspurchaseordersenabled
+                            @can('view crm purchase orders')
+                                <x-mary-menu-item title="Purchase Orders" link="{{ url(route('laravel-crm.purchase-orders.index')) }}" />
+                            @endcan
+                        @endhaspurchaseordersenabled
+                    </x-mary-menu-sub>
+                @endcanany
+
+                @canany(['view crm users', 'view crm teams', 'view crm products', 'view crm features', 'view crm monitors'])
+                    <x-mary-menu-sub title="Workspace" icon="fas.users" link="###">
+                        @can('view crm users')
+                            <x-mary-menu-item title="Users" link="{{ url(route('laravel-crm.users.index')) }}" />
+                        @endcan
+                        @hasteamsenabled
+                            @can('view crm teams')
+                                <x-mary-menu-item title="Teams" link="{{ url(route('laravel-crm.teams.index')) }}" />
+                            @endcan
+                        @endhasteamsenabled
+                        @can('view crm products')
+                            <x-mary-menu-item title="Products" link="{{ url(route('laravel-crm.products.index')) }}" />
+                        @endcan
+                        @hasmonitoringenabled
+                            @can('view crm monitors')
+                                <x-mary-menu-item title="Monitors" link="{{ url(route('laravel-crm.monitors.index')) }}" />
+                            @endcan
+                        @endhasmonitoringenabled
+                        @hasfeaturesenabled
+                            @can('view crm features')
+                                <x-mary-menu-item title="Feature Requests" link="{{ url(route('laravel-crm.features.index')) }}" />
+                            @endcan
+                        @endhasfeaturesenabled
+                    </x-mary-menu-sub>
+                @endcanany
 
                 @canany(['view crm settings', 'view crm roles', 'view crm pipelines', 'view crm product categories', 'view crm tax rates', 'view crm labels', 'view crm lead sources', 'view crm fields', 'view crm integrations', 'manage crm chat widgets'])
-                    <x-mary-menu-separator />
                     <x-mary-menu-sub title="{{ ucfirst(__('laravel-crm::lang.settings')) }}" icon="fas.cog" link="###">
                         @can('view crm settings')
-                            {{-- `exact` is required here: MaryUI marks an item active on URL
-                                 prefix match, so /crm/settings would also light up for its
-                                 nested pages (/crm/settings/templates, feature-statuses). --}}
                             <x-mary-menu-item exact link="{{ url(route('laravel-crm.settings.edit')) }}" title="{{ ucwords(__('laravel-crm::lang.general_settings')) }}" />
                             <x-mary-menu-item link="{{ url(route('laravel-crm.settings.templates.edit')) }}" title="{{ ucwords(__('laravel-crm::lang.templates')) }}" />
                         @endcan
@@ -323,19 +299,15 @@
                                 <x-mary-menu-item link="{{ url(route('laravel-crm.integrations.sms')) }}" title="{{ ucwords(__('laravel-crm::lang.sms_provider')) }}" />
                             @endhassmsmarketingenabled
                         @endcan
-                        @haschatenabled
-                            @can('manage crm chat widgets')
-                                <x-mary-menu-item link="{{ url(route('laravel-crm.chat-widgets.index')) }}" title="{{ ucwords(__('laravel-crm::lang.chat_widgets')) }}" />
-                            @endcan
-                        @endhaschatenabled
+                        @if(config('laravel-crm.public_chat_enabled'))
+                            @haschatenabled
+                                @can('manage crm chat widgets')
+                                    <x-mary-menu-item link="{{ url(route('laravel-crm.chat-widgets.index')) }}" title="{{ ucwords(__('laravel-crm::lang.chat_widgets')) }}" />
+                                @endcan
+                            @endhaschatenabled
+                        @endif
                     </x-mary-menu-sub>
                 @endcanany
-
-                @if(config('laravel-crm.update_notifications'))
-                    @can('view crm updates') 
-                        <x-mary-menu-item title="{{ ucfirst(__('laravel-crm::lang.updates')) }}" icon="fas.cloud-download-alt" link="{{ url(route('laravel-crm.updates.index')) }}" />
-                    @endcan
-                @endif    
 
             </x-mary-menu>
         </x-slot:sidebar>

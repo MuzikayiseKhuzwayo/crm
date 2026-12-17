@@ -1137,10 +1137,11 @@ class LaravelCrmServiceProvider extends ServiceProvider
         Livewire::component('crm-task-item', TaskItem::class);
         Livewire::component('crm-task-related', TaskRelated::class);
 
-        // Chat
+        // Chat & Alchemy AI
         Livewire::component('crm-chat-index', ChatIndex::class);
         Livewire::component('crm-chat-show', ChatShow::class);
         Livewire::component('crm-settings-chat-widget-index', ChatWidgetIndex::class);
+        Livewire::component('crm-alchemy-ai-chat', \VentureDrake\LaravelCrm\Livewire\AlchemyAi\ChatIndex::class);
         Livewire::component('crm-settings-chat-widget-edit', ChatWidgetEdit::class);
         Livewire::component('crm-settings-chat-widget-show', ChatWidgetShow::class);
 
@@ -1483,6 +1484,11 @@ class LaravelCrmServiceProvider extends ServiceProvider
         // Automatically apply the package configuration
         $this->mergeConfigFrom(__DIR__.'/../config/package.php', 'laravel-crm');
         $this->mergeConfigFrom(__DIR__.'/../config/laravel-crm.php', 'laravel-crm');
+
+        $this->app->bind(
+            \VentureDrake\LaravelCrm\Services\Ai\AiProviderInterface::class,
+            \VentureDrake\LaravelCrm\Services\Ai\CloudflareWorkersAiProvider::class
+        );
 
         if ($dbConn = env('DB_CONNECTION')) {
             config(['database.default' => $dbConn]);
