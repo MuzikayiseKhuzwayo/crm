@@ -338,23 +338,30 @@ class OpportunityDiscoveryService
     {
         $candidates = [];
 
-        // 1. Try Treg Reddit endpoint (default: treg.reddit.search.posts, POST {"q": "..."})
+        // 1. Try Treg Reddit endpoint (default: treg.reddit.search.posts, POST {"q": "...", "sort": "new"})
         $tregRedditEndpoint = $this->resolveTregEndpoint('laravel-crm.treg.reddit_endpoint', 'treg.reddit.search.posts');
         if ($treg->isConfigured() && $tregRedditEndpoint !== '') {
             try {
                 $res = $treg->call($tregRedditEndpoint, 'POST', [
                     'q' => $query,
+                    'sort' => 'new',
+                    'time' => 'week',
                     'limit' => $maxPerSource,
                 ], $teamId);
 
-                $posts = $res['data']['posts']
+                $posts = $res['data']['output']['posts']
+                    ?? $res['data']['posts']
                     ?? $res['data']['output']['data']['posts']
                     ?? $res['data']['data']['posts']
                     ?? $res['data']['results']
                     ?? [];
 
-                foreach (array_slice((array) $posts, 0, $maxPerSource) as $post) {
+                foreach (array_slice((array) $posts, 0, $maxPerSource * 2) as $post) {
                     if (! is_array($post)) {
+                        continue;
+                    }
+                    $postDate = $post['created_utc'] ?? $post['created_at'] ?? $post['createdAt'] ?? $post['date'] ?? $post['time'] ?? null;
+                    if (! $this->isWithinRecencyWindow($postDate, 14)) {
                         continue;
                     }
                     $permalink = (string) ($post['permalink'] ?? '');
@@ -382,10 +389,13 @@ class OpportunityDiscoveryService
                         'snippet' => mb_substr($snippet, 0, 800),
                         'matched_keyword' => $query,
                     ];
+                    if (count($candidates) >= $maxPerSource) {
+                        break;
+                    }
                 }
 
                 if (count($candidates) > 0) {
-                    $this->sourceHealth['reddit'] = ['status' => 'ok', 'count' => count($candidates), 'message' => 'Treg Reddit live'];
+                    $this->sourceHealth['reddit'] = ['status' => 'ok', 'count' => count($candidates), 'message' => 'Treg Reddit live (recent)'];
 
                     return $candidates;
                 }
@@ -550,12 +560,15 @@ class OpportunityDiscoveryService
         }
 
         try {
+            $sinceDate = now()->subDays(7)->toDateString();
             $res = $treg->call($xEndpoint, 'POST', [
-                'q' => $query,
+                'q' => "{$query} since:{$sinceDate}",
+                'sort' => 'latest',
                 'limit' => $maxPerSource,
             ], $teamId);
 
-            $tweets = $res['data']['posts']
+            $tweets = $res['data']['output']['posts']
+                ?? $res['data']['posts']
                 ?? $res['data']['output']['data']['tweets']
                 ?? $res['data']['data']['tweets']
                 ?? $res['data']['tweets']
@@ -563,8 +576,12 @@ class OpportunityDiscoveryService
                 ?? [];
 
             $candidates = [];
-            foreach (array_slice((array) $tweets, 0, $maxPerSource) as $tweet) {
+            foreach (array_slice((array) $tweets, 0, $maxPerSource * 2) as $tweet) {
                 if (! is_array($tweet)) {
+                    continue;
+                }
+                $tweetDate = $tweet['created_at'] ?? $tweet['createdAt'] ?? $tweet['date'] ?? null;
+                if (! $this->isWithinRecencyWindow($tweetDate, 14)) {
                     continue;
                 }
                 $text = trim((string) ($tweet['text'] ?? $tweet['full_text'] ?? $tweet['content'] ?? ''));
@@ -628,6 +645,8 @@ class OpportunityDiscoveryService
         try {
             $res = $treg->call($fbEndpoint, 'GET', [
                 'keyword' => $query,
+                'startDate' => now()->subDays(14)->toDateString(),
+                'endDate' => now()->toDateString(),
             ], $teamId, '0.05');
 
             $posts = $res['data']['data']['posts']
@@ -757,17 +776,18 @@ class OpportunityDiscoveryService
 
     /**
      * Hacker News Algolia API — free, unauthenticated, reliable from VPS IPs.
-     * Uses relevance-ranked /search with phrase matching so unrelated Show HN posts never pollute the feed.
+     * Strictly filters for hyper-recent threads (last 7 days) sorted newest-first with phrase matching.
      *
      * @return array<int, array<string, mixed>>
      */
     protected function fetchHackerNews(string $query, int $maxPerSource): array
     {
         try {
-            $sinceTs = now()->subDays(180)->timestamp;
-            $res = Http::timeout(15)->retry(2, 300)->get('https://hn.algolia.com/api/v1/search', [
+            $sinceTs = now()->subDays(7)->timestamp;
+            $res = Http::timeout(15)->retry(2, 300)->get('https://hn.algolia.com/api/v1/search_by_date', [
                 'query' => '"'.$query.'"',
                 'tags' => '(story,ask_hn)',
+                'restrictSearchableAttributes' => 'title,story_text',
                 'numericFilters' => "created_at_i>{$sinceTs}",
                 'hitsPerPage' => $maxPerSource,
             ]);
@@ -786,6 +806,9 @@ class OpportunityDiscoveryService
             $candidates = [];
             foreach (array_slice((array) $hits, 0, $maxPerSource) as $hit) {
                 if (! is_array($hit) || empty($hit['objectID'])) {
+                    continue;
+                }
+                if (isset($hit['created_at_i']) && (int) $hit['created_at_i'] < $sinceTs) {
                     continue;
                 }
                 $title = trim((string) ($hit['title'] ?? ''));
@@ -834,9 +857,10 @@ class OpportunityDiscoveryService
      */
     protected function fetchSerpHighIntent(TregClient $treg, ?int $teamId, string $query, int $maxPerSource): array
     {
+        $afterDate = now()->subDays(14)->toDateString();
         $dorks = [
-            "site:reddit.com/r/ {$query} (best OR alternatives OR recommend OR \"what do you use\" OR \"looking for\")",
-            "(site:x.com/*/status/ OR site:facebook.com/groups/ OR site:instagram.com/p/ OR site:linkedin.com/posts/) \"{$query}\" (best OR alternatives OR recommend OR help OR tool)",
+            "site:reddit.com/r/ {$query} (best OR alternatives OR recommend OR \"what do you use\" OR \"looking for\") after:{$afterDate}",
+            "(site:x.com/*/status/ OR site:facebook.com/groups/ OR site:instagram.com/p/ OR site:linkedin.com/posts/) \"{$query}\" (best OR alternatives OR recommend OR help OR tool) after:{$afterDate}",
         ];
         $perDork = max(2, (int) ceil($maxPerSource / 2));
 
@@ -851,13 +875,16 @@ class OpportunityDiscoveryService
                         'limit' => $perDork,
                     ], $teamId);
 
-                    $results = $res['data']['results']
+                    $results = $res['data']['output']['results']
+                        ?? $res['data']['results']
                         ?? $res['data']['organic']
-                        ?? $res['data']['output']['results']
                         ?? [];
 
                     foreach (array_slice((array) $results, 0, $perDork) as $hit) {
                         if (! is_array($hit)) {
+                            continue;
+                        }
+                        if (! $this->isWithinRecencyWindow($hit['date'] ?? null, 14)) {
                             continue;
                         }
                         $link = (string) ($hit['url'] ?? $hit['link'] ?? '');
@@ -891,7 +918,7 @@ class OpportunityDiscoveryService
                     $this->sourceHealth['serp'] = [
                         'status' => 'ok',
                         'count' => count($candidates),
-                        'message' => 'Treg Google SERP live',
+                        'message' => 'Treg Google SERP live (14d)',
                     ];
 
                     return $candidates;
@@ -907,7 +934,7 @@ class OpportunityDiscoveryService
             $this->sourceHealth['serp'] = [
                 'status' => $treg->isConfigured() ? 'empty' : 'skipped',
                 'count' => 0,
-                'message' => $treg->isConfigured() ? 'No SERP matches' : 'Set TREG_TOKEN or SERPER_API_KEY for Google high-intent dorks',
+                'message' => $treg->isConfigured() ? 'No recent SERP matches (14d)' : 'Set TREG_TOKEN or SERPER_API_KEY for Google high-intent dorks',
             ];
 
             return [];
@@ -922,7 +949,7 @@ class OpportunityDiscoveryService
                 ])->timeout(10)->post('https://google.serper.dev/search', [
                     'q' => $dork,
                     'num' => $perDork,
-                    'tbs' => 'qdr:y',
+                    'tbs' => 'qdr:w',
                 ]);
 
                 if (! $res->successful()) {
@@ -934,6 +961,9 @@ class OpportunityDiscoveryService
                 $organic = $res->json('organic') ?? [];
                 foreach (array_slice((array) $organic, 0, $perDork) as $hit) {
                     if (! is_array($hit) || empty($hit['link'])) {
+                        continue;
+                    }
+                    if (! $this->isWithinRecencyWindow($hit['date'] ?? null, 14)) {
                         continue;
                     }
                     $link = (string) $hit['link'];
@@ -967,7 +997,7 @@ class OpportunityDiscoveryService
             $this->sourceHealth['serp'] = [
                 'status' => count($candidates) > 0 ? 'ok' : 'empty',
                 'count' => count($candidates),
-                'message' => count($candidates) > 0 ? 'Serper Google high-intent dorks live' : 'No SERP matches',
+                'message' => count($candidates) > 0 ? 'Serper Google high-intent dorks live (7d)' : 'No recent SERP matches',
             ];
 
             return $candidates;
@@ -976,6 +1006,59 @@ class OpportunityDiscoveryService
 
             return [];
         }
+    }
+
+    /**
+     * Hard client-side recency guard: drops any post whose timestamp/date string is older than $maxAgeDays.
+     * Returns true when timestamp is missing/unparseable (relies on upstream query filter).
+     */
+    public function isWithinRecencyWindow(mixed $rawDate, int $maxAgeDays = 14): bool
+    {
+        if ($rawDate === null || $rawDate === '') {
+            return true;
+        }
+
+        $cutoffTs = now()->subDays($maxAgeDays)->timestamp;
+
+        if (is_numeric($rawDate)) {
+            $ts = (int) $rawDate;
+            if ($ts > 9999999999) {
+                $ts = (int) floor($ts / 1000);
+            }
+
+            return $ts >= $cutoffTs;
+        }
+
+        $str = strtolower(trim((string) $rawDate));
+        if ($str === '') {
+            return true;
+        }
+
+        if (preg_match('/(\d+)\s+(year|month)s?\s+ago/', $str, $m) === 1) {
+            $val = (int) $m[1];
+            $days = $m[2] === 'year' ? $val * 365 : $val * 30;
+
+            return $days <= $maxAgeDays;
+        }
+
+        if (preg_match('/(\d+)\s+week(s)?\s+ago/', $str, $m) === 1) {
+            return ((int) $m[1] * 7) <= $maxAgeDays;
+        }
+
+        if (preg_match('/(\d+)\s+day(s)?\s+ago/', $str, $m) === 1) {
+            return (int) $m[1] <= $maxAgeDays;
+        }
+
+        if (preg_match('/(hour|minute|second|just now|today|yesterday)/', $str) === 1) {
+            return true;
+        }
+
+        $parsed = strtotime((string) $rawDate);
+        if ($parsed !== false) {
+            return $parsed >= $cutoffTs;
+        }
+
+        return true;
     }
 
     protected function isJunkRedirectUrl(string $url): bool

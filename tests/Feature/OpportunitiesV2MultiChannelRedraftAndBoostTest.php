@@ -266,3 +266,85 @@ it('redrafts opportunity comments across angles, stores draft history, restores 
 
     expect($opp->fresh()->ai_draft)->toBe('Initial draft text.');
 });
+
+it('drops stale Reddit (>14d) and Hacker News (>7d) posts and sends recency filters to Treg', function () {
+    config()->set('laravel-crm.treg.token', 'treg_tok_recency');
+    config()->set('laravel-crm.opportunities.serper_api_key', '');
+    config()->set('laravel-crm.alchemy_ai.cloudflare.account_id', '');
+    config()->set('laravel-crm.alchemy_ai.cloudflare.api_token', '');
+
+    $service = app(OpportunityDiscoveryService::class);
+
+    expect($service->isWithinRecencyWindow('2 years ago', 14))->toBeFalse()
+        ->and($service->isWithinRecencyWindow('4 months ago', 14))->toBeFalse()
+        ->and($service->isWithinRecencyWindow(now()->subDays(90)->timestamp, 14))->toBeFalse()
+        ->and($service->isWithinRecencyWindow('3 days ago', 14))->toBeTrue()
+        ->and($service->isWithinRecencyWindow('5 hours ago', 14))->toBeTrue()
+        ->and($service->isWithinRecencyWindow(now()->subDays(2)->timestamp, 14))->toBeTrue();
+
+    Http::fake([
+        'https://treg.to/call/anyapi.linkedin.search.posts' => Http::response(['posts' => []], 200),
+        'https://treg.to/call/treg.reddit.search.posts' => Http::response([
+            'output' => ['posts' => [
+                [
+                    'title' => 'Ancient 2-year-old Reddit thread',
+                    'url' => 'https://www.reddit.com/r/sales/comments/old1/ancient/',
+                    'created_utc' => now()->subYears(2)->timestamp,
+                    'author' => 'old_user',
+                ],
+                [
+                    'title' => 'Fresh Reddit thread from yesterday',
+                    'url' => 'https://www.reddit.com/r/sales/comments/new1/fresh/',
+                    'created_utc' => now()->subDay()->timestamp,
+                    'author' => 'fresh_user',
+                ],
+            ]],
+        ], 200),
+        'https://treg.to/call/treg.x.search.posts' => Http::response(['output' => ['posts' => []]], 200),
+        'https://treg.to/call/justoneapi.facebook-search-post-v1*' => Http::response(['data' => ['posts' => []]], 200),
+        'https://treg.to/call/treg.instagram.hashtag.posts' => Http::response(['posts' => []], 200),
+        'https://hn.algolia.com/api/v1/search_by_date*' => Http::response([
+            'hits' => [
+                [
+                    'objectID' => '111111',
+                    'title' => 'Stale HN post from 4 months ago',
+                    'created_at_i' => now()->subDays(120)->timestamp,
+                    'author' => 'stale_hn',
+                ],
+                [
+                    'objectID' => '222222',
+                    'title' => 'Brand new HN post from today',
+                    'created_at_i' => now()->subHours(6)->timestamp,
+                    'author' => 'fresh_hn',
+                ],
+            ],
+        ], 200),
+        'https://treg.to/call/treg.google.serp.organic' => Http::response([
+            'output' => ['results' => [
+                [
+                    'title' => 'Old SERP thread',
+                    'url' => 'https://www.reddit.com/r/SaaS/comments/serp_old/',
+                    'snippet' => 'Old thread.',
+                    'date' => '2 years ago',
+                ],
+            ]],
+        ], 200),
+    ]);
+
+    $profile = WorkspaceProfile::forCurrentWorkspace();
+    $profile->update(['company_name' => 'Alchemy', 'icp_structured_json' => ['search_keywords' => ['cold email']]]);
+
+    $found = $service->discoverForWorkspace($profile);
+    $urls = $found->pluck('source_url')->all();
+
+    expect($urls)->toContain('https://www.reddit.com/r/sales/comments/new1/fresh/')
+        ->and($urls)->toContain('https://news.ycombinator.com/item?id=222222')
+        ->and($urls)->not->toContain('https://www.reddit.com/r/sales/comments/old1/ancient/')
+        ->and($urls)->not->toContain('https://news.ycombinator.com/item?id=111111')
+        ->and($urls)->not->toContain('https://www.reddit.com/r/SaaS/comments/serp_old/');
+
+    Http::assertSent(fn ($req) => str_contains($req->url(), 'treg.reddit.search.posts')
+        && ($req['sort'] ?? null) === 'new');
+    Http::assertSent(fn ($req) => str_contains($req->url(), 'treg.google.serp.organic')
+        && str_contains((string) ($req['q'] ?? ''), 'after:'));
+});
