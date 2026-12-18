@@ -6,7 +6,7 @@
                 <span>Opportunities Radar</span>
             </h1>
             <p class="text-sm text-base-content/60">
-                High-intent conversations across Reddit, X, LinkedIn, Hacker News &amp; web forums — drafted in your Voice DNA with helpful public replies + 1:1 DM bridges.
+                High-intent conversations across Reddit, X, LinkedIn, Facebook, Instagram, Hacker News &amp; Google SERP — drafted in your Voice DNA with helpful public replies + 1:1 DM bridges.
             </p>
         </div>
 
@@ -85,6 +85,8 @@
                 <option value="reddit">Reddit</option>
                 <option value="x">X (Twitter)</option>
                 <option value="linkedin">LinkedIn</option>
+                <option value="facebook">Facebook</option>
+                <option value="instagram">Instagram</option>
                 <option value="hackernews">Hacker News</option>
                 <option value="web">Web / Forums</option>
             </select>

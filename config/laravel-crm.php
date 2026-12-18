@@ -509,8 +509,11 @@ return [
         'token' => env('TREG_TOKEN', ''),
         'max_cost_usd' => (string) env('TREG_MAX_COST_USD', '0.02'),
         'timeout' => (int) env('TREG_TIMEOUT', 25),
-        'reddit_endpoint' => env('TREG_REDDIT_ENDPOINT', ''),
-        'x_endpoint' => env('TREG_X_ENDPOINT', ''),
+        'reddit_endpoint' => env('TREG_REDDIT_ENDPOINT', 'treg.reddit.search.posts'),
+        'x_endpoint' => env('TREG_X_ENDPOINT', 'treg.x.search.posts'),
+        'facebook_endpoint' => env('TREG_FACEBOOK_ENDPOINT', 'justoneapi.facebook-search-post-v1'),
+        'instagram_endpoint' => env('TREG_INSTAGRAM_ENDPOINT', 'treg.instagram.hashtag.posts'),
+        'serp_endpoint' => env('TREG_SERP_ENDPOINT', 'treg.google.serp.organic'),
     ],
 
     'opportunities' => [

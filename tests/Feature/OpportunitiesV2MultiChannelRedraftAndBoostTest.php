@@ -9,10 +9,9 @@ use VentureDrake\LaravelCrm\Models\OutreachActivity;
 use VentureDrake\LaravelCrm\Models\WorkspaceProfile;
 use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityDiscoveryService;
 
-it('discovers multi-channel opportunities across LinkedIn, Reddit, X, Hacker News, and Serper high-intent dorks with source health', function () {
+it('discovers multi-channel opportunities across LinkedIn, Reddit, X, Facebook, Instagram, Hacker News, and Treg Google SERP on one TREG_TOKEN', function () {
     config()->set('laravel-crm.treg.token', 'treg_tok_multi');
-    config()->set('laravel-crm.treg.x_endpoint', 'anyapi.twitter.search.tweets');
-    config()->set('laravel-crm.opportunities.serper_api_key', 'serper_key_test');
+    config()->set('laravel-crm.opportunities.serper_api_key', '');
     config()->set('laravel-crm.alchemy_ai.cloudflare.account_id', 'acc_multi');
     config()->set('laravel-crm.alchemy_ai.cloudflare.api_token', 'tok_multi');
 
@@ -25,17 +24,35 @@ it('discovers multi-channel opportunities across LinkedIn, Reddit, X, Hacker New
                 'url' => 'https://www.linkedin.com/posts/elena-ops-1',
             ]]]],
         ], 200, ['X-Treg-Call-Id' => 'call_li', 'X-Treg-Cost-Micro' => '1000']),
+        'https://treg.to/call/treg.reddit.search.posts' => Http::response([
+            'posts' => [],
+        ], 200),
         'https://www.reddit.com/search.json*' => Http::response(['message' => 'Too Many Requests'], 429),
-        'https://treg.to/call/anyapi.twitter.search.tweets' => Http::response([
-            'output' => ['data' => ['tweets' => [[
+        'https://treg.to/call/treg.x.search.posts' => Http::response([
+            'posts' => [[
                 'id' => '998877',
                 'authorName' => 'Sam Builder',
                 'authorHandle' => 'sambuilder',
                 'text' => 'What do you use for B2B cold email warmup without burning domains?',
                 'url' => 'https://x.com/sambuilder/status/998877',
-            ]]]],
-        ], 200, ['X-Treg-Call-Id' => 'call_x', 'X-Treg-Cost-Micro' => '900']),
-        'https://hn.algolia.com/api/v1/search_by_date*' => Http::response([
+            ]],
+        ], 200, ['X-Treg-Call-Id' => 'call_x', 'X-Treg-Cost-Micro' => '750']),
+        'https://treg.to/call/justoneapi.facebook-search-post-v1*' => Http::response([
+            'data' => ['posts' => [[
+                'author_name' => 'Maya Agency',
+                'author_url' => 'https://www.facebook.com/mayaagency',
+                'text' => 'Anyone recommend an outbound CRM that does warmup properly?',
+                'url' => 'https://www.facebook.com/mayaagency/posts/12345',
+            ]]],
+        ], 200, ['X-Treg-Call-Id' => 'call_fb', 'X-Treg-Cost-Micro' => '28000']),
+        'https://treg.to/call/treg.instagram.hashtag.posts' => Http::response([
+            'posts' => [[
+                'username' => 'growthfounder',
+                'shortcode' => 'C9abc123',
+                'caption' => 'Testing new cold email warmup stacks for our B2B agency.',
+            ]],
+        ], 200, ['X-Treg-Call-Id' => 'call_ig', 'X-Treg-Cost-Micro' => '1880']),
+        'https://hn.algolia.com/api/v1/search*' => Http::response([
             'hits' => [[
                 'objectID' => '42424242',
                 'title' => 'Ask HN: Best Smartlead alternatives for small B2B teams?',
@@ -43,13 +60,20 @@ it('discovers multi-channel opportunities across LinkedIn, Reddit, X, Hacker New
                 'author' => 'hn_founder',
             ]],
         ], 200),
-        'https://google.serper.dev/search' => Http::response([
-            'organic' => [[
-                'title' => 'Best cold email warmup tool in 2026? : r/SaaS',
-                'link' => 'https://www.reddit.com/r/SaaS/comments/99xyz/best_warmup/',
-                'snippet' => 'Looking for alternatives to Instantly and Smartlead with native CRM.',
-            ]],
-        ], 200),
+        'https://treg.to/call/treg.google.serp.organic' => Http::response([
+            'results' => [
+                [
+                    'title' => 'Sponsored ad redirect junk',
+                    'url' => 'https://www.google.com/goto?url=CAES_SPONSORED',
+                    'snippet' => 'Should be filtered out.',
+                ],
+                [
+                    'title' => 'Best cold email warmup tool in 2026? : r/SaaS',
+                    'url' => 'https://www.reddit.com/r/SaaS/comments/99xyz/best_warmup/',
+                    'snippet' => 'Looking for alternatives to Instantly and Smartlead with native CRM.',
+                ],
+            ],
+        ], 200, ['X-Treg-Call-Id' => 'call_serp', 'X-Treg-Cost-Micro' => '480']),
         'https://api.cloudflare.com/client/v4/accounts/acc_multi/ai/run/*' => Http::response([
             'success' => true,
             'result' => [
@@ -76,9 +100,12 @@ it('discovers multi-channel opportunities across LinkedIn, Reddit, X, Hacker New
     $health = $service->lastSourceHealth();
 
     $platforms = $found->pluck('platform')->unique()->sort()->values()->all();
-    expect($platforms)->toBe(['hackernews', 'linkedin', 'reddit', 'x'])
+    expect($health['x']['status'])->toBe('ok', json_encode($health))
+        ->and($platforms)->toBe(['facebook', 'hackernews', 'instagram', 'linkedin', 'reddit', 'x'])
         ->and($health['reddit']['status'])->toBe('error')
         ->and($health['reddit']['message'])->toContain('429')
+        ->and($health['facebook']['status'])->toBe('ok')
+        ->and($health['instagram']['status'])->toBe('ok')
         ->and($health['hackernews']['status'])->toBe('ok')
         ->and($health['x']['status'])->toBe('ok')
         ->and($health['serp']['status'])->toBe('ok');
@@ -140,7 +167,7 @@ it('applies monotonic bounded relationship compounding boost for tracked repeat 
 
     Http::fake([
         'https://www.reddit.com/search.json*' => Http::response(['data' => ['children' => []]], 200),
-        'https://hn.algolia.com/api/v1/search_by_date*' => Http::response([
+        'https://hn.algolia.com/api/v1/search*' => Http::response([
             'hits' => [[
                 'objectID' => '99999',
                 'title' => 'Ask HN: Still hunting for a reliable outbound stack',

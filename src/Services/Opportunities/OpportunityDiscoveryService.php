@@ -57,17 +57,23 @@ class OpportunityDiscoveryService
         // 1. LinkedIn Post Search via Treg
         $rawCandidates = array_merge($rawCandidates, $this->fetchTregLinkedIn($treg, $profile->team_id, $query, $maxPerSource));
 
-        // 2. Reddit Search (Treg Reddit if configured + public Reddit JSON fallback with explicit status)
+        // 2. Reddit Search (Treg treg.reddit.search.posts + public Reddit JSON fallback)
         $rawCandidates = array_merge($rawCandidates, $this->fetchReddit($treg, $profile->team_id, $query, $maxPerSource));
 
-        // 3. X (Twitter) Search via Treg
+        // 3. X (Twitter) Search via Treg (treg.x.search.posts)
         $rawCandidates = array_merge($rawCandidates, $this->fetchTregX($treg, $profile->team_id, $query, $maxPerSource));
 
-        // 4. Hacker News High-Intent Search via Algolia API (free, reliable, zero datacenter blocks)
+        // 4. Facebook Public Post Search via Treg (justoneapi.facebook-search-post-v1)
+        $rawCandidates = array_merge($rawCandidates, $this->fetchTregFacebook($treg, $profile->team_id, $query, $maxPerSource));
+
+        // 5. Instagram Hashtag Post Search via Treg (treg.instagram.hashtag.posts)
+        $rawCandidates = array_merge($rawCandidates, $this->fetchTregInstagram($treg, $profile->team_id, $query, $maxPerSource));
+
+        // 6. Hacker News High-Intent Search via Algolia API (free, reliable, zero datacenter blocks)
         $rawCandidates = array_merge($rawCandidates, $this->fetchHackerNews($query, $maxPerSource));
 
-        // 5. High-Intent Google / SERP Dorks (Panoski: "best [cat] reddit", "[cat] alternatives")
-        $rawCandidates = array_merge($rawCandidates, $this->fetchSerpHighIntent($query, $maxPerSource));
+        // 7. High-Intent Google / SERP Dorks via Treg (treg.google.serp.organic) or optional Serper BYOK
+        $rawCandidates = array_merge($rawCandidates, $this->fetchSerpHighIntent($treg, $profile->team_id, $query, $maxPerSource));
 
         $created = collect();
 
@@ -332,42 +338,46 @@ class OpportunityDiscoveryService
     {
         $candidates = [];
 
-        // 1. Try Treg Reddit endpoint when configured
-        $tregRedditEndpoint = trim((string) config('laravel-crm.treg.reddit_endpoint', ''));
+        // 1. Try Treg Reddit endpoint (default: treg.reddit.search.posts, POST {"q": "..."})
+        $tregRedditEndpoint = $this->resolveTregEndpoint('laravel-crm.treg.reddit_endpoint', 'treg.reddit.search.posts');
         if ($treg->isConfigured() && $tregRedditEndpoint !== '') {
             try {
                 $res = $treg->call($tregRedditEndpoint, 'POST', [
-                    'query' => $query,
-                    'sort' => 'new',
-                    'time' => 'week',
+                    'q' => $query,
                     'limit' => $maxPerSource,
                 ], $teamId);
 
-                $posts = $res['data']['output']['data']['posts']
+                $posts = $res['data']['posts']
+                    ?? $res['data']['output']['data']['posts']
                     ?? $res['data']['data']['posts']
-                    ?? $res['data']['posts']
+                    ?? $res['data']['results']
                     ?? [];
 
                 foreach (array_slice((array) $posts, 0, $maxPerSource) as $post) {
-                    if (! is_array($post) || empty($post['url'])) {
+                    if (! is_array($post)) {
+                        continue;
+                    }
+                    $permalink = (string) ($post['permalink'] ?? '');
+                    $url = (string) ($post['url'] ?? ($permalink !== '' ? 'https://www.reddit.com'.$permalink : ''));
+                    if ($url === '') {
                         continue;
                     }
                     $title = trim((string) ($post['title'] ?? ''));
-                    $body = trim((string) ($post['selftext'] ?? $post['text'] ?? ''));
+                    $body = trim((string) ($post['selftext'] ?? $post['text'] ?? $post['body'] ?? ''));
                     $snippet = $body !== '' ? "{$title}\n\n{$body}" : $title;
                     if ($snippet === '') {
                         continue;
                     }
-                    $author = ltrim((string) ($post['author'] ?? 'redditor'), 'u/');
+                    $author = ltrim((string) ($post['author'] ?? $post['username'] ?? 'redditor'), 'u/');
                     $candidates[] = [
                         'platform' => 'reddit',
                         'source_provider' => 'treg',
                         'treg_call_id' => $res['call_id'],
                         'cost_micro_usd' => $res['cost_micro'],
-                        'source_url' => (string) $post['url'],
+                        'source_url' => $url,
                         'author_name' => 'u/'.$author,
                         'author_handle' => 'u/'.$author,
-                        'author_url' => 'https://www.reddit.com/user/'.$author,
+                        'author_url' => $author !== '' ? 'https://www.reddit.com/user/'.$author : null,
                         'title' => mb_substr($title ?: $snippet, 0, 200),
                         'snippet' => mb_substr($snippet, 0, 800),
                         'matched_keyword' => $query,
@@ -454,12 +464,12 @@ class OpportunityDiscoveryService
      */
     protected function fetchTregX(TregClient $treg, ?int $teamId, string $query, int $maxPerSource): array
     {
-        $xEndpoint = trim((string) config('laravel-crm.treg.x_endpoint', ''));
+        $xEndpoint = $this->resolveTregEndpoint('laravel-crm.treg.x_endpoint', 'treg.x.search.posts');
         if (! $treg->isConfigured() || $xEndpoint === '') {
             $this->sourceHealth['x'] = [
                 'status' => 'skipped',
                 'count' => 0,
-                'message' => $treg->isConfigured() ? 'Set TREG_X_ENDPOINT to enable Treg X search' : 'TREG_TOKEN not configured',
+                'message' => $treg->isConfigured() ? 'Treg X endpoint disabled' : 'TREG_TOKEN not configured',
             ];
 
             return [];
@@ -467,36 +477,44 @@ class OpportunityDiscoveryService
 
         try {
             $res = $treg->call($xEndpoint, 'POST', [
-                'query' => $query,
+                'q' => $query,
                 'limit' => $maxPerSource,
             ], $teamId);
 
-            $tweets = $res['data']['output']['data']['tweets']
+            $tweets = $res['data']['posts']
+                ?? $res['data']['output']['data']['tweets']
                 ?? $res['data']['data']['tweets']
                 ?? $res['data']['tweets']
+                ?? $res['data']['results']
                 ?? [];
 
             $candidates = [];
             foreach (array_slice((array) $tweets, 0, $maxPerSource) as $tweet) {
-                if (! is_array($tweet) || empty($tweet['text'])) {
+                if (! is_array($tweet)) {
                     continue;
                 }
-                $handle = ltrim((string) ($tweet['authorHandle'] ?? $tweet['username'] ?? ''), '@');
-                $url = (string) ($tweet['url'] ?? ($handle !== '' && ! empty($tweet['id']) ? "https://x.com/{$handle}/status/{$tweet['id']}" : ''));
+                $text = trim((string) ($tweet['text'] ?? $tweet['full_text'] ?? $tweet['content'] ?? ''));
+                if ($text === '') {
+                    continue;
+                }
+                $handle = ltrim((string) ($tweet['authorHandle'] ?? $tweet['username'] ?? ($tweet['author']['userName'] ?? $tweet['author']['username'] ?? '')), '@');
+                $id = (string) ($tweet['id'] ?? $tweet['tweet_id'] ?? '');
+                $url = (string) ($tweet['url'] ?? ($handle !== '' && $id !== '' ? "https://x.com/{$handle}/status/{$id}" : ''));
                 if ($url === '') {
                     continue;
                 }
+                $authorName = (string) ($tweet['authorName'] ?? ($tweet['author']['name'] ?? ($handle !== '' ? '@'.$handle : 'X User')));
                 $candidates[] = [
                     'platform' => 'x',
                     'source_provider' => 'treg',
                     'treg_call_id' => $res['call_id'],
                     'cost_micro_usd' => $res['cost_micro'],
                     'source_url' => $url,
-                    'author_name' => (string) ($tweet['authorName'] ?? ($handle !== '' ? '@'.$handle : 'X User')),
+                    'author_name' => $authorName,
                     'author_handle' => $handle !== '' ? '@'.$handle : null,
                     'author_url' => $handle !== '' ? 'https://x.com/'.$handle : null,
-                    'title' => mb_substr(trim((string) $tweet['text']), 0, 110),
-                    'snippet' => mb_substr(trim((string) $tweet['text']), 0, 800),
+                    'title' => mb_substr($text, 0, 110),
+                    'snippet' => mb_substr($text, 0, 800),
                     'matched_keyword' => $query,
                 ];
             }
@@ -516,17 +534,165 @@ class OpportunityDiscoveryService
     }
 
     /**
-     * Hacker News Algolia API — free, unauthenticated, reliable from VPS IPs,
-     * rich with Ask HN / tool-comparison / SaaS buyer threads.
+     * Public Facebook post search via Treg (default: justoneapi.facebook-search-post-v1).
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    protected function fetchTregFacebook(TregClient $treg, ?int $teamId, string $query, int $maxPerSource): array
+    {
+        $fbEndpoint = $this->resolveTregEndpoint('laravel-crm.treg.facebook_endpoint', 'justoneapi.facebook-search-post-v1');
+        if (! $treg->isConfigured() || $fbEndpoint === '') {
+            $this->sourceHealth['facebook'] = [
+                'status' => 'skipped',
+                'count' => 0,
+                'message' => $treg->isConfigured() ? 'Treg Facebook endpoint disabled' : 'TREG_TOKEN not configured',
+            ];
+
+            return [];
+        }
+
+        try {
+            $res = $treg->call($fbEndpoint, 'GET', [
+                'keyword' => $query,
+            ], $teamId, '0.05');
+
+            $posts = $res['data']['data']['posts']
+                ?? $res['data']['posts']
+                ?? $res['data']['data']
+                ?? $res['data']['results']
+                ?? [];
+
+            $candidates = [];
+            foreach (array_slice((array) $posts, 0, $maxPerSource) as $post) {
+                if (! is_array($post)) {
+                    continue;
+                }
+                $text = trim((string) ($post['text'] ?? $post['message'] ?? $post['content'] ?? ''));
+                $url = (string) ($post['url'] ?? $post['post_url'] ?? $post['permalink'] ?? '');
+                if ($url === '' || $text === '') {
+                    continue;
+                }
+                $authorName = (string) ($post['author_name'] ?? $post['authorName'] ?? ($post['author']['name'] ?? 'Facebook Member'));
+                $authorUrl = (string) ($post['author_url'] ?? $post['authorUrl'] ?? ($post['author']['url'] ?? ''));
+                $candidates[] = [
+                    'platform' => 'facebook',
+                    'source_provider' => 'treg',
+                    'treg_call_id' => $res['call_id'],
+                    'cost_micro_usd' => $res['cost_micro'],
+                    'source_url' => $url,
+                    'author_name' => $authorName,
+                    'author_handle' => $this->extractHandleFromUrl($authorUrl),
+                    'author_url' => $authorUrl !== '' ? $authorUrl : null,
+                    'title' => mb_substr(trim((string) preg_replace('/\s+/', ' ', $text)), 0, 110),
+                    'snippet' => mb_substr($text, 0, 800),
+                    'matched_keyword' => $query,
+                ];
+            }
+
+            $this->sourceHealth['facebook'] = [
+                'status' => count($candidates) > 0 ? 'ok' : 'empty',
+                'count' => count($candidates),
+                'message' => count($candidates) > 0 ? 'Treg Facebook live' : 'No matching Facebook posts',
+            ];
+
+            return $candidates;
+        } catch (\Throwable $e) {
+            $this->sourceHealth['facebook'] = ['status' => 'error', 'count' => 0, 'message' => $e->getMessage()];
+
+            return [];
+        }
+    }
+
+    /**
+     * Public Instagram hashtag post search via Treg (default: treg.instagram.hashtag.posts).
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    protected function fetchTregInstagram(TregClient $treg, ?int $teamId, string $query, int $maxPerSource): array
+    {
+        $igEndpoint = $this->resolveTregEndpoint('laravel-crm.treg.instagram_endpoint', 'treg.instagram.hashtag.posts');
+        if (! $treg->isConfigured() || $igEndpoint === '') {
+            $this->sourceHealth['instagram'] = [
+                'status' => 'skipped',
+                'count' => 0,
+                'message' => $treg->isConfigured() ? 'Treg Instagram endpoint disabled' : 'TREG_TOKEN not configured',
+            ];
+
+            return [];
+        }
+
+        $hashtag = strtolower((string) preg_replace('/[^a-zA-Z0-9]/', '', $query));
+        if ($hashtag === '') {
+            $this->sourceHealth['instagram'] = ['status' => 'skipped', 'count' => 0, 'message' => 'Empty hashtag'];
+
+            return [];
+        }
+
+        try {
+            $res = $treg->call($igEndpoint, 'POST', [
+                'hashtag' => $hashtag,
+                'limit' => $maxPerSource,
+            ], $teamId);
+
+            $posts = $res['data']['posts']
+                ?? $res['data']['output']['data']['posts']
+                ?? $res['data']['data']['posts']
+                ?? $res['data']['items']
+                ?? [];
+
+            $candidates = [];
+            foreach (array_slice((array) $posts, 0, $maxPerSource) as $post) {
+                if (! is_array($post)) {
+                    continue;
+                }
+                $caption = trim((string) ($post['caption'] ?? $post['text'] ?? ($post['caption']['text'] ?? '')));
+                $shortcode = (string) ($post['shortcode'] ?? $post['code'] ?? '');
+                $url = (string) ($post['url'] ?? ($shortcode !== '' ? "https://www.instagram.com/p/{$shortcode}/" : ''));
+                if ($url === '' || $caption === '') {
+                    continue;
+                }
+                $username = ltrim((string) ($post['username'] ?? $post['ownerUsername'] ?? ($post['owner']['username'] ?? '')), '@');
+                $candidates[] = [
+                    'platform' => 'instagram',
+                    'source_provider' => 'treg',
+                    'treg_call_id' => $res['call_id'],
+                    'cost_micro_usd' => $res['cost_micro'],
+                    'source_url' => $url,
+                    'author_name' => $username !== '' ? '@'.$username : 'Instagram Creator',
+                    'author_handle' => $username !== '' ? '@'.$username : null,
+                    'author_url' => $username !== '' ? 'https://www.instagram.com/'.$username.'/' : null,
+                    'title' => mb_substr(trim((string) preg_replace('/\s+/', ' ', $caption)), 0, 110),
+                    'snippet' => mb_substr($caption, 0, 800),
+                    'matched_keyword' => '#'.$hashtag,
+                ];
+            }
+
+            $this->sourceHealth['instagram'] = [
+                'status' => count($candidates) > 0 ? 'ok' : 'empty',
+                'count' => count($candidates),
+                'message' => count($candidates) > 0 ? 'Treg Instagram live' : 'No matching Instagram posts',
+            ];
+
+            return $candidates;
+        } catch (\Throwable $e) {
+            $this->sourceHealth['instagram'] = ['status' => 'error', 'count' => 0, 'message' => $e->getMessage()];
+
+            return [];
+        }
+    }
+
+    /**
+     * Hacker News Algolia API — free, unauthenticated, reliable from VPS IPs.
+     * Uses relevance-ranked /search with phrase matching so unrelated Show HN posts never pollute the feed.
      *
      * @return array<int, array<string, mixed>>
      */
     protected function fetchHackerNews(string $query, int $maxPerSource): array
     {
         try {
-            $sinceTs = now()->subDays(30)->timestamp;
-            $res = Http::timeout(8)->get('https://hn.algolia.com/api/v1/search_by_date', [
-                'query' => $query,
+            $sinceTs = now()->subDays(180)->timestamp;
+            $res = Http::timeout(8)->get('https://hn.algolia.com/api/v1/search', [
+                'query' => '"'.$query.'"',
                 'tags' => '(story,ask_hn)',
                 'numericFilters' => "created_at_i>{$sinceTs}",
                 'hitsPerPage' => $maxPerSource,
@@ -586,72 +752,148 @@ class OpportunityDiscoveryService
 
     /**
      * Panoski high-intent Google SERP dorks ("best [category] reddit", "[category] alternatives")
-     * via Serper.dev API when SERPER_API_KEY is configured. Automatically maps each hit
-     * to its native platform (reddit, x, linkedin, skool, web).
+     * split into dedicated Reddit + Multi-Social (X, Facebook Groups, Instagram, LinkedIn) queries,
+     * filtering out google.com/goto & ad redirect junk.
+     * Runs on Treg (`treg.google.serp.organic`) first, falling back to BYOK Serper.dev (`SERPER_API_KEY`).
      *
      * @return array<int, array<string, mixed>>
      */
-    protected function fetchSerpHighIntent(string $query, int $maxPerSource): array
+    protected function fetchSerpHighIntent(TregClient $treg, ?int $teamId, string $query, int $maxPerSource): array
     {
+        $dorks = [
+            "site:reddit.com/r/ {$query} (best OR alternatives OR recommend OR \"what do you use\" OR \"looking for\")",
+            "(site:x.com/*/status/ OR site:facebook.com/groups/ OR site:instagram.com/p/ OR site:linkedin.com/posts/) \"{$query}\" (best OR alternatives OR recommend OR help OR tool)",
+        ];
+        $perDork = max(2, (int) ceil($maxPerSource / 2));
+
+        // 1. Primary: Treg Google SERP (runs on the same TREG_TOKEN with zero extra API keys)
+        $tregSerpEndpoint = $this->resolveTregEndpoint('laravel-crm.treg.serp_endpoint', 'treg.google.serp.organic');
+        if ($treg->isConfigured() && $tregSerpEndpoint !== '') {
+            $candidates = [];
+            try {
+                foreach ($dorks as $dork) {
+                    $res = $treg->call($tregSerpEndpoint, 'POST', [
+                        'q' => $dork,
+                        'limit' => $perDork,
+                    ], $teamId);
+
+                    $results = $res['data']['results']
+                        ?? $res['data']['organic']
+                        ?? $res['data']['output']['results']
+                        ?? [];
+
+                    foreach (array_slice((array) $results, 0, $perDork) as $hit) {
+                        if (! is_array($hit)) {
+                            continue;
+                        }
+                        $link = (string) ($hit['url'] ?? $hit['link'] ?? '');
+                        if ($link === '' || $this->isJunkRedirectUrl($link)) {
+                            continue;
+                        }
+                        $title = trim((string) ($hit['title'] ?? ''));
+                        $body = trim((string) ($hit['snippet'] ?? $hit['description'] ?? ''));
+                        $snippet = $body !== '' ? "{$title}\n\n{$body}" : $title;
+                        if ($snippet === '') {
+                            continue;
+                        }
+                        $platform = $this->detectPlatformFromUrl($link);
+                        $candidates[] = [
+                            'platform' => $platform,
+                            'source_provider' => 'treg',
+                            'treg_call_id' => $res['call_id'],
+                            'cost_micro_usd' => $res['cost_micro'],
+                            'source_url' => $link,
+                            'author_name' => $platform === 'reddit' ? 'Reddit Thread' : ucfirst($platform).' Thread',
+                            'author_handle' => null,
+                            'author_url' => null,
+                            'title' => mb_substr($title, 0, 200),
+                            'snippet' => mb_substr($snippet, 0, 800),
+                            'matched_keyword' => $query,
+                        ];
+                    }
+                }
+
+                if (count($candidates) > 0) {
+                    $this->sourceHealth['serp'] = [
+                        'status' => 'ok',
+                        'count' => count($candidates),
+                        'message' => 'Treg Google SERP live',
+                    ];
+
+                    return $candidates;
+                }
+            } catch (\Throwable) {
+                // Fall through to optional Serper BYOK.
+            }
+        }
+
+        // 2. Fallback: Serper.dev (BYOK SERPER_API_KEY)
         $serperKey = trim((string) config('laravel-crm.opportunities.serper_api_key', env('SERPER_API_KEY', '')));
         if ($serperKey === '') {
-            $this->sourceHealth['serp'] = ['status' => 'skipped', 'count' => 0, 'message' => 'Set SERPER_API_KEY for Google high-intent dorks'];
+            $this->sourceHealth['serp'] = [
+                'status' => $treg->isConfigured() ? 'empty' : 'skipped',
+                'count' => 0,
+                'message' => $treg->isConfigured() ? 'No SERP matches' : 'Set TREG_TOKEN or SERPER_API_KEY for Google high-intent dorks',
+            ];
 
             return [];
         }
 
-        $dork = "(site:reddit.com/r/ OR site:x.com OR site:indiehackers.com) \"{$query}\" (best OR alternatives OR recommend OR \"what do you use\")";
-
         try {
-            $res = Http::withHeaders([
-                'X-API-KEY' => $serperKey,
-                'Content-Type' => 'application/json',
-            ])->timeout(10)->post('https://google.serper.dev/search', [
-                'q' => $dork,
-                'num' => $maxPerSource,
-                'tbs' => 'qdr:m',
-            ]);
-
-            if (! $res->successful()) {
-                $this->sourceHealth['serp'] = ['status' => 'error', 'count' => 0, 'message' => 'Serper HTTP '.$res->status()];
-
-                return [];
-            }
-
-            $organic = $res->json('organic') ?? [];
             $candidates = [];
-            foreach (array_slice((array) $organic, 0, $maxPerSource) as $hit) {
-                if (! is_array($hit) || empty($hit['link'])) {
-                    continue;
-                }
-                $link = (string) $hit['link'];
-                $title = trim((string) ($hit['title'] ?? ''));
-                $body = trim((string) ($hit['snippet'] ?? ''));
-                $snippet = $body !== '' ? "{$title}\n\n{$body}" : $title;
-                if ($snippet === '') {
-                    continue;
+            foreach ($dorks as $dork) {
+                $res = Http::withHeaders([
+                    'X-API-KEY' => $serperKey,
+                    'Content-Type' => 'application/json',
+                ])->timeout(10)->post('https://google.serper.dev/search', [
+                    'q' => $dork,
+                    'num' => $perDork,
+                    'tbs' => 'qdr:y',
+                ]);
+
+                if (! $res->successful()) {
+                    $this->sourceHealth['serp'] = ['status' => 'error', 'count' => count($candidates), 'message' => 'Serper HTTP '.$res->status()];
+
+                    return $candidates;
                 }
 
-                $platform = $this->detectPlatformFromUrl($link);
-                $candidates[] = [
-                    'platform' => $platform,
-                    'source_provider' => 'serper',
-                    'treg_call_id' => null,
-                    'cost_micro_usd' => 0,
-                    'source_url' => $link,
-                    'author_name' => $platform === 'reddit' ? 'Reddit Thread' : ucfirst($platform).' Thread',
-                    'author_handle' => null,
-                    'author_url' => null,
-                    'title' => mb_substr($title, 0, 200),
-                    'snippet' => mb_substr($snippet, 0, 800),
-                    'matched_keyword' => $query,
-                ];
+                $organic = $res->json('organic') ?? [];
+                foreach (array_slice((array) $organic, 0, $perDork) as $hit) {
+                    if (! is_array($hit) || empty($hit['link'])) {
+                        continue;
+                    }
+                    $link = (string) $hit['link'];
+                    if ($this->isJunkRedirectUrl($link)) {
+                        continue;
+                    }
+                    $title = trim((string) ($hit['title'] ?? ''));
+                    $body = trim((string) ($hit['snippet'] ?? ''));
+                    $snippet = $body !== '' ? "{$title}\n\n{$body}" : $title;
+                    if ($snippet === '') {
+                        continue;
+                    }
+
+                    $platform = $this->detectPlatformFromUrl($link);
+                    $candidates[] = [
+                        'platform' => $platform,
+                        'source_provider' => 'serper',
+                        'treg_call_id' => null,
+                        'cost_micro_usd' => 0,
+                        'source_url' => $link,
+                        'author_name' => $platform === 'reddit' ? 'Reddit Thread' : ucfirst($platform).' Thread',
+                        'author_handle' => null,
+                        'author_url' => null,
+                        'title' => mb_substr($title, 0, 200),
+                        'snippet' => mb_substr($snippet, 0, 800),
+                        'matched_keyword' => $query,
+                    ];
+                }
             }
 
             $this->sourceHealth['serp'] = [
                 'status' => count($candidates) > 0 ? 'ok' : 'empty',
                 'count' => count($candidates),
-                'message' => count($candidates) > 0 ? 'Google high-intent dorks live' : 'No SERP matches',
+                'message' => count($candidates) > 0 ? 'Serper Google high-intent dorks live' : 'No SERP matches',
             ];
 
             return $candidates;
@@ -660,6 +902,15 @@ class OpportunityDiscoveryService
 
             return [];
         }
+    }
+
+    protected function isJunkRedirectUrl(string $url): bool
+    {
+        $lower = strtolower($url);
+
+        return str_contains($lower, 'google.com/goto')
+            || str_contains($lower, 'google.com/aclk')
+            || str_contains($lower, 'googleadservices.com');
     }
 
     /**
@@ -774,6 +1025,16 @@ class OpportunityDiscoveryService
         ];
     }
 
+    protected function resolveTregEndpoint(string $configKey, string $default): string
+    {
+        $raw = trim((string) config($configKey, $default));
+        if (in_array(strtolower($raw), ['false', 'off', 'none', 'disabled'], true)) {
+            return '';
+        }
+
+        return $raw !== '' ? $raw : $default;
+    }
+
     protected function detectPlatformFromUrl(string $url): string
     {
         $host = strtolower((string) parse_url($url, PHP_URL_HOST));
@@ -785,6 +1046,12 @@ class OpportunityDiscoveryService
         }
         if (str_contains($host, 'linkedin.com')) {
             return 'linkedin';
+        }
+        if (str_contains($host, 'facebook.com') || str_contains($host, 'fb.com')) {
+            return 'facebook';
+        }
+        if (str_contains($host, 'instagram.com')) {
+            return 'instagram';
         }
         if (str_contains($host, 'ycombinator.com')) {
             return 'hackernews';
