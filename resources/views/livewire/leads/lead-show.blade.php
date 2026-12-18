@@ -452,6 +452,157 @@
                 </div>
             </section>
 
+            {{-- Sales Insights (C.L.O.S.E.R. Closing HUD) --}}
+            @php
+                $salesInsights = is_array($convIntel['sales_insights'] ?? null) ? $convIntel['sales_insights'] : null;
+                $closerStage = $salesInsights['closer_stage'] ?? null;
+                $closerStageLabel = $salesInsights['closer_stage_label'] ?? null;
+                $closerRationale = $salesInsights['closer_stage_rationale'] ?? null;
+                $bantZombies = is_array($salesInsights['bant_zombies'] ?? null) ? $salesInsights['bant_zombies'] : [];
+                $objectionTactic = is_array($salesInsights['objection_tactic'] ?? null) ? $salesInsights['objection_tactic'] : null;
+                $nextClosingMove = $salesInsights['next_closing_move'] ?? null;
+                $momentumCue = $salesInsights['momentum_cue'] ?? null;
+            @endphp
+            <section
+                aria-label="Sales Insights"
+                data-slot="sales-insights-card"
+                class="rounded-xl border border-base-content/20 bg-base-100 text-base-content"
+            >
+                <div class="flex flex-wrap items-center justify-between gap-3 px-5 py-4 border-b border-base-content/15">
+                    <div class="space-y-1">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <h2 class="text-base font-semibold text-base-content">Sales Insights</h2>
+                            <span class="inline-flex items-center rounded-md border border-base-content/25 bg-base-200 px-2 py-0.5 text-xs font-medium text-base-content">
+                                C.L.O.S.E.R.
+                            </span>
+                            @if($closerStage)
+                                <span
+                                    data-slot="closer-stage-badge"
+                                    class="inline-flex items-center rounded-md border border-primary/50 bg-primary/10 px-2 py-0.5 text-xs font-semibold text-base-content"
+                                >
+                                    {{ $closerStage }} — {{ $closerStageLabel ?: 'Clarify' }}
+                                </span>
+                            @endif
+                        </div>
+                        @if($momentumCue)
+                            <p class="text-xs text-base-content/85">
+                                {{ $momentumCue }}
+                            </p>
+                        @endif
+                    </div>
+                </div>
+
+                <div class="p-5 space-y-4">
+                    @if(! $salesInsights)
+                        <p class="text-sm text-base-content/80 leading-relaxed">
+                            No C.L.O.S.E.R. sales insights generated yet. Run <span class="font-medium text-base-content">Re-Analyze Now</span> above to diagnose the deal stage, BANT zombies, objection tactics, and next closing move.
+                        </p>
+                    @else
+                        @if($closerRationale)
+                            <p class="text-sm text-base-content leading-relaxed">
+                                {{ $closerRationale }}
+                            </p>
+                        @endif
+
+                        @if($nextClosingMove)
+                            <div
+                                data-slot="next-closing-move"
+                                class="rounded-lg border border-base-content/25 bg-base-200/70 px-3.5 py-2.5 text-sm text-base-content"
+                            >
+                                <span class="font-semibold">Next closing move:</span>
+                                <span>{{ $nextClosingMove }}</span>
+                            </div>
+                        @endif
+
+                        {{-- BANT Zombie Radar --}}
+                        @if(! empty($bantZombies))
+                            <div class="space-y-2">
+                                <h3 class="text-xs font-semibold text-base-content">BANT zombie radar</h3>
+                                <div class="grid sm:grid-cols-2 gap-2.5">
+                                    @foreach(['budget' => 'Budget', 'authority' => 'Authority', 'need' => 'Need', 'timing' => 'Timing'] as $bKey => $bLabel)
+                                        @php
+                                            $bEntry = is_array($bantZombies[$bKey] ?? null) ? $bantZombies[$bKey] : ['status' => 'unknown', 'evidence' => null];
+                                            $bStatus = $bEntry['status'] ?? 'unknown';
+                                            $bEvidence = $bEntry['evidence'] ?? null;
+                                            $bBadgeLabel = match ($bStatus) {
+                                                'confirmed' => 'Confirmed',
+                                                'red_flag' => 'Red flag',
+                                                default => 'Unknown',
+                                            };
+                                            $bBadgeClass = match ($bStatus) {
+                                                'confirmed' => 'border-emerald-600/50 bg-emerald-600/15 text-base-content',
+                                                'red_flag' => 'border-error/60 bg-error/15 text-base-content',
+                                                default => 'border-base-content/25 bg-base-200 text-base-content/85',
+                                            };
+                                        @endphp
+                                        <div
+                                            data-slot="bant-item"
+                                            data-bant-key="{{ $bKey }}"
+                                            data-bant-status="{{ $bStatus }}"
+                                            class="rounded-lg border border-base-content/20 bg-base-100 p-3 space-y-1"
+                                        >
+                                            <div class="flex items-center justify-between gap-2">
+                                                <span class="text-xs font-semibold text-base-content">{{ $bLabel }}</span>
+                                                <span class="inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium {{ $bBadgeClass }}">
+                                                    {{ $bBadgeLabel }}
+                                                </span>
+                                            </div>
+                                            @if($bEvidence)
+                                                <p class="text-xs text-base-content/85 leading-relaxed">{{ $bEvidence }}</p>
+                                            @else
+                                                <p class="text-xs text-base-content/60">Not surfaced in transcript yet.</p>
+                                            @endif
+                                        </div>
+                                    @endforeach
+                                </div>
+                            </div>
+                        @endif
+
+                        {{-- Objection -> AAA Tactic --}}
+                        @if(! empty($objectionTactic))
+                            <div
+                                data-slot="objection-aaa-tactic"
+                                class="rounded-lg border border-base-content/20 bg-base-100 p-3.5 space-y-2"
+                            >
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <h3 class="text-xs font-semibold text-base-content">Objection &amp; AAA tactic</h3>
+                                    @if(! empty($objectionTactic['tactic_name']))
+                                        <span class="inline-flex items-center rounded-md border border-base-content/30 bg-base-200 px-2 py-0.5 text-xs font-medium text-base-content">
+                                            {{ $objectionTactic['tactic_name'] }}
+                                        </span>
+                                    @endif
+                                </div>
+                                @if(! empty($objectionTactic['objection']))
+                                    <p class="text-xs text-base-content/85">
+                                        <span class="font-semibold text-base-content">Detected:</span> {{ $objectionTactic['objection'] }}
+                                    </p>
+                                @endif
+                                <dl class="space-y-1.5 text-xs text-base-content">
+                                    @if(! empty($objectionTactic['acknowledge']))
+                                        <div>
+                                            <dt class="inline font-semibold">Acknowledge:</dt>
+                                            <dd class="inline text-base-content/90">{{ $objectionTactic['acknowledge'] }}</dd>
+                                        </div>
+                                    @endif
+                                    @if(! empty($objectionTactic['associate']))
+                                        <div>
+                                            <dt class="inline font-semibold">Associate:</dt>
+                                            <dd class="inline text-base-content/90">{{ $objectionTactic['associate'] }}</dd>
+                                        </div>
+                                    @endif
+                                    @if(! empty($objectionTactic['ask']))
+                                        <div>
+                                            <dt class="inline font-semibold">Ask:</dt>
+                                            <dd class="inline text-base-content/90">{{ $objectionTactic['ask'] }}</dd>
+                                        </div>
+                                    @endif
+                                </dl>
+                            </div>
+                        @endif
+                    @endif
+                </div>
+            </section>
+
             <x-mary-card title="{{ ucfirst(__('laravel-crm::lang.details')) }}" shadow separator>
                 <div class="grid gap-y-3">
                     <div class="flex flex-row gap-5">

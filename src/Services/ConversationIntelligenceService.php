@@ -42,6 +42,22 @@ class ConversationIntelligenceService
     public const AFFORDABILITY_FITS = ['high', 'medium', 'low', 'unknown'];
 
     /** @var array<int, string> */
+    public const CLOSER_STAGES = ['C', 'L', 'O', 'S', 'E', 'R'];
+
+    /** @var array<string, string> */
+    public const CLOSER_STAGE_LABELS = [
+        'C' => 'Clarify',
+        'L' => 'Label',
+        'O' => 'Overview & Kill Zombies',
+        'S' => 'Sell the Vacation',
+        'E' => 'Explain Concerns',
+        'R' => 'Reinforce & BAMFAM',
+    ];
+
+    /** @var array<int, string> */
+    public const BANT_STATUSES = ['confirmed', 'unknown', 'red_flag'];
+
+    /** @var array<int, string> */
     protected const FREE_EMAIL_DOMAINS = [
         'gmail.com',
         'googlemail.com',
@@ -113,7 +129,7 @@ class ConversationIntelligenceService
             ? $this->extractLlmIntelligence($lead, $activities, $pass1, $offerContext)
             : null;
 
-        $normalized = $this->normalizeLlmPayload($llmRaw, $lead, $pass1, $hasInboundReply);
+        $normalized = $this->normalizeLlmPayload($llmRaw, $lead, $pass1, $hasInboundReply, $activities);
         $autoEnriched = $applyAutoEnrichment
             ? $this->applySafeAutoEnrichment($lead, $pass1, $normalized['stakeholders'])
             : ['email' => null, 'phone' => null];
@@ -152,6 +168,7 @@ class ConversationIntelligenceService
             'buying_signals' => $normalized['buying_signals'],
             'committed_next_step' => $normalized['committed_next_step'],
             'preferred_channel' => $normalized['preferred_channel'],
+            'sales_insights' => $normalized['sales_insights'],
             'deterministic' => $pass1,
             'auto_enriched' => $autoEnriched,
         ];
@@ -458,13 +475,16 @@ class ConversationIntelligenceService
         }
 
         $system = <<<'PROMPT'
-You are a B2B sales analyst. Analyze the transcript between "You" and "Prospect". Return STRICT JSON ONLY (no prose, no markdown fences, <= 15 words per string):
-{"sentiment":"positive|neutral|skeptical|polite_pass|negative","sentiment_trajectory":"warming|stable|cooling|initial","offer_interest":"explicit|exploratory|polite_only|none","affordability_fit":"high|medium|low|unknown","qualified_for_offer":false,"qualification_rationale":"1 short sentence","summary_bullets":["1-3 short bullets"],"stakeholders":[{"name":"Full Name","role":"Title or null","email":"email or null","phone":"phone or null"}],"company_details":{"name":null,"domain":null,"industry":null,"size":null},"pain_points":[],"objections":[],"buying_signals":[],"committed_next_step":null,"preferred_channel":"linkedin|email|whatsapp|phone|skool|x|instagram|facebook|null"}
+You are a B2B sales analyst trained in the C.L.O.S.E.R. closing methodology. Analyze the transcript between "You" and "Prospect". Return STRICT JSON ONLY (no prose, no markdown fences, <= 18 words per string):
+{"sentiment":"positive|neutral|skeptical|polite_pass|negative","sentiment_trajectory":"warming|stable|cooling|initial","offer_interest":"explicit|exploratory|polite_only|none","affordability_fit":"high|medium|low|unknown","qualified_for_offer":false,"qualification_rationale":"1 short sentence","summary_bullets":["1-3 short bullets"],"stakeholders":[{"name":"Full Name","role":"Title or null","email":"email or null","phone":"phone or null"}],"company_details":{"name":null,"domain":null,"industry":null,"size":null},"pain_points":[],"objections":[],"buying_signals":[],"committed_next_step":null,"preferred_channel":"linkedin|email|whatsapp|phone|skool|x|instagram|facebook|null","sales_insights":{"closer_stage":"C|L|O|S|E|R","closer_stage_rationale":"1 short sentence","bant_zombies":{"budget":{"status":"confirmed|unknown|red_flag","evidence":null},"authority":{"status":"confirmed|unknown|red_flag","evidence":null},"need":{"status":"confirmed|unknown|red_flag","evidence":null},"timing":{"status":"confirmed|unknown|red_flag","evidence":null}},"objection_tactic":{"objection":null,"tactic_name":null,"acknowledge":null,"associate":null,"ask":null},"next_closing_move":"1 concrete imperative next move"}}
 Rules:
 - Polite replies ("thanks", "interesting", "will keep in mind", networking chat without wanting our service) => sentiment="polite_pass", offer_interest="polite_only", qualified_for_offer=false.
 - Detect sentiment change across turns: warming (more engaged), cooling (pulling back/declining), stable, or initial (0-1 replies).
 - affordability_fit: judge role/company scale vs Active Offer ("low" for solo hobbyists, students, self-directed retail, non-commercial roles).
 - qualified_for_offer=true ONLY if prospect replied, wants our specific service (explicit, or exploratory + concrete buying signal/next step), not polite_pass/negative/cooling, AND affordability_fit is high or medium.
+- sales_insights.closer_stage: C (Clarify goal/why now), L (Label gap), O (Overview past pain & kill BANT zombies), S (Sell vacation in 3 pillars), E (Explain concerns via AAA Loop), R (Reinforce YES & BAMFAM).
+- sales_insights.bant_zombies: set "red_flag" for commission-only expectations, partner-permission blockers, or budget mismatch; "confirmed" only with transcript evidence; otherwise "unknown".
+- sales_insights.objection_tactic: when any stall/objection exists, pick a C.L.O.S.E.R. tactic (Mechanic Close, 1-to-10 Scale, Terms Not Discount, Support Not Permission, Best Case / Worst Case, Prioritization Reframe, Anti-Guarantee, Empathy + 2 Slots, Pattern-Interrupt) and provide concise Acknowledge, Associate, and Ask cues.
 - Exclude our team from stakeholders; never invent emails/phones.
 PROMPT;
 
@@ -499,7 +519,7 @@ PROMPT;
 
         return $this->llmClient->chatJson($system, implode("\n\n", $userParts), [
             'temperature' => 0.1,
-            'max_tokens' => 1200,
+            'max_tokens' => 1600,
             'timeout_seconds' => max(120, (int) config('laravel-crm.outreach_ai.timeout_seconds', 120)),
         ]);
     }
@@ -548,8 +568,13 @@ PROMPT;
      * @param  array<string, mixed>  $pass1
      * @return array<string, mixed>
      */
-    protected function normalizeLlmPayload(?array $raw, Lead $lead, array $pass1, bool $hasInboundReply = false): array
-    {
+    protected function normalizeLlmPayload(
+        ?array $raw,
+        Lead $lead,
+        array $pass1,
+        bool $hasInboundReply = false,
+        ?Collection $activities = null
+    ): array {
         $ownDomains = $this->resolveOwnDomains();
 
         $summaryBullets = $this->cleanStringList($raw['summary_bullets'] ?? [], 6);
@@ -665,6 +690,17 @@ PROMPT;
             $preferredChannel = strtolower($preferredChannel);
         }
 
+        $salesInsights = $this->normalizeSalesInsights(
+            is_array($raw['sales_insights'] ?? null) ? $raw['sales_insights'] : null,
+            $hasInboundReply,
+            $painPoints,
+            $objections,
+            $buyingSignals,
+            $committedNextStep,
+            $qualifiedForOffer,
+            $activities
+        );
+
         return [
             'sentiment' => $sentiment,
             'sentiment_trajectory' => $sentimentTrajectory,
@@ -680,6 +716,105 @@ PROMPT;
             'buying_signals' => $buyingSignals,
             'committed_next_step' => $committedNextStep,
             'preferred_channel' => $preferredChannel,
+            'sales_insights' => $salesInsights,
+        ];
+    }
+
+    /**
+     * Normalize C.L.O.S.E.R. Sales Insights with deterministic fallbacks and momentum cues.
+     *
+     * @param  array<string, mixed>|null  $raw
+     * @param  array<int, string>  $painPoints
+     * @param  array<int, string>  $objections
+     * @param  array<int, string>  $buyingSignals
+     * @param  Collection<int, OutreachActivity>|null  $activities
+     * @return array<string, mixed>
+     */
+    protected function normalizeSalesInsights(
+        ?array $raw,
+        bool $hasInboundReply,
+        array $painPoints,
+        array $objections,
+        array $buyingSignals,
+        ?string $committedNextStep,
+        bool $qualifiedForOffer,
+        ?Collection $activities = null
+    ): array {
+        $stage = strtoupper(trim((string) ($raw['closer_stage'] ?? '')));
+        if (! in_array($stage, self::CLOSER_STAGES, true)) {
+            $stage = match (true) {
+                $committedNextStep !== null => 'R',
+                $objections !== [] => 'E',
+                $qualifiedForOffer && $buyingSignals !== [] => 'S',
+                $painPoints !== [] => 'O',
+                $hasInboundReply => 'L',
+                default => 'C',
+            };
+        }
+
+        $stageLabel = self::CLOSER_STAGE_LABELS[$stage] ?? 'Clarify';
+        $stageRationale = $this->cleanNullableString($raw['closer_stage_rationale'] ?? null);
+
+        $rawBant = is_array($raw['bant_zombies'] ?? null) ? $raw['bant_zombies'] : [];
+        $bant = [];
+        foreach (['budget', 'authority', 'need', 'timing'] as $key) {
+            $entry = is_array($rawBant[$key] ?? null) ? $rawBant[$key] : [];
+            $status = strtolower(trim((string) ($entry['status'] ?? 'unknown')));
+            if (! in_array($status, self::BANT_STATUSES, true)) {
+                $status = 'unknown';
+            }
+            $bant[$key] = [
+                'status' => $status,
+                'evidence' => $this->cleanNullableString($entry['evidence'] ?? null),
+            ];
+        }
+
+        $rawTactic = is_array($raw['objection_tactic'] ?? null) ? $raw['objection_tactic'] : [];
+        $objectionText = $this->cleanNullableString($rawTactic['objection'] ?? null)
+            ?? ($objections[0] ?? null);
+        $tacticName = $this->cleanNullableString($rawTactic['tactic_name'] ?? null);
+        $acknowledge = $this->cleanNullableString($rawTactic['acknowledge'] ?? null);
+        $associate = $this->cleanNullableString($rawTactic['associate'] ?? null);
+        $ask = $this->cleanNullableString($rawTactic['ask'] ?? null);
+
+        $objectionTactic = ($objectionText !== null || $tacticName !== null || $acknowledge !== null || $ask !== null)
+            ? [
+                'objection' => $objectionText,
+                'tactic_name' => $tacticName,
+                'acknowledge' => $acknowledge,
+                'associate' => $associate,
+                'ask' => $ask,
+            ]
+            : null;
+
+        $nextClosingMove = $this->cleanNullableString($raw['next_closing_move'] ?? null);
+
+        $momentumCue = null;
+        if ($activities !== null && $activities->isNotEmpty()) {
+            $latest = $activities->last();
+            if ($latest instanceof OutreachActivity && $latest->occurred_at !== null) {
+                $minutesAgo = max(0, (int) $latest->occurred_at->diffInMinutes(now()));
+                $daysAgo = (int) $latest->occurred_at->diffInDays(now());
+                $latestIsInbound = strtolower((string) $latest->direction) === OutreachActivity::DIRECTION_INBOUND;
+
+                if ($latestIsInbound && $minutesAgo <= 5) {
+                    $momentumCue = 'Speed-to-lead window (<5m) — reply immediately while attention is hot.';
+                } elseif ($latestIsInbound && $minutesAgo <= 1440) {
+                    $momentumCue = 'Prospect replied — respond promptly to keep C.L.O.S.E.R. momentum.';
+                } elseif (! $latestIsInbound && $daysAgo >= 5) {
+                    $momentumCue = "No reply in {$daysAgo}d — use a lightweight pattern-interrupt check-in.";
+                }
+            }
+        }
+
+        return [
+            'closer_stage' => $stage,
+            'closer_stage_label' => $stageLabel,
+            'closer_stage_rationale' => $stageRationale,
+            'bant_zombies' => $bant,
+            'objection_tactic' => $objectionTactic,
+            'next_closing_move' => $nextClosingMove,
+            'momentum_cue' => $momentumCue,
         ];
     }
 
@@ -689,7 +824,7 @@ PROMPT;
      *
      * @return array{campaign_name: ?string, brand_persona: ?string, offer_summary: ?string}
      */
-    protected function resolveOfferContext(Lead $lead): array
+    public function resolveOfferContext(Lead $lead): array
     {
         $empty = [
             'campaign_name' => null,

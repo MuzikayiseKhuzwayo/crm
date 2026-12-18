@@ -3,6 +3,7 @@
 use Illuminate\Support\Facades\Route;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\AuthController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\AutomationController;
+use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\CloserReplyDraftController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\DealController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\DeliveryController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\FeatureController;
@@ -198,6 +199,8 @@ Route::middleware(['auth:sanctum', 'crm-api', 'laravel-crm.api.team'])->group(fu
         ->name('laravel-crm.api.v2.outreach.reply_drafts.escalate');
     Route::post('outreach/reply-drafts/{draft}/discard', [OutreachReplyDraftController::class, 'discard'])
         ->name('laravel-crm.api.v2.outreach.reply_drafts.discard');
+    Route::post('outreach/closer-reply-draft', [CloserReplyDraftController::class, 'draft'])
+        ->name('laravel-crm.api.v2.outreach.closer_reply_draft');
 
     // Pre-Call Show-Up & Indoctrination Sequence APIs
     Route::get('outreach/precall-bookings', [PreCallBookingController::class, 'index'])
