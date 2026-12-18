@@ -497,7 +497,8 @@ class OutreachActivityService
 
         $source = (string) ($context['source'] ?? OutreachActivity::SOURCE_THREAD_SCRAPE);
 
-        $prevMinuteKey = null;
+        $minuteBurstCounts = [];
+        $lastEmittedAt = null;
         $earliestOccurredAt = null;
         $latestOccurredAt = null;
         $latestInboundAt = null;
@@ -578,11 +579,26 @@ class OutreachActivityService
                 $occurredAt = $this->parseTimestamp($msg['occurred_at'] ?? null) ?? now();
             }
 
+            $msgPrecision = strtolower(trim((string) ($msg['timestamp_precision'] ?? '')));
             $currentMinuteKey = $occurredAt->format('Y-m-d H:i');
-            if ($isBackfill && $prevMinuteKey !== null && $currentMinuteKey === $prevMinuteKey && $occurredAt->second === 0) {
-                $occurredAt = $occurredAt->copy()->addSeconds($idx % 60);
+            if ($msgPrecision !== 'exact') {
+                if ($occurredAt->second === 0) {
+                    $burstOffset = $minuteBurstCounts[$currentMinuteKey] ?? 0;
+                    $minuteBurstCounts[$currentMinuteKey] = min(59, $burstOffset + 1);
+                    if ($burstOffset > 0) {
+                        $occurredAt = $occurredAt->copy()->addSeconds($burstOffset);
+                    }
+                }
+                if (
+                    $lastEmittedAt !== null
+                    && $occurredAt->lte($lastEmittedAt)
+                    && $currentMinuteKey === $lastEmittedAt->format('Y-m-d H:i')
+                ) {
+                    $nextSec = min(59, $lastEmittedAt->second + 1);
+                    $occurredAt = $occurredAt->copy()->setSecond($nextSec);
+                }
             }
-            $prevMinuteKey = $currentMinuteKey;
+            $lastEmittedAt = $occurredAt->copy();
 
             if ($isRealTs) {
                 if ($earliestOccurredAt === null || $occurredAt->lt($earliestOccurredAt)) {
@@ -979,8 +995,17 @@ class OutreachActivityService
         }
 
         if (! empty($metadata)) {
-            $merged = array_merge($existing->metadata ?? [], $metadata);
-            if ($merged !== ($existing->metadata ?? [])) {
+            $existingMeta = is_array($existing->metadata) ? $existing->metadata : [];
+            $merged = array_merge($existingMeta, $metadata);
+            if ($oldPrecision > $newPrecision) {
+                if (isset($existingMeta['timestamp_precision'])) {
+                    $merged['timestamp_precision'] = $existingMeta['timestamp_precision'];
+                }
+                if (isset($existingMeta['raw_timestamp'])) {
+                    $merged['raw_timestamp'] = $existingMeta['raw_timestamp'];
+                }
+            }
+            if ($merged !== $existingMeta) {
                 $updates['metadata'] = $merged;
             }
         }
