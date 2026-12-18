@@ -17,6 +17,10 @@ use VentureDrake\LaravelCrm\Services\Treg\TregClient;
 
 class OpportunityDiscoveryService
 {
+    public const MIN_INTENT_SCORE = 55;
+
+    public const MAX_X_POST_CHARS = 500;
+
     /** @var array<string, array{status: string, count: int, message: string}> */
     protected array $sourceHealth = [];
 
@@ -111,6 +115,10 @@ class OpportunityDiscoveryService
             $scored = $this->scoreAndDraft($profile, $item, $ai, $drafter);
             $baseScore = $scored['intent_score'];
             $effectiveScore = $this->applyRelationshipBoost($baseScore, $relationship['boost']);
+
+            if ($effectiveScore < self::MIN_INTENT_SCORE) {
+                continue;
+            }
 
             $intentReason = $scored['intent_reason'];
             if ($relationship['boost'] > 0) {
@@ -561,59 +569,99 @@ class OpportunityDiscoveryService
 
         try {
             $sinceDate = now()->subDays(7)->toDateString();
-            $res = $treg->call($xEndpoint, 'POST', [
-                'q' => "{$query} since:{$sinceDate}",
-                'sort' => 'latest',
-                'limit' => $maxPerSource,
-            ], $teamId);
+            $quotedQuery = str_contains($query, ' ') && ! str_contains($query, '"')
+                ? '"'.$query.'"'
+                : $query;
+            $baseFilters = "-filter:retweets -filter:replies -filter:links lang:en since:{$sinceDate}";
+            $buyerIntentTerms = '("looking for" OR "anyone recommend" OR "what do you use" OR "any recommendations" OR "alternative to" OR "switched from" OR "anyone using")';
 
-            $tweets = $res['data']['output']['posts']
-                ?? $res['data']['posts']
-                ?? $res['data']['output']['data']['tweets']
-                ?? $res['data']['data']['tweets']
-                ?? $res['data']['tweets']
-                ?? $res['data']['results']
-                ?? [];
+            $queries = [
+                "{$quotedQuery} {$buyerIntentTerms} {$baseFilters}",
+                "{$quotedQuery} {$baseFilters}",
+            ];
 
             $candidates = [];
-            foreach (array_slice((array) $tweets, 0, $maxPerSource * 2) as $tweet) {
-                if (! is_array($tweet)) {
-                    continue;
+            $seenUrls = [];
+
+            foreach ($queries as $searchQuery) {
+                $res = $treg->call($xEndpoint, 'POST', [
+                    'q' => $searchQuery,
+                ], $teamId);
+
+                $tweets = $res['data']['output']['posts']
+                    ?? $res['data']['posts']
+                    ?? $res['data']['output']['data']['tweets']
+                    ?? $res['data']['data']['tweets']
+                    ?? $res['data']['tweets']
+                    ?? $res['data']['results']
+                    ?? [];
+
+                foreach ((array) $tweets as $tweet) {
+                    if (! is_array($tweet)) {
+                        continue;
+                    }
+                    $tweetDate = $tweet['createdUtc']
+                        ?? $tweet['created_utc']
+                        ?? $tweet['created_at']
+                        ?? $tweet['createdAt']
+                        ?? $tweet['date']
+                        ?? null;
+                    if (! $this->isWithinRecencyWindow($tweetDate, 14)) {
+                        continue;
+                    }
+                    $text = trim((string) ($tweet['text'] ?? $tweet['full_text'] ?? $tweet['content'] ?? ''));
+                    if ($text === '') {
+                        continue;
+                    }
+                    $handle = ltrim((string) (
+                        $tweet['authorUsername']
+                        ?? $tweet['authorHandle']
+                        ?? $tweet['username']
+                        ?? ($tweet['author']['userName'] ?? $tweet['author']['username'] ?? '')
+                    ), '@');
+                    $id = (string) ($tweet['id'] ?? $tweet['tweet_id'] ?? '');
+                    $rawUrl = (string) ($tweet['url'] ?? '');
+                    $url = ($handle !== '' && $id !== '' && ($rawUrl === '' || str_contains($rawUrl, '/i/web/status/')))
+                        ? "https://x.com/{$handle}/status/{$id}"
+                        : $rawUrl;
+                    if ($url === '' || isset($seenUrls[$url])) {
+                        continue;
+                    }
+                    if ($this->isLowIntentOrArticleXPost($tweet, $url, $text)) {
+                        continue;
+                    }
+
+                    $seenUrls[$url] = true;
+                    $authorName = (string) ($tweet['authorName'] ?? ($tweet['author']['name'] ?? ($handle !== '' ? '@'.$handle : 'X User')));
+                    $candidates[] = [
+                        'platform' => 'x',
+                        'source_provider' => 'treg',
+                        'treg_call_id' => $res['call_id'],
+                        'cost_micro_usd' => $res['cost_micro'],
+                        'source_url' => $url,
+                        'author_name' => $authorName,
+                        'author_handle' => $handle !== '' ? '@'.$handle : null,
+                        'author_url' => $handle !== '' ? 'https://x.com/'.$handle : null,
+                        'title' => mb_substr((string) preg_replace('/\s+/', ' ', $text), 0, 110),
+                        'snippet' => mb_substr($text, 0, 800),
+                        'matched_keyword' => $query,
+                    ];
+
+                    if (count($candidates) >= $maxPerSource) {
+                        break 2;
+                    }
                 }
-                $tweetDate = $tweet['created_at'] ?? $tweet['createdAt'] ?? $tweet['date'] ?? null;
-                if (! $this->isWithinRecencyWindow($tweetDate, 14)) {
-                    continue;
+
+                // Only run the broader fallback query if the strict buyer-intent query returned zero passing posts.
+                if (count($candidates) > 0) {
+                    break;
                 }
-                $text = trim((string) ($tweet['text'] ?? $tweet['full_text'] ?? $tweet['content'] ?? ''));
-                if ($text === '') {
-                    continue;
-                }
-                $handle = ltrim((string) ($tweet['authorHandle'] ?? $tweet['username'] ?? ($tweet['author']['userName'] ?? $tweet['author']['username'] ?? '')), '@');
-                $id = (string) ($tweet['id'] ?? $tweet['tweet_id'] ?? '');
-                $url = (string) ($tweet['url'] ?? ($handle !== '' && $id !== '' ? "https://x.com/{$handle}/status/{$id}" : ''));
-                if ($url === '') {
-                    continue;
-                }
-                $authorName = (string) ($tweet['authorName'] ?? ($tweet['author']['name'] ?? ($handle !== '' ? '@'.$handle : 'X User')));
-                $candidates[] = [
-                    'platform' => 'x',
-                    'source_provider' => 'treg',
-                    'treg_call_id' => $res['call_id'],
-                    'cost_micro_usd' => $res['cost_micro'],
-                    'source_url' => $url,
-                    'author_name' => $authorName,
-                    'author_handle' => $handle !== '' ? '@'.$handle : null,
-                    'author_url' => $handle !== '' ? 'https://x.com/'.$handle : null,
-                    'title' => mb_substr($text, 0, 110),
-                    'snippet' => mb_substr($text, 0, 800),
-                    'matched_keyword' => $query,
-                ];
             }
 
             $this->sourceHealth['x'] = [
                 'status' => count($candidates) > 0 ? 'ok' : 'empty',
                 'count' => count($candidates),
-                'message' => count($candidates) > 0 ? 'Treg X live' : 'No matching X posts',
+                'message' => count($candidates) > 0 ? 'Treg X live (buyer-filtered)' : 'No matching buyer-intent X posts',
             ];
 
             return $candidates;
@@ -622,6 +670,65 @@ class OpportunityDiscoveryService
 
             return [];
         }
+    }
+
+    /**
+     * Reject X Articles, long-form Note Tweets, retweets, replies, and creator/vendor playbooks.
+     *
+     * @param  array<string, mixed>  $tweet
+     */
+    public function isLowIntentOrArticleXPost(array $tweet, string $url, string $text): bool
+    {
+        $lowerUrl = strtolower($url);
+        if (str_contains($lowerUrl, '/article/') || str_contains($lowerUrl, '/i/article')) {
+            return true;
+        }
+
+        if (
+            ! empty($tweet['article'])
+            || ! empty($tweet['is_article'])
+            || strtolower((string) ($tweet['type'] ?? '')) === 'article'
+        ) {
+            return true;
+        }
+
+        if (
+            ($tweet['isReply'] ?? $tweet['is_reply'] ?? false) === true
+            || str_starts_with(ltrim($text), '@')
+        ) {
+            return true;
+        }
+
+        if (
+            ! empty($tweet['retweetedPost'])
+            || ! empty($tweet['retweeted_tweet'])
+            || str_starts_with($text, 'RT @')
+        ) {
+            return true;
+        }
+
+        // Native X Articles & Premium Note Tweets have no external link but span 500-25,000 chars or 4+ paragraphs.
+        if (mb_strlen($text, 'UTF-8') > self::MAX_X_POST_CHARS) {
+            return true;
+        }
+
+        $normalizedText = str_replace(["\r\n", "\r"], "\n", $text);
+        if (substr_count($normalizedText, "\n\n") >= 3) {
+            return true;
+        }
+
+        return $this->isPromotionalOrArticleText($text);
+    }
+
+    /**
+     * Detect vendor case studies, playbooks, lead-magnet engagement bait, and listicle/article framing.
+     */
+    public function isPromotionalOrArticleText(string $text): bool
+    {
+        return preg_match(
+            '/\b(here\'?s (what happened|exactly what|how (we|i|to))|we run |we built |case study|step[- ]by[- ]step guide|ultimate guide|complete guide|bookmark this|a thread|comment ["\']?[a-z0-9]+["\']? (and|to|for) (i\'?ll|get|receive)|dm me ["\']?[a-z0-9]+["\']?)\b|🧵/iu',
+            $text
+        ) === 1;
     }
 
     /**
@@ -860,7 +967,7 @@ class OpportunityDiscoveryService
         $afterDate = now()->subDays(14)->toDateString();
         $dorks = [
             "site:reddit.com/r/ {$query} (best OR alternatives OR recommend OR \"what do you use\" OR \"looking for\") after:{$afterDate}",
-            "(site:x.com/*/status/ OR site:facebook.com/groups/ OR site:instagram.com/p/ OR site:linkedin.com/posts/) \"{$query}\" (best OR alternatives OR recommend OR help OR tool) after:{$afterDate}",
+            "(site:facebook.com/groups/ OR site:instagram.com/p/ OR site:linkedin.com/posts/) \"{$query}\" (best OR alternatives OR recommend OR help OR tool) after:{$afterDate}",
         ];
         $perDork = max(2, (int) ceil($maxPerSource / 2));
 
@@ -1067,7 +1174,9 @@ class OpportunityDiscoveryService
 
         return str_contains($lower, 'google.com/goto')
             || str_contains($lower, 'google.com/aclk')
-            || str_contains($lower, 'googleadservices.com');
+            || str_contains($lower, 'googleadservices.com')
+            || str_contains($lower, 'x.com/i/article')
+            || str_contains($lower, '/article/');
     }
 
     /**
@@ -1080,20 +1189,26 @@ class OpportunityDiscoveryService
         AiProviderInterface $ai,
         CommentDraftingEngine $drafter
     ): array {
-        $snippetLower = mb_strtolower((string) $item['snippet'], 'UTF-8');
-        $isHighIntent = str_contains($snippetLower, '?')
+        $snippetText = (string) $item['snippet'];
+        $snippetLower = mb_strtolower($snippetText, 'UTF-8');
+        $isArticleOrPromo = $this->isPromotionalOrArticleText($snippetText);
+        $isHighIntent = ! $isArticleOrPromo && (
+            str_contains($snippetLower, '?')
             || str_contains($snippetLower, 'recommend')
             || str_contains($snippetLower, 'alternative')
             || str_contains($snippetLower, 'looking for')
             || str_contains($snippetLower, 'what do you use')
-            || str_contains($snippetLower, 'struggling');
+            || str_contains($snippetLower, 'struggling')
+        );
 
         $defaultMode = $isHighIntent ? 'direct_solution' : 'authority';
         $fallbackType = $isHighIntent ? Opportunity::TYPE_HIGH_INTENT_DM : Opportunity::TYPE_COMMENT_POST;
-        $fallbackScore = $isHighIntent ? 84 : 72;
-        $fallbackReason = $isHighIntent
-            ? 'Active question or tool comparison aligned with "'.$item['matched_keyword'].'".'
-            : 'Relevant public discussion matching ICP keyword "'.$item['matched_keyword'].'".';
+        $fallbackScore = $isArticleOrPromo ? 25 : ($isHighIntent ? 84 : 72);
+        $fallbackReason = $isArticleOrPromo
+            ? 'Article, playbook, or self-promotional post rather than active buyer intent.'
+            : ($isHighIntent
+                ? 'Active question or tool comparison aligned with "'.$item['matched_keyword'].'".'
+                : 'Relevant public discussion matching ICP keyword "'.$item['matched_keyword'].'".');
 
         $type = $fallbackType;
         $intentScore = $fallbackScore;
@@ -1106,7 +1221,7 @@ class OpportunityDiscoveryService
                 $reply = $ai->chat([
                     [
                         'role' => 'system',
-                        'content' => 'Return ONLY valid JSON with keys: "type" ("comment_post" or "high_intent_dm"), "intent_score" (integer 1-100), "intent_reason" (1 short sentence), "ai_draft" (a sharp, human first-person public reply following the non-pitch rule: answer the question first, mention 2-3 approaches if they ask for tools, NEVER include links, NEVER summarize the post in third person), and "dm_draft" (if high_intent_dm, a casual 2-sentence DM: "Hey, saw you\'re [problem]. I built a tool that [ties to problem]. Want to try it out?", otherwise null). No markdown fences.',
+                        'content' => 'Return ONLY valid JSON with keys: "type" ("comment_post" or "high_intent_dm"), "intent_score" (integer 1-100), "intent_reason" (1 short sentence), "ai_draft" (a sharp, human first-person public reply following the non-pitch rule: answer the question first, mention 2-3 approaches if they ask for tools, NEVER include links, NEVER summarize the post in third person), and "dm_draft" (if high_intent_dm, a casual 2-sentence DM: "Hey, saw you\'re [problem]. I built a tool that [ties to problem]. Want to try it out?", otherwise null). Scoring rubric: score 75-100 ONLY when the author is an active buyer/seeker asking for tools, alternatives, recommendations, or help with a current problem; score 55-74 for genuine first-person discussions of a relevant pain point; score 1-25 for articles, essays, guides, listicles, case studies, newsletters, news, job posts, lead-magnet engagement bait, or vendor self-promotion (even if they contain rhetorical questions). No markdown fences.',
                     ],
                     [
                         'role' => 'user',

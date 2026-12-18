@@ -346,5 +346,197 @@ it('drops stale Reddit (>14d) and Hacker News (>7d) posts and sends recency filt
     Http::assertSent(fn ($req) => str_contains($req->url(), 'treg.reddit.search.posts')
         && ($req['sort'] ?? null) === 'new');
     Http::assertSent(fn ($req) => str_contains($req->url(), 'treg.google.serp.organic')
-        && str_contains((string) ($req['q'] ?? ''), 'after:'));
+        && str_contains((string) ($req['q'] ?? ''), 'after:')
+        && ! str_contains((string) ($req['q'] ?? ''), 'site:x.com/'));
+});
+
+it('rejects X Articles, long-form note tweets, replies, retweets, stale createdUtc, and vendor playbooks while canonicalizing anyapi X posts', function () {
+    config()->set('laravel-crm.treg.token', 'treg_tok_x_filter');
+    config()->set('laravel-crm.opportunities.serper_api_key', '');
+    config()->set('laravel-crm.alchemy_ai.cloudflare.account_id', 'acc_xf');
+    config()->set('laravel-crm.alchemy_ai.cloudflare.api_token', 'tok_xf');
+
+    $service = app(OpportunityDiscoveryService::class);
+
+    $longEssay = str_repeat('Cold email deliverability tips and outbound playbook strategy. ', 12);
+    expect($service->isLowIntentOrArticleXPost([], 'https://x.com/i/article/12345', 'Short title'))->toBeTrue()
+        ->and($service->isLowIntentOrArticleXPost(['article' => ['id' => 'a1']], 'https://x.com/u/status/1', 'Short title'))->toBeTrue()
+        ->and($service->isLowIntentOrArticleXPost([], 'https://x.com/u/status/2', $longEssay))->toBeTrue()
+        ->and($service->isLowIntentOrArticleXPost(['isReply' => true], 'https://x.com/u/status/3', 'Totally agree!'))->toBeTrue()
+        ->and($service->isLowIntentOrArticleXPost(['retweetedPost' => ['id' => '9']], 'https://x.com/u/status/4', 'Looking for cold email tool'))->toBeTrue()
+        ->and($service->isLowIntentOrArticleXPost([], 'https://x.com/u/status/5', 'One agency sent 11,459 cold emails. Here is what happened. We run Swokei.'))->toBeTrue()
+        ->and($service->isLowIntentOrArticleXPost(['isReply' => false], 'https://x.com/u/status/6', 'Looking for a Smartlead alternative for cold email — what do you use?'))->toBeFalse();
+
+    Http::fake([
+        'https://treg.to/call/anyapi.linkedin.search.posts' => Http::response(['posts' => []], 200),
+        'https://treg.to/call/treg.reddit.search.posts' => Http::response(['output' => ['posts' => []]], 200),
+        'https://www.reddit.com/search.json*' => Http::response(['data' => ['children' => []]], 200),
+        'https://treg.to/call/treg.x.search.posts' => Http::response([
+            'output' => ['posts' => [
+                [
+                    'id' => '1001',
+                    'authorName' => 'Essay Guru',
+                    'authorUsername' => 'essayguru',
+                    'createdUtc' => now()->subDay()->timestamp,
+                    'isReply' => false,
+                    'text' => $longEssay,
+                    'url' => 'https://x.com/i/web/status/1001',
+                ],
+                [
+                    'id' => '1002',
+                    'authorName' => 'Article Writer',
+                    'authorUsername' => 'articlewriter',
+                    'createdUtc' => now()->subDay()->timestamp,
+                    'isReply' => false,
+                    'text' => 'Ultimate guide to cold email',
+                    'url' => 'https://x.com/articlewriter/article/1002',
+                ],
+                [
+                    'id' => '1003',
+                    'authorName' => 'Reply Bot',
+                    'authorUsername' => 'replybot',
+                    'createdUtc' => now()->subDay()->timestamp,
+                    'isReply' => true,
+                    'text' => '@someone looking for cold email tool?',
+                    'url' => 'https://x.com/i/web/status/1003',
+                ],
+                [
+                    'id' => '1004',
+                    'authorName' => 'Stale Buyer',
+                    'authorUsername' => 'stalebuyer',
+                    'createdUtc' => now()->subDays(30)->timestamp,
+                    'isReply' => false,
+                    'text' => 'Looking for a cold email alternative?',
+                    'url' => 'https://x.com/i/web/status/1004',
+                ],
+                [
+                    'id' => '1005',
+                    'authorName' => 'Vendor Promo',
+                    'authorUsername' => 'swokei_app',
+                    'createdUtc' => now()->subHours(4)->timestamp,
+                    'isReply' => false,
+                    'text' => 'We run Swokei and sent 11,459 cold emails. Comment PLAYBOOK and I will DM you.',
+                    'url' => 'https://x.com/i/web/status/1005',
+                ],
+                [
+                    'id' => '1006',
+                    'authorName' => 'Real Buyer',
+                    'authorUsername' => 'real_buyer',
+                    'createdUtc' => now()->subHours(3)->timestamp,
+                    'isReply' => false,
+                    'text' => 'Looking for a solid cold email tool with built-in warmup. What do you use?',
+                    'url' => 'https://x.com/i/web/status/1006',
+                ],
+            ]],
+        ], 200, ['X-Treg-Call-Id' => 'call_x_clean', 'X-Treg-Cost-Micro' => '750']),
+        'https://treg.to/call/justoneapi.facebook-search-post-v1*' => Http::response(['data' => ['posts' => []]], 200),
+        'https://treg.to/call/treg.instagram.hashtag.posts' => Http::response(['posts' => []], 200),
+        'https://hn.algolia.com/api/v1/search_by_date*' => Http::response(['hits' => []], 200),
+        'https://treg.to/call/treg.google.serp.organic' => Http::response(['output' => ['results' => []]], 200),
+        'https://api.cloudflare.com/client/v4/accounts/acc_xf/ai/run/*' => Http::response([
+            'success' => true,
+            'result' => [
+                'response' => json_encode([
+                    'type' => 'high_intent_dm',
+                    'intent_score' => 89,
+                    'intent_reason' => 'Buyer explicitly asking for a cold email tool with warmup.',
+                    'ai_draft' => 'Most teams split sending domains and run gradual ramp pools; integrated setups like Alchemy handle warmup and CRM state together.',
+                    'dm_draft' => 'Hey, saw you are looking for a cold email tool with built-in warmup. I built Alchemy for that exact workflow. Want to try it out?',
+                ]),
+            ],
+        ], 200),
+    ]);
+
+    $profile = WorkspaceProfile::forCurrentWorkspace();
+    $profile->update(['company_name' => 'Alchemy', 'icp_structured_json' => ['search_keywords' => ['cold email']]]);
+
+    $found = $service->discoverForWorkspace($profile);
+
+    expect($found)->toHaveCount(1);
+    $xOpp = $found->first();
+    expect($xOpp->platform)->toBe('x')
+        ->and($xOpp->source_url)->toBe('https://x.com/real_buyer/status/1006')
+        ->and($xOpp->author_handle)->toBe('@real_buyer')
+        ->and($xOpp->author_url)->toBe('https://x.com/real_buyer')
+        ->and($xOpp->intent_score)->toBe(89);
+
+    Http::assertSent(fn ($req) => str_contains($req->url(), 'treg.x.search.posts')
+        && str_contains((string) ($req['q'] ?? ''), '"cold email"')
+        && str_contains((string) ($req['q'] ?? ''), '-filter:retweets -filter:replies -filter:links')
+        && ! array_key_exists('sort', $req->data())
+        && ! array_key_exists('limit', $req->data()));
+});
+
+it('drops candidates below MIN_INTENT_SCORE (54 dropped, 55 kept) and prevents low-intent articles from persisting', function () {
+    config()->set('laravel-crm.treg.token', 'treg_tok_threshold');
+    config()->set('laravel-crm.opportunities.serper_api_key', '');
+    config()->set('laravel-crm.alchemy_ai.cloudflare.account_id', 'acc_thr');
+    config()->set('laravel-crm.alchemy_ai.cloudflare.api_token', 'tok_thr');
+
+    Http::fake([
+        'https://treg.to/call/anyapi.linkedin.search.posts' => Http::response(['posts' => []], 200),
+        'https://treg.to/call/treg.reddit.search.posts' => Http::response(['output' => ['posts' => []]], 200),
+        'https://www.reddit.com/search.json*' => Http::response(['data' => ['children' => []]], 200),
+        'https://treg.to/call/treg.x.search.posts' => Http::response([
+            'output' => ['posts' => [
+                [
+                    'id' => '2001',
+                    'authorName' => 'Low Intent',
+                    'authorUsername' => 'lowintent',
+                    'createdUtc' => now()->subHour()->timestamp,
+                    'isReply' => false,
+                    'text' => 'Random cold email musing without any buying intent.',
+                    'url' => 'https://x.com/i/web/status/2001',
+                ],
+                [
+                    'id' => '2002',
+                    'authorName' => 'Threshold Buyer',
+                    'authorUsername' => 'thresholdbuyer',
+                    'createdUtc' => now()->subHour()->timestamp,
+                    'isReply' => false,
+                    'text' => 'Comparing cold email options for our 4-person sales team.',
+                    'url' => 'https://x.com/i/web/status/2002',
+                ],
+            ]],
+        ], 200),
+        'https://treg.to/call/justoneapi.facebook-search-post-v1*' => Http::response(['data' => ['posts' => []]], 200),
+        'https://treg.to/call/treg.instagram.hashtag.posts' => Http::response(['posts' => []], 200),
+        'https://hn.algolia.com/api/v1/search_by_date*' => Http::response(['hits' => []], 200),
+        'https://treg.to/call/treg.google.serp.organic' => Http::response(['output' => ['results' => []]], 200),
+        'https://api.cloudflare.com/client/v4/accounts/acc_thr/ai/run/*' => Http::sequence()
+            ->push([
+                'success' => true,
+                'result' => [
+                    'response' => json_encode([
+                        'type' => 'comment_post',
+                        'intent_score' => 54,
+                        'intent_reason' => 'General commentary with no buying intent.',
+                        'ai_draft' => 'Interesting take.',
+                        'dm_draft' => null,
+                    ]),
+                ],
+            ], 200)
+            ->push([
+                'success' => true,
+                'result' => [
+                    'response' => json_encode([
+                        'type' => 'comment_post',
+                        'intent_score' => 55,
+                        'intent_reason' => 'Active team comparison of cold email options.',
+                        'ai_draft' => 'For a 4-person team, keeping domain warmup isolated per rep matters most.',
+                        'dm_draft' => null,
+                    ]),
+                ],
+            ], 200),
+    ]);
+
+    $profile = WorkspaceProfile::forCurrentWorkspace();
+    $profile->update(['company_name' => 'Alchemy', 'icp_structured_json' => ['search_keywords' => ['cold email']]]);
+
+    $found = app(OpportunityDiscoveryService::class)->discoverForWorkspace($profile);
+
+    expect($found)->toHaveCount(1)
+        ->and($found->first()->source_url)->toBe('https://x.com/thresholdbuyer/status/2002')
+        ->and($found->first()->intent_score)->toBe(55)
+        ->and(Opportunity::withoutGlobalScopes()->where('source_url', 'https://x.com/lowintent/status/2001')->exists())->toBeFalse();
 });
