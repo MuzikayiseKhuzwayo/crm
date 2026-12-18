@@ -3,8 +3,10 @@
 namespace VentureDrake\LaravelCrm\Services;
 
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\OutreachBrandVoice;
+use VentureDrake\LaravelCrm\Models\WorkspaceProfile;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 
 class OutreachBrandVoiceService
@@ -23,6 +25,88 @@ class OutreachBrandVoiceService
     }
 
     /**
+     * Return all available voice profiles for a workspace (custom DB profiles + pre-seeded defaults).
+     *
+     * @return array<int, array{id: string, name: string, is_custom: bool}>
+     */
+    public function listProfilesForWorkspace(?int $teamId = null): array
+    {
+        $items = [
+            LinkedinCampaign::PERSONA_DUBSTRATA => [
+                'id' => LinkedinCampaign::PERSONA_DUBSTRATA,
+                'name' => 'Dubstrata',
+                'is_custom' => false,
+            ],
+            LinkedinCampaign::PERSONA_TECHFUSION_AUTOMATA => [
+                'id' => LinkedinCampaign::PERSONA_TECHFUSION_AUTOMATA,
+                'name' => 'Techfusion Automata',
+                'is_custom' => false,
+            ],
+        ];
+
+        if ($this->tableExists()) {
+            $query = OutreachBrandVoice::withoutGlobalScope(BelongsToTeamsScope::class);
+            if ($teamId === null) {
+                $query->whereNull('team_id');
+            } else {
+                $query->where('team_id', $teamId);
+            }
+
+            foreach ($query->orderByDesc('updated_at')->get() as $record) {
+                $key = (string) $record->brand_persona;
+                $items[$key] = [
+                    'id' => $key,
+                    'name' => trim((string) ($record->display_name ?: Str::headline($key))),
+                    'is_custom' => ! in_array($key, $this->availablePersonas(), true),
+                ];
+            }
+        }
+
+        return array_values($items);
+    }
+
+    /**
+     * Resolve the active voice profile for comment/content generation.
+     * Priority: explicit persona -> workspace's latest customised Voice DNA -> WorkspaceProfile fallback -> default.
+     *
+     * @return array<string, mixed>
+     */
+    public function getActiveProfile(?int $teamId = null, ?string $preferredPersona = null, ?WorkspaceProfile $workspaceProfile = null): array
+    {
+        if ($preferredPersona !== null && trim($preferredPersona) !== '') {
+            return $this->getProfile($preferredPersona, $teamId);
+        }
+
+        if ($this->tableExists()) {
+            $query = OutreachBrandVoice::withoutGlobalScope(BelongsToTeamsScope::class);
+            if ($teamId === null) {
+                $query->whereNull('team_id');
+            } else {
+                $query->where('team_id', $teamId);
+            }
+
+            $latest = $query->orderByDesc('updated_at')->first();
+            if ($latest) {
+                return $this->getProfile((string) $latest->brand_persona, $teamId);
+            }
+        }
+
+        if ($workspaceProfile && trim((string) ($workspaceProfile->company_name ?? '')) !== '') {
+            $base = $this->defaultCustomProfile('workspace_default', (string) $workspaceProfile->company_name);
+            if (! empty($workspaceProfile->business_summary)) {
+                $base['positioning'] = trim((string) $workspaceProfile->business_summary);
+            }
+
+            return array_merge($base, [
+                'is_customized' => false,
+                'updated_at' => null,
+            ]);
+        }
+
+        return $this->getProfile(LinkedinCampaign::PERSONA_TECHFUSION_AUTOMATA, $teamId);
+    }
+
+    /**
      * Return the active brand voice profile (DB override merged over canonical defaults).
      *
      * @return array<string, mixed>
@@ -30,7 +114,9 @@ class OutreachBrandVoiceService
     public function getProfile(string $brandPersona, ?int $teamId = null): array
     {
         $persona = $this->normalizePersona($brandPersona);
-        $defaults = $this->defaultProfile($persona);
+        $defaults = in_array($persona, $this->availablePersonas(), true)
+            ? $this->defaultProfile($persona)
+            : $this->defaultCustomProfile($persona, Str::headline(str_replace('_', ' ', $persona)));
 
         $record = $this->findRecord($persona, $teamId);
         if (! $record) {
@@ -58,13 +144,54 @@ class OutreachBrandVoiceService
     }
 
     /**
+     * @return array<string, mixed>
+     */
+    public function defaultCustomProfile(string $brandPersona, string $displayName): array
+    {
+        return [
+            'brand_persona' => $brandPersona,
+            'display_name' => $displayName !== '' ? $displayName : 'Workspace Voice',
+            'positioning' => '',
+            'voice_rules' => implode("\n", [
+                '- First-person practitioner voice ("I" / "we"), conversational, direct, and grounded in lived experience.',
+                '- Short, crisp sentences. Zero corporate buzzwords, zero em-dashes, zero emojis, zero engagement bait.',
+                '- Add one fresh insight, concrete example, or sharp question instead of restating the original post.',
+            ]),
+            'banned_phrases' => [
+                'synergy',
+                'game-changer',
+                'paradigm',
+                'cutting-edge',
+                'seamless',
+                'revolutionary',
+                'delve',
+                'unlock',
+                'elevate',
+                'common pain points',
+                'streamline the workflow',
+            ],
+            'ip_shield_terms' => [],
+            'gold_examples' => [],
+            'platform_guidelines' => [
+                LinkedinCampaign::PLATFORM_LINKEDIN => 'Concise peer conversation. Lead with a concrete observation or trade-off. Zero corporate fluff.',
+                LinkedinCampaign::PLATFORM_X => 'Punchy, high-signal, under 280 chars. No hashtags or links in root replies.',
+                LinkedinCampaign::PLATFORM_SKOOL => 'Helpful builder peer inside a private community. Answer directly and stay on topic.',
+                LinkedinCampaign::PLATFORM_INSTAGRAM => 'Warm, natural, human tone. Zero B2B jargon.',
+                LinkedinCampaign::PLATFORM_FACEBOOK => 'Conversational and practical. Zero boilerplate link blocks.',
+            ],
+        ];
+    }
+
+    /**
      * @param  array<string, mixed>  $data
      * @return array<string, mixed>
      */
     public function saveProfile(string $brandPersona, array $data, ?int $teamId = null): array
     {
         $persona = $this->normalizePersona($brandPersona);
-        $defaults = $this->defaultProfile($persona);
+        $defaults = in_array($persona, $this->availablePersonas(), true)
+            ? $this->defaultProfile($persona)
+            : $this->defaultCustomProfile($persona, (string) ($data['display_name'] ?? Str::headline(str_replace('_', ' ', $persona))));
 
         if (! $this->tableExists()) {
             return array_merge($defaults, $data, ['brand_persona' => $persona, 'is_customized' => false]);
@@ -367,6 +494,13 @@ class OutreachBrandVoiceService
 
         if ($normalized === LinkedinCampaign::PERSONA_TECHFUSION_AUTOMATA || str_contains($normalized, 'techfusion')) {
             return LinkedinCampaign::PERSONA_TECHFUSION_AUTOMATA;
+        }
+
+        if ($normalized !== '') {
+            $slug = Str::slug($normalized, '_');
+            if ($slug !== '') {
+                return mb_substr($slug, 0, 64, 'UTF-8');
+            }
         }
 
         return LinkedinCampaign::PERSONA_TECHFUSION_AUTOMATA;

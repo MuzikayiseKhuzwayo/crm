@@ -1,0 +1,241 @@
+<?php
+
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Http;
+use Livewire\Livewire;
+use VentureDrake\LaravelCrm\Livewire\Opportunities\OpportunitiesIndex;
+use VentureDrake\LaravelCrm\Models\Opportunity;
+use VentureDrake\LaravelCrm\Models\OutreachActivity;
+use VentureDrake\LaravelCrm\Models\WorkspaceProfile;
+use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityDiscoveryService;
+
+it('discovers multi-channel opportunities across LinkedIn, Reddit, X, Hacker News, and Serper high-intent dorks with source health', function () {
+    config()->set('laravel-crm.treg.token', 'treg_tok_multi');
+    config()->set('laravel-crm.treg.x_endpoint', 'anyapi.twitter.search.tweets');
+    config()->set('laravel-crm.opportunities.serper_api_key', 'serper_key_test');
+    config()->set('laravel-crm.alchemy_ai.cloudflare.account_id', 'acc_multi');
+    config()->set('laravel-crm.alchemy_ai.cloudflare.api_token', 'tok_multi');
+
+    Http::fake([
+        'https://treg.to/call/anyapi.linkedin.search.posts' => Http::response([
+            'output' => ['data' => ['posts' => [[
+                'authorName' => 'Elena Ops',
+                'authorUrl' => 'https://www.linkedin.com/in/elena-ops',
+                'text' => 'Comparing outbound warmup tools for our SDR pod.',
+                'url' => 'https://www.linkedin.com/posts/elena-ops-1',
+            ]]]],
+        ], 200, ['X-Treg-Call-Id' => 'call_li', 'X-Treg-Cost-Micro' => '1000']),
+        'https://www.reddit.com/search.json*' => Http::response(['message' => 'Too Many Requests'], 429),
+        'https://treg.to/call/anyapi.twitter.search.tweets' => Http::response([
+            'output' => ['data' => ['tweets' => [[
+                'id' => '998877',
+                'authorName' => 'Sam Builder',
+                'authorHandle' => 'sambuilder',
+                'text' => 'What do you use for B2B cold email warmup without burning domains?',
+                'url' => 'https://x.com/sambuilder/status/998877',
+            ]]]],
+        ], 200, ['X-Treg-Call-Id' => 'call_x', 'X-Treg-Cost-Micro' => '900']),
+        'https://hn.algolia.com/api/v1/search_by_date*' => Http::response([
+            'hits' => [[
+                'objectID' => '42424242',
+                'title' => 'Ask HN: Best Smartlead alternatives for small B2B teams?',
+                'story_text' => 'We need reliable warmup and CRM tracking without bloated pricing.',
+                'author' => 'hn_founder',
+            ]],
+        ], 200),
+        'https://google.serper.dev/search' => Http::response([
+            'organic' => [[
+                'title' => 'Best cold email warmup tool in 2026? : r/SaaS',
+                'link' => 'https://www.reddit.com/r/SaaS/comments/99xyz/best_warmup/',
+                'snippet' => 'Looking for alternatives to Instantly and Smartlead with native CRM.',
+            ]],
+        ], 200),
+        'https://api.cloudflare.com/client/v4/accounts/acc_multi/ai/run/*' => Http::response([
+            'success' => true,
+            'result' => [
+                'response' => json_encode([
+                    'type' => 'high_intent_dm',
+                    'intent_score' => 86,
+                    'intent_reason' => 'Actively comparing alternatives for email warmup.',
+                    'ai_draft' => 'Three solid paths here depending on volume: separate sending domains, staggered warmup pools, or an integrated tool like Alchemy that pairs warmup with CRM state.',
+                    'dm_draft' => 'Hey, saw you are comparing warmup alternatives. I built Alchemy to handle cross-warmup and DNS guards in one place. Want to try it out?',
+                ]),
+            ],
+        ], 200),
+    ]);
+
+    $profile = WorkspaceProfile::forCurrentWorkspace();
+    $profile->update([
+        'company_name' => 'Alchemy',
+        'business_summary' => 'Multichannel outreach with native reputation management.',
+        'icp_structured_json' => ['search_keywords' => ['cold email warmup']],
+    ]);
+
+    $service = app(OpportunityDiscoveryService::class);
+    $found = $service->discoverForWorkspace($profile);
+    $health = $service->lastSourceHealth();
+
+    $platforms = $found->pluck('platform')->unique()->sort()->values()->all();
+    expect($platforms)->toBe(['hackernews', 'linkedin', 'reddit', 'x'])
+        ->and($health['reddit']['status'])->toBe('error')
+        ->and($health['reddit']['message'])->toContain('429')
+        ->and($health['hackernews']['status'])->toBe('ok')
+        ->and($health['x']['status'])->toBe('ok')
+        ->and($health['serp']['status'])->toBe('ok');
+
+    $hnOpp = Opportunity::withoutGlobalScopes()->where('platform', 'hackernews')->first();
+    expect($hnOpp->dm_draft)->toContain('Want to try it out?')
+        ->and($hnOpp->draft_mode)->toBe('direct_solution');
+});
+
+it('applies monotonic bounded relationship compounding boost for tracked repeat profiles', function () {
+    config()->set('laravel-crm.treg.token', '');
+    config()->set('laravel-crm.opportunities.serper_api_key', '');
+    config()->set('laravel-crm.alchemy_ai.cloudflare.account_id', 'acc_boost');
+    config()->set('laravel-crm.alchemy_ai.cloudflare.api_token', 'tok_boost');
+
+    $service = app(OpportunityDiscoveryService::class);
+
+    // Non-round Math Rundown: ceiling clamp invariant
+    expect($service->applyRelationshipBoost(73, 0))->toBe(73)
+        ->and($service->applyRelationshipBoost(73, 12))->toBe(85)
+        ->and($service->applyRelationshipBoost(73, 18))->toBe(91)
+        ->and($service->applyRelationshipBoost(73, 24))->toBe(97)
+        ->and($service->applyRelationshipBoost(89, 24))->toBe(100);
+
+    // Log 1 prior comment touchpoint via Alchemy Companion + 1 acted Opportunity for author "repeat_founder"
+    OutreachActivity::create([
+        'external_id' => 'act-repeat-1',
+        'platform' => 'hackernews',
+        'account_key' => 'default',
+        'activity_type' => OutreachActivity::TYPE_COMMENT,
+        'actor' => 'user',
+        'direction' => OutreachActivity::DIRECTION_OUTBOUND,
+        'body' => 'Great mechanical point on warmup.',
+        'sender_name' => 'repeat_founder',
+        'source' => 'alchemy_companion_copilot',
+        'thread_url' => 'https://news.ycombinator.com/item?id=10001',
+        'content_hash' => hash('sha256', 'repeat-1'),
+        'metadata' => ['post_author_url' => 'https://news.ycombinator.com/user?id=repeat_founder'],
+        'occurred_at' => now()->subDays(2),
+    ]);
+
+    Opportunity::withoutGlobalScopes()->create([
+        'external_id' => 'opp-prior-acted',
+        'type' => Opportunity::TYPE_COMMENT_POST,
+        'platform' => 'hackernews',
+        'source_provider' => 'hn_algolia',
+        'source_url' => 'https://news.ycombinator.com/item?id=10002',
+        'source_hash' => Opportunity::hashFor('https://news.ycombinator.com/item?id=10002'),
+        'author_name' => 'repeat_founder',
+        'author_handle' => 'repeat_founder',
+        'author_url' => 'https://news.ycombinator.com/user?id=repeat_founder',
+        'title' => 'Previous post',
+        'snippet' => 'Previous discussion.',
+        'intent_score' => 70,
+        'status' => Opportunity::STATUS_ACTED,
+        'acted_at' => now()->subDay(),
+        'discovered_at' => now()->subDays(3),
+    ]);
+
+    Http::fake([
+        'https://www.reddit.com/search.json*' => Http::response(['data' => ['children' => []]], 200),
+        'https://hn.algolia.com/api/v1/search_by_date*' => Http::response([
+            'hits' => [[
+                'objectID' => '99999',
+                'title' => 'Ask HN: Still hunting for a reliable outbound stack',
+                'story_text' => 'Need recommendations for multi-channel outreach.',
+                'author' => 'repeat_founder',
+            ]],
+        ], 200),
+        'https://api.cloudflare.com/client/v4/accounts/acc_boost/ai/run/*' => Http::response([
+            'success' => true,
+            'result' => [
+                'response' => json_encode([
+                    'type' => 'high_intent_dm',
+                    'intent_score' => 73,
+                    'intent_reason' => 'Actively looking for an outbound stack.',
+                    'ai_draft' => 'Two reliable routes: keep warmup isolated per domain or use a unified engine like Alchemy.',
+                    'dm_draft' => 'Hey, saw you are still hunting for a reliable outbound stack. Want to try Alchemy?',
+                ]),
+            ],
+        ], 200),
+    ]);
+
+    $profile = WorkspaceProfile::forCurrentWorkspace();
+    $profile->update(['company_name' => 'Alchemy', 'icp_structured_json' => ['search_keywords' => ['outbound stack']]]);
+
+    $found = $service->discoverForWorkspace($profile);
+    $opp = $found->firstWhere('source_url', 'https://news.ycombinator.com/item?id=99999');
+
+    expect($opp)->not->toBeNull()
+        ->and($opp->base_intent_score)->toBe(73)
+        ->and($opp->author_touchpoint_count)->toBe(2)
+        ->and($opp->relationship_stage)->toBe(Opportunity::RELATIONSHIP_WARMING)
+        ->and($opp->intent_score)->toBe(91)
+        ->and($opp->intent_reason)->toContain('+18 interest boost');
+});
+
+it('redrafts opportunity comments across angles, stores draft history, restores versions, and drafts paired 1:1 DMs via OpportunitiesIndex', function () {
+    config()->set('laravel-crm.alchemy_ai.cloudflare.account_id', 'acc_ui');
+    config()->set('laravel-crm.alchemy_ai.cloudflare.api_token', 'tok_ui');
+
+    $this->actingAsUser(['crm_access' => 1]);
+    Gate::before(fn () => true);
+
+    $opp = Opportunity::withoutGlobalScopes()->create([
+        'external_id' => 'opp-redraft-1',
+        'type' => Opportunity::TYPE_COMMENT_POST,
+        'platform' => 'reddit',
+        'source_provider' => 'reddit',
+        'source_url' => 'https://www.reddit.com/r/sales/comments/redraft1/',
+        'source_hash' => Opportunity::hashFor('https://www.reddit.com/r/sales/comments/redraft1/'),
+        'author_name' => 'u/ops_director',
+        'title' => 'Leads sitting overnight in our inbox',
+        'snippet' => 'Our reps take 12 hours to reply to inbound leads.',
+        'matched_keyword' => 'speed to lead',
+        'intent_score' => 82,
+        'base_intent_score' => 70,
+        'author_touchpoint_count' => 1,
+        'relationship_stage' => Opportunity::RELATIONSHIP_WARMING,
+        'intent_reason' => 'Explicit lead response bottleneck.',
+        'ai_draft' => 'Initial draft text.',
+        'draft_mode' => 'helpful',
+        'draft_size' => 'medium',
+        'status' => Opportunity::STATUS_NEW,
+        'discovered_at' => now(),
+    ]);
+
+    Http::fake([
+        'https://api.cloudflare.com/client/v4/accounts/acc_ui/ai/run/*' => Http::sequence()
+            ->push([
+                'success' => true,
+                'result' => ['response' => 'Speed beats clever copywriting. Even a 2-minute triage rule outperforms a 12-hour personalized reply.'],
+            ], 200)
+            ->push([
+                'success' => true,
+                'result' => ['response' => 'Hey ops_director, saw leads are sitting overnight in your inbox. I built a tool that handles sub-60s intake routing. Want to try it out?'],
+            ], 200),
+    ]);
+
+    Livewire::test(OpportunitiesIndex::class)
+        ->assertSee('Tracked Profile · 1 prior touch')
+        ->assertSee('Contrarian')
+        ->set("customInstructions.{$opp->id}", 'Challenge the idea that reps need long replies')
+        ->call('redraft', $opp->id, 'contrarian')
+        ->assertSet("selectedModes.{$opp->id}", 'contrarian')
+        ->call('redraftDm', $opp->id);
+
+    $opp->refresh();
+    expect($opp->draft_mode)->toBe('contrarian')
+        ->and($opp->ai_draft)->toContain('Speed beats clever copywriting')
+        ->and($opp->draft_history_json)->toHaveCount(1)
+        ->and($opp->draft_history_json[0]['draft'])->toBe('Initial draft text.')
+        ->and($opp->dm_draft)->toContain('Want to try it out?');
+
+    // Restore prior version
+    Livewire::test(OpportunitiesIndex::class)
+        ->call('restoreDraftVersion', $opp->id, 0);
+
+    expect($opp->fresh()->ai_draft)->toBe('Initial draft text.');
+});

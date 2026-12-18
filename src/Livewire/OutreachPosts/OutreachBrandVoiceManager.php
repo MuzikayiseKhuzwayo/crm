@@ -3,6 +3,7 @@
 namespace VentureDrake\LaravelCrm\Livewire\OutreachPosts;
 
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
+use Illuminate\Support\Str;
 use Livewire\Component;
 use Mary\Traits\Toast;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
@@ -15,6 +16,8 @@ class OutreachBrandVoiceManager extends Component
     use Toast;
 
     public string $brand_persona = LinkedinCampaign::PERSONA_DUBSTRATA;
+
+    public string $new_profile_name = '';
 
     public string $display_name = '';
 
@@ -114,12 +117,34 @@ class OutreachBrandVoiceManager extends Component
         $this->success($this->display_name.' restored to pre-seeded canonical voice defaults.');
     }
 
-    public function brands(): array
+    public function createProfile(OutreachBrandVoiceService $voiceService): void
     {
-        return [
-            ['id' => LinkedinCampaign::PERSONA_DUBSTRATA, 'name' => 'Dubstrata'],
-            ['id' => LinkedinCampaign::PERSONA_TECHFUSION_AUTOMATA, 'name' => 'Techfusion Automata'],
-        ];
+        $this->authorize('create', OutreachPost::class);
+
+        $this->validate([
+            'new_profile_name' => ['required', 'string', 'min:2', 'max:80'],
+        ]);
+
+        $name = trim($this->new_profile_name);
+        $slug = mb_substr(Str::slug($name, '_'), 0, 64, 'UTF-8');
+        if ($slug === '') {
+            $this->error('Enter a valid voice profile name.');
+
+            return;
+        }
+
+        $defaults = $voiceService->defaultCustomProfile($slug, $name);
+        $voiceService->saveProfile($slug, $defaults, $this->currentTeamId());
+
+        $this->brand_persona = $slug;
+        $this->new_profile_name = '';
+        $this->loadProfile($voiceService);
+        $this->success("Created \"{$name}\" voice profile. Paste your writing samples below to train the AI.");
+    }
+
+    protected function brands(): array
+    {
+        return app(OutreachBrandVoiceService::class)->listProfilesForWorkspace($this->currentTeamId());
     }
 
     protected function currentTeamId(): ?int

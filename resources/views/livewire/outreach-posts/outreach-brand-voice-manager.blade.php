@@ -1,20 +1,38 @@
 <div class="crm-content">
-    <x-mary-header title="Brand Voice Profiles" subtitle="Pre-seeded from local sales motions, marketing skills, and IP-shield standards" progress-indicator>
+    <x-mary-header title="Voice &amp; Content DNA" subtitle="Add your own posts, comments, and articles so Opportunities, Comment Copilot, and Content AI write in your voice" progress-indicator>
         <x-slot:actions>
+            <x-mary-button label="Opportunities" link="{{ route('laravel-crm.opportunities.index') }}" icon="o-bolt" class="btn-outline" responsive />
             <x-mary-button label="Bulk Draft with AI" link="{{ route('laravel-crm.outreach-posts.bulk-draft') }}" icon="o-sparkles" class="btn-primary text-white" responsive />
-            <x-mary-button label="Back to Queue" link="{{ route('laravel-crm.outreach-posts.index') }}" icon="o-arrow-left" class="btn-outline" responsive />
+            <x-mary-button label="Content Queue" link="{{ route('laravel-crm.outreach-posts.index') }}" icon="o-arrow-left" class="btn-outline" responsive />
         </x-slot:actions>
     </x-mary-header>
 
     <div class="grid lg:grid-cols-3 gap-6">
         <div class="space-y-5">
-            <x-mary-card title="Select Brand" class="border border-base-300">
+            <x-mary-card title="Voice Profile" class="border border-base-300">
                 <div class="space-y-4">
                     <x-mary-select
-                        label="Brand Persona"
+                        label="Active Voice Profile"
                         wire:model.live="brand_persona"
                         :options="$brands"
                     />
+
+                    <form wire:submit="createProfile" class="flex items-end gap-2 pt-1 border-t border-base-300/60">
+                        <div class="flex-1">
+                            <x-mary-input
+                                label="New Custom Voice Profile"
+                                placeholder="e.g. Founder Personal, Product Voice"
+                                wire:model="new_profile_name"
+                            />
+                        </div>
+                        <x-mary-button
+                            label="Create"
+                            type="submit"
+                            icon="o-plus"
+                            class="btn-outline btn-sm"
+                            spinner="createProfile"
+                        />
+                    </form>
 
                     <div class="flex items-center justify-between text-xs rounded-lg border border-base-300 p-3 bg-base-200/50">
                         <span>Profile State</span>
@@ -82,27 +100,34 @@
                 </div>
             </x-mary-card>
 
-            <x-mary-card title="Gold Standard Voice Examples" class="border border-base-300">
+            <x-mary-card title="Your Writing Samples (Voice Training)" class="border border-base-300">
                 <div class="space-y-4">
-                    <div class="flex items-center justify-between">
-                        <span class="text-xs text-base-content/70">Real posts the LLM uses as few-shot cadence anchors (max 10).</span>
-                        <x-mary-button label="Add Example" icon="o-plus" wire:click="addGoldExampleSlot" class="btn-xs btn-outline" />
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-xs text-base-content/70">Paste real posts, comments, threads, or articles you wrote (max 10). The AI clones your sentence rhythm and tone without copying their topic.</span>
+                        <x-mary-button label="Add Sample" icon="o-plus" wire:click="addGoldExampleSlot" class="btn-xs btn-outline shrink-0" />
                     </div>
+
+                    @if (empty($gold_examples))
+                        <div class="rounded-lg border border-dashed border-base-300 p-4 text-center text-xs text-base-content/60">
+                            No writing samples added yet. Click <strong>Add Sample</strong> to paste your own content so Opportunities &amp; Comment Copilot learn your voice.
+                        </div>
+                    @endif
 
                     @foreach($gold_examples as $idx => $example)
                         <div class="space-y-1" wire:key="gold-example-{{ $idx }}">
                             <div class="flex items-center justify-between">
-                                <label class="text-xs font-medium">Gold Example #{{ $idx + 1 }}</label>
+                                <label class="text-xs font-medium">Writing Sample #{{ $idx + 1 }}</label>
                                 <x-mary-button
                                     icon="o-x-mark"
-                                    aria-label="Remove gold example {{ $idx + 1 }}"
+                                    aria-label="Remove writing sample {{ $idx + 1 }}"
                                     wire:click="removeGoldExampleSlot({{ $idx }})"
                                     class="btn-xs btn-ghost text-error"
                                 />
                             </div>
                             <x-mary-textarea
                                 wire:model="gold_examples.{{ $idx }}"
-                                rows="5"
+                                placeholder="Paste a real post, reply, or excerpt written in your natural voice..."
+                                rows="4"
                             />
                         </div>
                     @endforeach

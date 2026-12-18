@@ -9,8 +9,7 @@ use Illuminate\Support\Str;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\OutreachActivity;
 use VentureDrake\LaravelCrm\Models\Person;
-use VentureDrake\LaravelCrm\Models\WorkspaceProfile;
-use VentureDrake\LaravelCrm\Services\Ai\AiProviderInterface;
+use VentureDrake\LaravelCrm\Services\Ai\CommentDraftingEngine;
 
 class ExtensionContactController extends ApiController
 {
@@ -110,6 +109,7 @@ class ExtensionContactController extends ApiController
             'images.*.alt' => ['nullable', 'string', 'max:300'],
             'mode' => ['nullable', 'string', 'in:authority,helpful,open_loop_hook,dm_bridge,soft_pivot,direct_solution,contrarian,question'],
             'size' => ['nullable', 'string', 'in:micro,medium,deep'],
+            'brand_persona' => ['nullable', 'string', 'max:64'],
             'custom_instruction' => ['nullable', 'string', 'max:1000'],
             'mode_instruction' => ['nullable', 'string', 'max:1500'],
             'voice_profile' => ['nullable', 'array'],
@@ -131,163 +131,18 @@ class ExtensionContactController extends ApiController
             'guardrails.max_sentences' => ['nullable', 'integer', 'min:1', 'max:12'],
         ]);
 
-        $postText = trim((string) ($validated['post_text'] ?? ''));
-        $customInstruction = trim((string) ($validated['custom_instruction'] ?? ''));
-        $images = is_array($validated['images'] ?? null) ? $validated['images'] : [];
-        $topComments = is_array($validated['top_comments'] ?? null) ? array_values(array_filter($validated['top_comments'])) : [];
+        $result = app(CommentDraftingEngine::class)->draftComment($validated);
 
-        if ($postText === '' && $customInstruction === '' && count($images) === 0) {
-            $postText = ! empty($validated['post_url'])
-                ? 'Post at '.$validated['post_url']
-                : 'General industry post on '.$validated['platform'];
-        }
-
-        $mode = $validated['mode'] ?? 'authority';
-        $size = $validated['size'] ?? 'medium';
-        $includeBusinessPitch = in_array($mode, ['soft_pivot', 'direct_solution', 'dm_bridge'], true);
-
-        $sizeInstruction = match ($size) {
-            'micro' => 'Write 1 punchy sentence under 20 words.',
-            'deep' => 'Write 4-6 crisp lines structured with a hook, concrete takeaway, and closing question.',
-            default => 'Write 2-3 sharp, human-sounding sentences.',
-        };
-
-        $profile = Schema::hasTable((new WorkspaceProfile)->getTable())
-            ? WorkspaceProfile::forCurrentWorkspace()
-            : null;
-
-        $voice = is_array($validated['voice_profile'] ?? null) ? $validated['voice_profile'] : [];
-        $guardrails = is_array($validated['guardrails'] ?? null) ? $validated['guardrails'] : [];
-
-        $rules = [];
-        if (($guardrails['no_hashtags'] ?? true) === true) {
-            $rules[] = 'Never use hashtags (#).';
-        }
-        if (($guardrails['no_emojis'] ?? true) === true) {
-            $rules[] = 'Never use emojis.';
-        }
-        if (($guardrails['no_em_dashes'] ?? true) === true) {
-            $rules[] = 'Never use em-dashes or en-dashes. Use commas or periods instead.';
-        }
-        if (($guardrails['lowercase_only_on_x'] ?? false) === true && strtolower($validated['platform']) === 'x') {
-            $rules[] = 'Write in casual lowercase only.';
-        }
-        if (! empty($guardrails['max_sentences'])) {
-            $rules[] = 'Keep the entire reply to at most '.(int) $guardrails['max_sentences'].' sentences.';
-        }
-        if (! empty($guardrails['banned_openers'])) {
-            $rules[] = 'NEVER start with: '.implode(', ', array_slice($guardrails['banned_openers'], 0, 20)).'.';
-        }
-        if (! empty($guardrails['banned_words'])) {
-            $rules[] = 'NEVER use these words/phrases: '.implode(', ', array_slice($guardrails['banned_words'], 0, 30)).'.';
-        }
-
-        $businessBlock = $includeBusinessPitch
-            ? trim('OPTIONAL OFFER CONTEXT (use naturally ONLY if directly relevant to the post): '.($voice['offer_context'] ?? '').' '.($profile?->company_name ? $profile->company_name.' — '.($profile->business_summary ?? '') : ''))
-            : 'STRICT NON-PROMOTION RULE: Do NOT pitch or mention your company/product. Focus 100% on pure peer insight anchored to the exact post so the author inspects your profile out of curiosity.';
-
-        $visionBlock = count($images) > 0
-            ? 'VISUAL GROUNDING ('.count($images).' ATTACHED POST IMAGE(S)): Read all text, numbers, charts, screenshots, or diagrams inside the attached image(s) as primary post content alongside the caption. Anchor your reply in specific details visible in the image. NEVER open with robotic vision tells ("In this image", "Looking at your screenshot", "Based on the chart").'
-            : null;
-
-        $systemParts = [
-            "You are drafting a sharp, human-sounding public reply on {$validated['platform']}.",
-            'CORE GROUNDING RULE: Anchor your reply directly on a specific claim, detail, metric, or visual element from the ORIGINAL POST (and attached images if present). Stay 100% on the exact topic of the post. Never force unrelated jargon onto a post about a different topic.',
-            "Engagement mode: {$mode}.",
-            ! empty($validated['mode_instruction']) ? 'Mode instruction: '.$validated['mode_instruction'] : null,
-            $sizeInstruction,
-            ! empty($voice['name']) || ! empty($voice['role'])
-                ? 'Voice persona: '.trim(($voice['name'] ?? '').(! empty($voice['role']) ? ' ('.$voice['role'].')' : ''))
-                : null,
-            ! empty($voice['tone']) ? 'Tone: '.$voice['tone'] : null,
-            ! empty($voice['voice_samples'])
-                ? "Clone cadence/rhythm ONLY from these voice samples (do NOT copy their topic):\n- ".implode("\n- ", array_slice($voice['voice_samples'], 0, 4))
-                : null,
-            $businessBlock,
-            $visionBlock,
-            ! empty($rules) ? 'Strict rules: '.implode(' ', $rules) : null,
-            'Output ONLY the final comment text with no quotes, no preamble, and no markdown bolding.',
-        ];
-
-        $userParts = [
-            ! empty($validated['subforum_or_topic']) ? 'Community / Topic: '.$validated['subforum_or_topic'] : null,
-            ! empty($validated['post_author']) ? 'Post Author: '.$validated['post_author'] : null,
-            $postText !== '' ? "ORIGINAL POST:\n".$postText : 'ORIGINAL POST: (See attached post image(s) below)',
-            count($topComments) > 0
-                ? "EXISTING TOP COMMENTS (do not repeat what others already said):\n- ".implode("\n- ", array_slice($topComments, 0, 4))
-                : null,
-            $customInstruction !== '' ? "SPECIFIC ANGLE / USER DIRECTION:\n".$customInstruction : null,
-        ];
-
-        $userText = implode("\n\n", array_filter($userParts));
-
-        $ai = app(AiProviderInterface::class);
-        $fallback = 'Sharp point on this. The operational nuance usually shows up once you scale past the first handful of runs.';
-
-        if (! $ai->isConfigured()) {
-            return response()->json([
-                'data' => [
-                    'draft' => $fallback,
-                    'mode' => $mode,
-                    'size' => $size,
-                    'model' => 'deterministic-fallback',
-                    'images_used' => count($images),
-                ],
-            ]);
-        }
-
-        $userContent = $userText;
-        $chatOptions = ['max_tokens' => 280, 'temperature' => 0.45];
-
-        if (count($images) > 0) {
-            $blocks = [['type' => 'text', 'text' => $userText]];
-            foreach (array_slice($images, 0, 3) as $img) {
-                $blocks[] = [
-                    'type' => 'image_url',
-                    'image_url' => [
-                        'url' => 'data:'.$img['mime_type'].';base64,'.$img['data'],
-                    ],
-                ];
-            }
-            $userContent = $blocks;
-            $chatOptions['model'] = (string) config(
-                'laravel-crm.alchemy_ai.cloudflare.vision_model',
-                '@cf/meta/llama-4-scout-17b-16e-instruct'
-            );
-        }
-
-        try {
-            $reply = $ai->chat([
-                [
-                    'role' => 'system',
-                    'content' => implode("\n", array_filter($systemParts)),
-                ],
-                [
-                    'role' => 'user',
-                    'content' => $userContent,
-                ],
-            ], $chatOptions);
-
-            return response()->json([
-                'data' => [
-                    'draft' => $reply['content'],
-                    'mode' => $mode,
-                    'size' => $size,
-                    'model' => $reply['model'] ?? null,
-                    'images_used' => count($images),
-                ],
-            ]);
-        } catch (\Throwable) {
-            return response()->json([
-                'data' => [
-                    'draft' => $fallback,
-                    'mode' => $mode,
-                    'size' => $size,
-                    'model' => 'deterministic-fallback',
-                    'images_used' => 0,
-                ],
-            ]);
-        }
+        return response()->json([
+            'data' => [
+                'draft' => $result['draft'],
+                'mode' => $result['mode'],
+                'size' => $result['size'],
+                'model' => $result['model'],
+                'images_used' => $result['images_used'],
+                'voice_persona' => $result['voice_persona'],
+            ],
+        ]);
     }
 
     public function logTouchpoint(Request $request): JsonResponse

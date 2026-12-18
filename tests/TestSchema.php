@@ -2241,8 +2241,15 @@ class TestSchema
                 $table->text('snippet');
                 $table->string('matched_keyword', 255)->nullable();
                 $table->unsignedTinyInteger('intent_score')->default(60)->index();
+                $table->unsignedTinyInteger('base_intent_score')->nullable();
+                $table->unsignedInteger('author_touchpoint_count')->default(0)->index();
+                $table->string('relationship_stage', 24)->default('cold')->index();
                 $table->text('intent_reason')->nullable();
                 $table->text('ai_draft')->nullable();
+                $table->text('dm_draft')->nullable();
+                $table->string('draft_mode', 32)->default('helpful');
+                $table->string('draft_size', 16)->default('medium');
+                $table->json('draft_history_json')->nullable();
                 $table->string('status', 32)->default('new')->index();
                 $table->timestamp('acted_at')->nullable();
                 $table->timestamp('discovered_at')->nullable();

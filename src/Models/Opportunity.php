@@ -25,11 +25,22 @@ class Opportunity extends Model
 
     public const STATUS_DISMISSED = 'dismissed';
 
+    public const RELATIONSHIP_COLD = 'cold';
+
+    public const RELATIONSHIP_WARMING = 'warming';
+
+    public const RELATIONSHIP_ENGAGED = 'engaged';
+
+    public const RELATIONSHIP_LEAD = 'lead';
+
     protected $guarded = ['id'];
 
     protected $casts = [
         'cost_micro_usd' => 'integer',
         'intent_score' => 'integer',
+        'base_intent_score' => 'integer',
+        'author_touchpoint_count' => 'integer',
+        'draft_history_json' => 'array',
         'acted_at' => 'datetime',
         'discovered_at' => 'datetime',
     ];

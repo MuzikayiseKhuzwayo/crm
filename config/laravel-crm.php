@@ -509,6 +509,12 @@ return [
         'token' => env('TREG_TOKEN', ''),
         'max_cost_usd' => (string) env('TREG_MAX_COST_USD', '0.02'),
         'timeout' => (int) env('TREG_TIMEOUT', 25),
+        'reddit_endpoint' => env('TREG_REDDIT_ENDPOINT', ''),
+        'x_endpoint' => env('TREG_X_ENDPOINT', ''),
+    ],
+
+    'opportunities' => [
+        'serper_api_key' => env('SERPER_API_KEY', ''),
     ],
 
     'whop' => [

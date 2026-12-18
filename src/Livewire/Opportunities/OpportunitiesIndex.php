@@ -9,6 +9,7 @@ use Mary\Traits\Toast;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\Opportunity;
 use VentureDrake\LaravelCrm\Models\WorkspaceProfile;
+use VentureDrake\LaravelCrm\Services\Ai\CommentDraftingEngine;
 use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityDiscoveryService;
 use VentureDrake\LaravelCrm\Services\Treg\TregClient;
 
@@ -23,7 +24,27 @@ class OpportunitiesIndex extends Component
 
     public string $typeFilter = 'all';
 
+    public string $relationshipFilter = 'all';
+
     public string $searchQuery = '';
+
+    /** @var array<int, string> */
+    public array $selectedModes = [];
+
+    /** @var array<int, string> */
+    public array $selectedSizes = [];
+
+    /** @var array<int, string> */
+    public array $customInstructions = [];
+
+    /** @var array<int, string> */
+    public array $editableDrafts = [];
+
+    /** @var array<int, string> */
+    public array $editableDmDrafts = [];
+
+    /** @var array<string, array{status: string, count: int, message: string}> */
+    public array $lastSourceStatus = [];
 
     public function mount(): void
     {
@@ -41,16 +62,130 @@ class OpportunitiesIndex extends Component
         $profile = WorkspaceProfile::forCurrentWorkspace();
         $query = trim($this->searchQuery) !== '' ? trim($this->searchQuery) : null;
 
-        $found = app(OpportunityDiscoveryService::class)->discoverForWorkspace($profile, $query, 5);
+        $service = app(OpportunityDiscoveryService::class);
+        $found = $service->discoverForWorkspace($profile, $query, 5);
+        $this->lastSourceStatus = $service->lastSourceHealth();
 
         if ($found->isEmpty()) {
-            $this->warning('No new opportunities matched that keyword right now. Try a broader ICP keyword.');
+            $this->warning('No new opportunities matched that keyword right now. Try a broader ICP keyword or check source status below.');
 
             return;
         }
 
         $this->statusFilter = Opportunity::STATUS_NEW;
         $this->success("Discovered {$found->count()} live opportunities.");
+    }
+
+    public function redraft(int $opportunityId, ?string $mode = null): void
+    {
+        $this->authorize('viewAny', Lead::class);
+
+        $opp = Opportunity::findOrFail($opportunityId);
+        $chosenMode = $mode ?: ($this->selectedModes[$opportunityId] ?? $opp->draft_mode ?? 'authority');
+        $chosenSize = $this->selectedSizes[$opportunityId] ?? $opp->draft_size ?? 'medium';
+        $instruction = trim((string) ($this->customInstructions[$opportunityId] ?? ''));
+
+        $this->selectedModes[$opportunityId] = $chosenMode;
+        $this->selectedSizes[$opportunityId] = $chosenSize;
+
+        $profile = WorkspaceProfile::forCurrentWorkspace();
+        $result = app(CommentDraftingEngine::class)->draftComment([
+            'platform' => $opp->platform,
+            'post_text' => $opp->snippet,
+            'post_url' => $opp->source_url,
+            'post_author' => $opp->author_name,
+            'mode' => $chosenMode,
+            'size' => $chosenSize,
+            'custom_instruction' => $instruction,
+            'workspace_profile' => $profile,
+        ]);
+
+        $history = is_array($opp->draft_history_json) ? $opp->draft_history_json : [];
+        if (trim((string) $opp->ai_draft) !== '' && trim((string) $opp->ai_draft) !== trim($result['draft'])) {
+            array_unshift($history, [
+                'draft' => (string) $opp->ai_draft,
+                'mode' => (string) ($opp->draft_mode ?: 'helpful'),
+                'size' => (string) ($opp->draft_size ?: 'medium'),
+                'created_at' => now()->toIso8601String(),
+            ]);
+            $history = array_slice($history, 0, 8);
+        }
+
+        $opp->update([
+            'ai_draft' => $result['draft'],
+            'draft_mode' => $result['mode'],
+            'draft_size' => $result['size'],
+            'draft_history_json' => $history,
+        ]);
+
+        $this->editableDrafts[$opportunityId] = $result['draft'];
+        $modeLabel = CommentDraftingEngine::MODES[$result['mode']]['label'] ?? ucfirst($result['mode']);
+        $this->success("Redrafted in {$modeLabel} angle.");
+    }
+
+    public function redraftDm(int $opportunityId): void
+    {
+        $this->authorize('viewAny', Lead::class);
+
+        $opp = Opportunity::findOrFail($opportunityId);
+        $instruction = trim((string) ($this->customInstructions[$opportunityId] ?? ''));
+        $profile = WorkspaceProfile::forCurrentWorkspace();
+
+        $result = app(CommentDraftingEngine::class)->draftPairedDm([
+            'platform' => $opp->platform,
+            'post_author' => $opp->author_name,
+            'post_text' => $opp->snippet,
+            'custom_instruction' => $instruction,
+            'workspace_profile' => $profile,
+        ]);
+
+        $opp->update(['dm_draft' => $result['draft']]);
+        $this->editableDmDrafts[$opportunityId] = $result['draft'];
+        $this->success('Drafted 1:1 DM follow-up.');
+    }
+
+    public function saveDraftEdits(int $opportunityId): void
+    {
+        $this->authorize('viewAny', Lead::class);
+
+        $opp = Opportunity::findOrFail($opportunityId);
+        $updates = [];
+
+        if (array_key_exists($opportunityId, $this->editableDrafts)) {
+            $updates['ai_draft'] = trim((string) $this->editableDrafts[$opportunityId]);
+        }
+        if (array_key_exists($opportunityId, $this->editableDmDrafts)) {
+            $updates['dm_draft'] = trim((string) $this->editableDmDrafts[$opportunityId]) ?: null;
+        }
+
+        if ($updates !== []) {
+            $opp->update($updates);
+            $this->success('Draft saved.');
+        }
+    }
+
+    public function restoreDraftVersion(int $opportunityId, int $historyIndex): void
+    {
+        $this->authorize('viewAny', Lead::class);
+
+        $opp = Opportunity::findOrFail($opportunityId);
+        $history = is_array($opp->draft_history_json) ? $opp->draft_history_json : [];
+
+        if (! isset($history[$historyIndex]['draft'])) {
+            return;
+        }
+
+        $restored = $history[$historyIndex];
+        $opp->update([
+            'ai_draft' => (string) $restored['draft'],
+            'draft_mode' => (string) ($restored['mode'] ?? $opp->draft_mode ?? 'authority'),
+            'draft_size' => (string) ($restored['size'] ?? $opp->draft_size ?? 'medium'),
+        ]);
+
+        $this->editableDrafts[$opportunityId] = (string) $restored['draft'];
+        $this->selectedModes[$opportunityId] = (string) ($restored['mode'] ?? 'authority');
+        $this->selectedSizes[$opportunityId] = (string) ($restored['size'] ?? 'medium');
+        $this->info('Restored previous draft.');
     }
 
     public function markActed(int $opportunityId): void
@@ -91,7 +226,15 @@ class OpportunitiesIndex extends Component
         $leadData = [
             'external_id' => (string) Str::uuid(),
             'title' => mb_substr(($opp->author_name ? $opp->author_name.' — ' : '').($opp->title ?: 'High-Intent Opportunity'), 0, 250),
-            'description' => trim("Source ({$opp->platform}): {$opp->source_url}\nKeyword: {$opp->matched_keyword}\nIntent ({$opp->intent_score}/100): {$opp->intent_reason}\n\nSnippet:\n{$opp->snippet}\n\nSuggested Draft:\n{$opp->ai_draft}"),
+            'description' => trim(implode("\n", array_filter([
+                "Source ({$opp->platform}): {$opp->source_url}",
+                "Keyword: {$opp->matched_keyword}",
+                "Intent ({$opp->intent_score}/100): {$opp->intent_reason}",
+                $opp->author_touchpoint_count > 0 ? "Tracked Profile Touchpoints: {$opp->author_touchpoint_count} ({$opp->relationship_stage})" : null,
+                "\nSnippet:\n{$opp->snippet}",
+                $opp->ai_draft ? "\nPublic Reply Draft:\n{$opp->ai_draft}" : null,
+                $opp->dm_draft ? "\nPaired 1:1 DM Draft:\n{$opp->dm_draft}" : null,
+            ]))),
             'user_owner_id' => auth()->id(),
             'user_created_id' => auth()->id(),
         ];
@@ -101,6 +244,7 @@ class OpportunitiesIndex extends Component
         $opp->update([
             'lead_id' => $lead->id,
             'status' => Opportunity::STATUS_PROMOTED,
+            'relationship_stage' => Opportunity::RELATIONSHIP_LEAD,
             'acted_at' => $opp->acted_at ?? now(),
         ]);
 
@@ -111,6 +255,7 @@ class OpportunitiesIndex extends Component
     {
         $query = Opportunity::query()
             ->orderByDesc('intent_score')
+            ->orderByDesc('author_touchpoint_count')
             ->orderByDesc('discovered_at');
 
         if ($this->statusFilter !== 'all') {
@@ -127,16 +272,43 @@ class OpportunitiesIndex extends Component
             $query->where('type', $this->typeFilter);
         }
 
+        if ($this->relationshipFilter === 'warming') {
+            $query->where(function ($q) {
+                $q->where('author_touchpoint_count', '>', 0)
+                    ->orWhere('relationship_stage', '!=', Opportunity::RELATIONSHIP_COLD);
+            });
+        }
+
+        $opportunities = $query->limit(40)->get();
+
+        foreach ($opportunities as $opp) {
+            if (! array_key_exists($opp->id, $this->selectedModes)) {
+                $this->selectedModes[$opp->id] = (string) ($opp->draft_mode ?: 'helpful');
+            }
+            if (! array_key_exists($opp->id, $this->selectedSizes)) {
+                $this->selectedSizes[$opp->id] = (string) ($opp->draft_size ?: 'medium');
+            }
+            if (! array_key_exists($opp->id, $this->editableDrafts)) {
+                $this->editableDrafts[$opp->id] = (string) ($opp->ai_draft ?? '');
+            }
+            if (! array_key_exists($opp->id, $this->editableDmDrafts)) {
+                $this->editableDmDrafts[$opp->id] = (string) ($opp->dm_draft ?? '');
+            }
+        }
+
         $counts = [
             'new' => Opportunity::query()->where('status', Opportunity::STATUS_NEW)->count(),
             'acted' => Opportunity::query()->where('status', Opportunity::STATUS_ACTED)->count(),
             'promoted' => Opportunity::query()->where('status', Opportunity::STATUS_PROMOTED)->count(),
+            'warming' => Opportunity::query()->where('status', '!=', Opportunity::STATUS_DISMISSED)->where('author_touchpoint_count', '>', 0)->count(),
         ];
 
         return view('laravel-crm::livewire.opportunities.opportunities-index', [
-            'opportunities' => $query->limit(40)->get(),
+            'opportunities' => $opportunities,
             'counts' => $counts,
             'tregConfigured' => app(TregClient::class)->isConfigured(),
+            'modeOptions' => CommentDraftingEngine::modeOptions(),
+            'sizeOptions' => CommentDraftingEngine::sizeOptions(),
         ]);
     }
 }

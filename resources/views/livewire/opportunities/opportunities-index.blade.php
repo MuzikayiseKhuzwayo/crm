@@ -6,38 +6,68 @@
                 <span>Opportunities Radar</span>
             </h1>
             <p class="text-sm text-base-content/60">
-                Real high-intent posts to comment under and prospects to DM — discovered via Treg &amp; Reddit and scored by Alchemy AI.
+                High-intent conversations across Reddit, X, LinkedIn, Hacker News &amp; web forums — drafted in your Voice DNA with helpful public replies + 1:1 DM bridges.
             </p>
         </div>
 
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+            <x-mary-button
+                label="Voice &amp; Content DNA"
+                icon="o-microphone"
+                link="{{ route('laravel-crm.outreach-posts.brand-voices') }}"
+                class="btn-outline btn-sm"
+            />
             @if ($tregConfigured)
-                <x-mary-badge value="Treg · Connected" class="badge-success badge-soft" />
+                <x-mary-badge value="Treg · Multi-Channel" class="badge-success badge-soft" />
             @else
-                <x-mary-badge value="Reddit Public Mode" class="badge-warning badge-soft" />
+                <x-mary-badge value="Open Web + HN + Reddit Mode" class="badge-warning badge-soft" />
             @endif
         </div>
     </div>
 
     {{-- Discovery Bar --}}
-    <form wire:submit="discover" class="rounded-2xl border border-base-content/10 bg-base-100 p-4 flex flex-wrap items-center gap-3">
-        <div class="flex-1 min-w-[240px]">
-            <label for="opp-search-query" class="sr-only">Search keyword</label>
-            <input
-                id="opp-search-query"
-                type="text"
-                wire:model="searchQuery"
-                placeholder="Enter an ICP keyword or buying signal (e.g. cold email deliverability, B2B lead gen)..."
-                class="input input-bordered w-full text-sm"
+    <form wire:submit="discover" class="rounded-2xl border border-base-content/10 bg-base-100 p-4 space-y-3">
+        <div class="flex flex-wrap items-center gap-3">
+            <div class="flex-1 min-w-[240px]">
+                <label for="opp-search-query" class="sr-only">Search keyword</label>
+                <input
+                    id="opp-search-query"
+                    type="text"
+                    wire:model="searchQuery"
+                    placeholder="Enter your category, competitor, or problem (e.g. cold email warmup, Smartlead, CRM automation)..."
+                    class="input input-bordered w-full text-sm"
+                />
+            </div>
+            <x-mary-button
+                label="Discover Opportunities"
+                icon="o-magnifying-glass"
+                type="submit"
+                class="btn-primary"
+                spinner="discover"
             />
         </div>
-        <x-mary-button
-            label="Discover Opportunities"
-            icon="o-magnifying-glass"
-            type="submit"
-            class="btn-primary"
-            spinner="discover"
-        />
+
+        @if (! empty($lastSourceStatus))
+            <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-base-content/10 text-xs">
+                <span class="text-base-content/50 font-medium">Last scan sources:</span>
+                @foreach ($lastSourceStatus as $sourceKey => $info)
+                    @php
+                        $badgeClass = match ($info['status'] ?? 'error') {
+                            'ok' => 'badge-success badge-soft',
+                            'empty' => 'badge-ghost',
+                            'skipped' => 'badge-ghost opacity-70',
+                            default => 'badge-warning badge-soft',
+                        };
+                    @endphp
+                    <span class="badge badge-sm {{ $badgeClass }}" title="{{ $info['message'] ?? '' }}">
+                        {{ strtoupper($sourceKey) }}: {{ $info['count'] ?? 0 }}
+                        @if (($info['status'] ?? '') === 'error')
+                            ({{ \Illuminate\Support\Str::limit((string) ($info['message'] ?? 'err'), 28) }})
+                        @endif
+                    </span>
+                @endforeach
+            </div>
+        @endif
     </form>
 
     {{-- Filters --}}
@@ -50,16 +80,22 @@
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
-            <select wire:model.live="platformFilter" class="select select-bordered select-sm">
+            <select wire:model.live="platformFilter" class="select select-bordered select-sm" aria-label="Filter by platform">
                 <option value="all">All Platforms</option>
-                <option value="linkedin">LinkedIn</option>
                 <option value="reddit">Reddit</option>
                 <option value="x">X (Twitter)</option>
+                <option value="linkedin">LinkedIn</option>
+                <option value="hackernews">Hacker News</option>
+                <option value="web">Web / Forums</option>
             </select>
-            <select wire:model.live="typeFilter" class="select select-bordered select-sm">
+            <select wire:model.live="typeFilter" class="select select-bordered select-sm" aria-label="Filter by action type">
                 <option value="all">All Action Types</option>
                 <option value="comment_post">Comment on Post</option>
-                <option value="high_intent_dm">High-Intent DM</option>
+                <option value="high_intent_dm">High-Intent DM + Reply</option>
+            </select>
+            <select wire:model.live="relationshipFilter" class="select select-bordered select-sm" aria-label="Filter by profile relationship">
+                <option value="all">All Profiles</option>
+                <option value="warming">Tracked / Warming ({{ $counts['warming'] }})</option>
             </select>
         </div>
     </div>
@@ -72,29 +108,46 @@
             </div>
             <h2 class="text-lg font-semibold">No opportunities in this view yet</h2>
             <p class="text-sm text-base-content/60 max-w-md mx-auto">
-                Click <strong>Discover Opportunities</strong> above to pull real LinkedIn &amp; Reddit posts matching your ICP keywords.
+                Click <strong>Discover Opportunities</strong> above to scan Reddit, X, LinkedIn, Hacker News, and high-intent search threads matching your category.
             </p>
         </div>
     @else
-        <div class="space-y-3">
+        <div class="space-y-4">
             @foreach ($opportunities as $opp)
+                @php
+                    $activeMode = $selectedModes[$opp->id] ?? $opp->draft_mode ?? 'helpful';
+                    $activeSize = $selectedSizes[$opp->id] ?? $opp->draft_size ?? 'medium';
+                    $history = is_array($opp->draft_history_json) ? $opp->draft_history_json : [];
+                    $boostDelta = ($opp->base_intent_score !== null && $opp->intent_score > $opp->base_intent_score)
+                        ? ($opp->intent_score - $opp->base_intent_score)
+                        : 0;
+                @endphp
                 <article
                     wire:key="opp-{{ $opp->id }}"
-                    x-data="{ copied: false }"
-                    class="rounded-2xl border border-base-content/10 bg-base-100 p-5 shadow-sm space-y-3"
+                    x-data="{ copiedReply: false, copiedDm: false, showHistory: false }"
+                    class="rounded-2xl border border-base-content/10 bg-base-100 p-5 space-y-4"
                 >
+                    {{-- Header Badges --}}
                     <div class="flex flex-wrap items-start justify-between gap-3">
-                        <div class="space-y-1 min-w-0 flex-1">
+                        <div class="space-y-1.5 min-w-0 flex-1">
                             <div class="flex flex-wrap items-center gap-2 text-xs">
                                 <span class="badge badge-neutral badge-sm uppercase font-mono">{{ $opp->platform }}</span>
                                 <span class="badge {{ $opp->type === 'high_intent_dm' ? 'badge-warning' : 'badge-info' }} badge-soft badge-sm">
-                                    {{ $opp->type === 'high_intent_dm' ? 'High-Intent DM' : 'Comment on Post' }}
+                                    {{ $opp->type === 'high_intent_dm' ? 'High-Intent Reply + DM' : 'Comment on Post' }}
                                 </span>
-                                <span class="badge {{ $opp->intent_score >= 80 ? 'badge-success' : 'badge-outline' }} badge-sm font-mono">
+                                <span class="badge {{ $opp->intent_score >= 80 ? 'badge-success' : 'badge-outline' }} badge-sm font-mono tabular-nums">
                                     Intent {{ $opp->intent_score }}/100
+                                    @if ($boostDelta > 0)
+                                        (+{{ $boostDelta }} repeat)
+                                    @endif
                                 </span>
+                                @if ($opp->author_touchpoint_count > 0)
+                                    <span class="badge badge-secondary badge-soft badge-sm font-medium">
+                                        Tracked Profile · {{ $opp->author_touchpoint_count }} prior {{ \Illuminate\Support\Str::plural('touch', $opp->author_touchpoint_count) }}
+                                    </span>
+                                @endif
                                 @if ($opp->matched_keyword)
-                                    <span class="text-base-content/50">Keyword: "{{ $opp->matched_keyword }}"</span>
+                                    <span class="text-base-content/50">Matched: "{{ $opp->matched_keyword }}"</span>
                                 @endif
                             </div>
                             <h3 class="text-base font-semibold text-base-content">
@@ -123,22 +176,150 @@
                         </p>
                     @endif
 
-                    @if ($opp->ai_draft)
-                        <div class="rounded-xl border border-primary/20 bg-primary/5 p-3.5 text-sm space-y-1">
-                            <div class="text-[11px] font-mono uppercase tracking-wider text-primary">AI-Drafted {{ $opp->type === 'high_intent_dm' ? 'DM' : 'Comment' }}</div>
-                            <p class="text-base-content/90 whitespace-pre-wrap">{{ $opp->ai_draft }}</p>
+                    {{-- Step 1: Public Reply Draft + Redraft Angle Switcher --}}
+                    <div class="rounded-xl border border-primary/20 bg-primary/5 p-4 space-y-3">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div class="text-[11px] font-mono uppercase tracking-wider text-primary font-semibold">
+                                Step 1 · Public Reply (Non-Pitch · No Links)
+                            </div>
+                            <div class="flex items-center gap-2">
+                                <select
+                                    wire:model="selectedSizes.{{ $opp->id }}"
+                                    class="select select-bordered select-xs"
+                                    aria-label="Draft length for opportunity {{ $opp->id }}"
+                                >
+                                    @foreach ($sizeOptions as $sizeOpt)
+                                        <option value="{{ $sizeOpt['id'] }}">{{ $sizeOpt['label'] }}</option>
+                                    @endforeach
+                                </select>
+                                @if (count($history) > 0)
+                                    <button type="button" @click="showHistory = !showHistory" class="btn btn-ghost btn-xs">
+                                        History ({{ count($history) }})
+                                    </button>
+                                @endif
+                            </div>
                         </div>
-                    @endif
 
-                    {{-- 3-Action Bar + Dismiss --}}
+                        {{-- 8 Comment Copilot Angles --}}
+                        <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Choose comment angle for opportunity {{ $opp->id }}">
+                            @foreach ($modeOptions as $modeOpt)
+                                <button
+                                    type="button"
+                                    wire:click="redraft({{ $opp->id }}, '{{ $modeOpt['id'] }}')"
+                                    wire:loading.attr="disabled"
+                                    wire:target="redraft({{ $opp->id }}, '{{ $modeOpt['id'] }}')"
+                                    title="{{ $modeOpt['description'] }}"
+                                    class="btn btn-xs {{ $activeMode === $modeOpt['id'] ? 'btn-primary' : 'btn-outline border-base-content/20' }}"
+                                >
+                                    {{ $modeOpt['short_label'] }}
+                                </button>
+                            @endforeach
+                        </div>
+
+                        <textarea
+                            wire:model="editableDrafts.{{ $opp->id }}"
+                            rows="3"
+                            aria-label="Public reply draft for opportunity {{ $opp->id }}"
+                            class="textarea textarea-bordered w-full text-sm bg-base-100 leading-relaxed"
+                            placeholder="Click any angle above to draft a reply in your Voice DNA..."
+                        ></textarea>
+
+                        {{-- Custom Steer + Redraft Controls --}}
+                        <div class="flex flex-wrap items-center gap-2">
+                            <input
+                                type="text"
+                                wire:model="customInstructions.{{ $opp->id }}"
+                                placeholder="Optional steer (e.g. challenge their assumption on X, mention 2 alternatives, keep under 15 words)..."
+                                aria-label="Custom steer instruction for opportunity {{ $opp->id }}"
+                                class="input input-bordered input-xs flex-1 min-w-[200px] bg-base-100"
+                            />
+                            <x-mary-button
+                                label="Redraft"
+                                icon="o-arrow-path"
+                                wire:click="redraft({{ $opp->id }})"
+                                spinner="redraft({{ $opp->id }})"
+                                class="btn-primary btn-xs"
+                            />
+                            <x-mary-button
+                                label="Save Edit"
+                                wire:click="saveDraftEdits({{ $opp->id }})"
+                                spinner="saveDraftEdits({{ $opp->id }})"
+                                class="btn-ghost btn-xs"
+                            />
+                        </div>
+
+                        @if (count($history) > 0)
+                            <div x-show="showHistory" x-cloak class="pt-2 border-t border-primary/15 space-y-1.5">
+                                <div class="text-[11px] font-medium text-base-content/60">Previous drafts (click to restore):</div>
+                                @foreach ($history as $hIdx => $entry)
+                                    <button
+                                        type="button"
+                                        wire:click="restoreDraftVersion({{ $opp->id }}, {{ $hIdx }})"
+                                        class="w-full text-left text-xs rounded-lg border border-base-content/10 bg-base-100 p-2 hover:border-primary/40 transition"
+                                    >
+                                        <span class="badge badge-ghost badge-xs uppercase mr-1">{{ $entry['mode'] ?? 'draft' }}</span>
+                                        <span class="text-base-content/80">{{ \Illuminate\Support\Str::limit((string) ($entry['draft'] ?? ''), 150) }}</span>
+                                    </button>
+                                @endforeach
+                            </div>
+                        @endif
+                    </div>
+
+                    {{-- Step 2: Paired 1:1 DM Follow-up (Panoski Play) --}}
+                    <div class="rounded-xl border border-base-content/10 bg-base-200/40 p-3.5 space-y-2">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div class="text-[11px] font-mono uppercase tracking-wider text-base-content/70 font-semibold">
+                                Step 2 · Paired 1:1 DM Bridge (OP / Active Seekers)
+                            </div>
+                            <div class="flex items-center gap-1.5">
+                                <x-mary-button
+                                    label="{{ ! empty($editableDmDrafts[$opp->id]) ? 'Redraft DM' : 'Draft 1:1 DM' }}"
+                                    icon="o-chat-bubble-left-right"
+                                    wire:click="redraftDm({{ $opp->id }})"
+                                    spinner="redraftDm({{ $opp->id }})"
+                                    class="btn-outline btn-xs"
+                                />
+                                @if (! empty($editableDmDrafts[$opp->id]))
+                                    <button
+                                        type="button"
+                                        class="btn btn-ghost btn-xs"
+                                        @click="
+                                            navigator.clipboard?.writeText($wire.get('editableDmDrafts.{{ $opp->id }}') || '');
+                                            copiedDm = true;
+                                            setTimeout(() => copiedDm = false, 2000);
+                                        "
+                                    >
+                                        <span x-show="!copiedDm">Copy DM</span>
+                                        <span x-show="copiedDm" class="text-success">DM Copied!</span>
+                                    </button>
+                                @endif
+                            </div>
+                        </div>
+
+                        @if (! empty($editableDmDrafts[$opp->id]))
+                            <textarea
+                                wire:model="editableDmDrafts.{{ $opp->id }}"
+                                rows="2"
+                                aria-label="Paired 1:1 DM draft for opportunity {{ $opp->id }}"
+                                class="textarea textarea-bordered w-full text-sm bg-base-100"
+                            ></textarea>
+                        @else
+                            <p class="text-xs text-base-content/50">
+                                Click <strong>Draft 1:1 DM</strong> to generate a short conversational DM ("Hey, saw you're [problem]. I built a tool that [fix]. Want to try it out?").
+                            </p>
+                        @endif
+                    </div>
+
+                    {{-- Action Bar + Dismiss --}}
                     <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-base-content/10">
                         <div class="flex flex-wrap items-center gap-2">
                             <button
                                 type="button"
                                 class="btn btn-primary btn-sm"
                                 @click="
-                                    navigator.clipboard?.writeText({{ \Illuminate\Support\Js::from($opp->ai_draft ?? '') }});
-                                    window.dispatchEvent(new CustomEvent('alchemy-extension-engage', { detail: { id: {{ $opp->id }}, platform: {{ \Illuminate\Support\Js::from($opp->platform) }}, url: {{ \Illuminate\Support\Js::from($opp->source_url) }}, draft: {{ \Illuminate\Support\Js::from($opp->ai_draft ?? '') }} } }));
+                                    const draftText = $wire.get('editableDrafts.{{ $opp->id }}') || '';
+                                    navigator.clipboard?.writeText(draftText);
+                                    window.dispatchEvent(new CustomEvent('alchemy-extension-engage', { detail: { id: {{ $opp->id }}, platform: {{ \Illuminate\Support\Js::from($opp->platform) }}, url: {{ \Illuminate\Support\Js::from($opp->source_url) }}, draft: draftText } }));
                                     window.open({{ \Illuminate\Support\Js::from($opp->source_url) }}, '_blank', 'noopener');
                                     $wire.markActed({{ $opp->id }});
                                 "
@@ -150,15 +331,16 @@
                                 type="button"
                                 class="btn btn-outline btn-sm"
                                 @click="
-                                    navigator.clipboard?.writeText({{ \Illuminate\Support\Js::from($opp->ai_draft ?? '') }});
-                                    copied = true;
-                                    setTimeout(() => copied = false, 2000);
+                                    const draftText = $wire.get('editableDrafts.{{ $opp->id }}') || '';
+                                    navigator.clipboard?.writeText(draftText);
+                                    copiedReply = true;
+                                    setTimeout(() => copiedReply = false, 2000);
                                     window.open({{ \Illuminate\Support\Js::from($opp->source_url) }}, '_blank', 'noopener');
                                     $wire.markActed({{ $opp->id }});
                                 "
                             >
-                                <span x-show="!copied">Copy &amp; Open</span>
-                                <span x-show="copied" class="text-success">Copied &amp; Opened!</span>
+                                <span x-show="!copiedReply">Copy &amp; Open</span>
+                                <span x-show="copiedReply" class="text-success">Copied &amp; Opened!</span>
                             </button>
 
                             @if ($opp->lead_id)
