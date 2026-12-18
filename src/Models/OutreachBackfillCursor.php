@@ -124,7 +124,7 @@ class OutreachBackfillCursor extends Model
         $platform = strtolower(trim((string) $platform)) ?: LinkedinCampaign::PLATFORM_LINKEDIN;
 
         if ($platform === LinkedinCampaign::PLATFORM_LINKEDIN) {
-            return preg_match('~^https?://(?:[a-z0-9-]+\.)?linkedin\.com/messaging/thread/(?!new(?:[/?#]|$))[^/?#]+~i', $trimmed) === 1;
+            return preg_match('~^https?://(?:[a-z0-9-]+\.)?linkedin\.com/(?:messaging/thread/(?!new(?:[/?#]|$))[^/?#]+|sales/inbox/(?!new(?:[/?#]|$)|compose(?:[/?#]|$))[^/?#]+)~i', $trimmed) === 1;
         }
 
         return true;

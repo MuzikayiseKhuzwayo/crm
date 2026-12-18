@@ -362,7 +362,7 @@ class LinkedinCampaignRecipient extends Model
         }
 
         if (! preg_match('#^https?://#i', $url)) {
-            $url = str_starts_with($url, '/in/')
+            $url = (str_starts_with($url, '/in/') || str_starts_with($url, '/sales/'))
                 ? 'https://www.linkedin.com'.$url
                 : 'https://'.$url;
         }
@@ -380,11 +380,13 @@ class LinkedinCampaignRecipient extends Model
 
         $path = trim($parsed['path'], '/');
 
-        if (! preg_match('#^in/([^/]+)#i', $path, $matches)) {
+        if (preg_match('#^in/([^/]+)#i', $path, $matches)) {
+            $slug = strtolower(trim(rawurldecode($matches[1])));
+        } elseif (preg_match('#^sales/(?:lead|people)/([^/,]+)#i', $path, $matches)) {
+            $slug = strtolower(trim(rawurldecode($matches[1])));
+        } else {
             return null;
         }
-
-        $slug = strtolower(trim(rawurldecode($matches[1])));
 
         if (! self::isValidNormalizedHandle($slug) || in_array($slug, ['before', 'after'], true)) {
             return null;

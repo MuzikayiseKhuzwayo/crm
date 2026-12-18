@@ -1514,3 +1514,123 @@ test('OutreachBackfillService::markSynced prevents colliding thread_url across d
 
     expect($cursorB->fresh()->thread_url)->toBeNull();
 });
+
+test('LinkedIn Sales Navigator inbox thread URLs and lead URLs are accepted for backfill and response tracking', function () {
+    expect(OutreachBackfillCursor::isValidThreadUrl('linkedin', 'https://www.linkedin.com/sales/inbox/2-sales-thread-abc123/'))->toBeTrue()
+        ->and(OutreachBackfillCursor::isValidThreadUrl('linkedin', 'https://www.linkedin.com/sales/inbox/'))->toBeFalse()
+        ->and(OutreachBackfillCursor::isValidThreadUrl('linkedin', 'https://www.linkedin.com/sales/inbox/compose'))->toBeFalse()
+        ->and(LinkedinCampaignRecipient::normalizeLinkedinUrl('https://www.linkedin.com/sales/lead/ACwAAAB12345,NAME_SEARCH,xyz'))->toBe('acwaaab12345')
+        ->and(LinkedinCampaignRecipient::normalizeLinkedinUrl('/sales/people/ACwAAAB67890,OUT_OF_NETWORK,abc'))->toBe('acwaaab67890');
+
+    Bus::fake([ProcessInboundOutreachReplyJob::class]);
+
+    $user = bfApiUser(['current_team_id' => 11]);
+    $headers = bfApiHeaders($user);
+
+    $person = Person::create(['team_id' => 11, 'first_name' => 'Elena', 'last_name' => 'Vance']);
+    $lead = Lead::create([
+        'team_id' => 11,
+        'person_id' => $person->id,
+        'lead_status_id' => 1,
+        'title' => 'Elena Vance',
+        'linkedin' => 'https://www.linkedin.com/in/elena-vance',
+    ]);
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 11,
+        'name' => 'Sales Nav Tracking',
+        'platform' => 'linkedin',
+        'account_key' => 'default',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'message_template' => 'Hi'],
+        ],
+    ]);
+
+    $recipient = LinkedinCampaignRecipient::create([
+        'team_id' => 11,
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $lead->id,
+        'person_id' => $person->id,
+        'platform' => 'linkedin',
+        'profile_url' => 'https://www.linkedin.com/in/elena-vance',
+        'normalized_handle' => 'elena-vance',
+        'linkedin_url' => 'https://www.linkedin.com/in/elena-vance',
+        'normalized_linkedin_slug' => 'elena-vance',
+        'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+        'connect_sent_at' => Carbon::parse('2026-12-07T08:00:00Z'),
+        'current_step' => 1,
+    ]);
+
+    $salesThreadUrl = 'https://www.linkedin.com/sales/inbox/2-sales-nav-elena-001/';
+
+    $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/outreach/activities/sync', [
+            'platform' => 'linkedin',
+            'account_key' => 'default',
+            'mode' => 'backfill',
+            'reached_thread_start' => true,
+            'conversations' => [
+                [
+                    'handle' => 'elena-vance',
+                    'person_name' => 'Elena Vance',
+                    'thread_url' => $salesThreadUrl,
+                    'reached_thread_start' => true,
+                    'messages' => [
+                        [
+                            'direction' => 'outbound',
+                            'body' => 'Saw your post on Sales Navigator — quick question.',
+                            'occurred_at' => '2026-12-07T09:00:00Z',
+                            'timestamp_precision' => 'parsed',
+                            'message_index' => 0,
+                        ],
+                        [
+                            'direction' => 'inbound',
+                            'body' => 'Sure, happy to chat Thursday afternoon.',
+                            'occurred_at' => '2026-12-07T14:30:00Z',
+                            'timestamp_precision' => 'parsed',
+                            'message_index' => 1,
+                        ],
+                    ],
+                ],
+            ],
+        ])
+        ->assertOk();
+
+    $cursor = OutreachBackfillCursor::withoutGlobalScopes()
+        ->where('normalized_handle', 'elena-vance')
+        ->firstOrFail();
+
+    expect($cursor->thread_url)->toBe($salesThreadUrl)
+        ->and($cursor->toClaimArray()['thread_url'])->toBe($salesThreadUrl)
+        ->and($recipient->fresh()->status)->toBe(LinkedinCampaignRecipient::STATUS_REPLIED);
+
+    Bus::assertNotDispatched(ProcessInboundOutreachReplyJob::class);
+
+    // Live sync of a new Sales Navigator reply dispatches inbound reply triage
+    $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/outreach/activities/sync', [
+            'platform' => 'linkedin',
+            'account_key' => 'default',
+            'mode' => 'live',
+            'conversations' => [
+                [
+                    'handle' => 'elena-vance',
+                    'person_name' => 'Elena Vance',
+                    'thread_url' => $salesThreadUrl,
+                    'messages' => [
+                        [
+                            'direction' => 'inbound',
+                            'body' => 'Does 3pm UTC work for a quick call?',
+                            'occurred_at' => '2026-12-08T11:55:00Z',
+                            'timestamp_precision' => 'exact',
+                            'message_index' => 2,
+                        ],
+                    ],
+                ],
+            ],
+        ])
+        ->assertOk();
+
+    Bus::assertDispatched(ProcessInboundOutreachReplyJob::class);
+});
