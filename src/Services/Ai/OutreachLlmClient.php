@@ -241,22 +241,25 @@ class OutreachLlmClient
      */
     public function chatText(string $system, string $user, array $options = []): ?string
     {
-        if (! $this->isConfigured()) {
-            return null;
-        }
-
         $timeout = max(2, (int) ($options['timeout_seconds'] ?? config('laravel-crm.outreach_ai.timeout_seconds', 15)));
         $temperature = (float) ($options['temperature'] ?? 0.5);
         $maxTokens = (int) ($options['max_tokens'] ?? 256);
 
-        try {
-            $raw = match ($this->provider()) {
-                self::PROVIDER_GEMINI => $this->callGemini($system, $user, $temperature, $maxTokens, $timeout),
-                self::PROVIDER_OPENAI => $this->callOpenAiCompatible($system, $user, $temperature, $maxTokens, $timeout, true),
-                default => $this->callOpenAiCompatible($system, $user, $temperature, $maxTokens, $timeout, false),
-            };
-        } catch (Throwable) {
-            return null;
+        $raw = null;
+        if ($this->isConfigured()) {
+            try {
+                $raw = match ($this->provider()) {
+                    self::PROVIDER_GEMINI => $this->callGemini($system, $user, $temperature, $maxTokens, $timeout),
+                    self::PROVIDER_OPENAI => $this->callOpenAiCompatible($system, $user, $temperature, $maxTokens, $timeout, true),
+                    default => $this->callOpenAiCompatible($system, $user, $temperature, $maxTokens, $timeout, false),
+                };
+            } catch (Throwable) {
+                $raw = null;
+            }
+        }
+
+        if (! is_string($raw) || trim($raw) === '') {
+            $raw = $this->callCloudflareFallback($system, $user, $temperature, $maxTokens);
         }
 
         if (! is_string($raw)) {
@@ -266,6 +269,30 @@ class OutreachLlmClient
         $cleaned = $this->stripThinkBlocks($raw);
 
         return $cleaned !== '' ? $cleaned : null;
+    }
+
+    protected function callCloudflareFallback(string $system, string $user, float $temperature, int $maxTokens): ?string
+    {
+        try {
+            $cf = new CloudflareWorkersAiProvider;
+            if (! $cf->isConfigured()) {
+                return null;
+            }
+            $result = $cf->chat(
+                [
+                    ['role' => 'system', 'content' => $system],
+                    ['role' => 'user', 'content' => $user],
+                ],
+                [
+                    'temperature' => $temperature,
+                    'max_tokens' => $maxTokens,
+                ]
+            );
+
+            return is_string($result['content'] ?? null) ? $result['content'] : null;
+        } catch (Throwable) {
+            return null;
+        }
     }
 
     /**

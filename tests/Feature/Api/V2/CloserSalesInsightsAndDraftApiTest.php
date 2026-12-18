@@ -372,3 +372,58 @@ test('POST closer-reply-draft resolves campaign offer for matched LinkedIn Lead 
         ->assertJsonPath('data.resolved_offer.key', LinkedinCampaign::PERSONA_DUBSTRATA)
         ->assertJsonPath('data.resolved_offer.source', 'campaign');
 });
+
+test('OutreachLlmClient falls back to CloudflareWorkersAiProvider when local_openai is unreachable', function () {
+    config()->set('laravel-crm.alchemy_ai.cloudflare', [
+        'account_id' => 'cf-acct-123',
+        'api_token' => 'cf-token-456',
+        'model' => '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+        'fallback_model' => '@cf/meta/llama-3.1-8b-instruct-fast',
+        'timeout' => 10,
+    ]);
+
+    Http::fake([
+        'http://127.0.0.1:8080/*' => Http::response([], 503),
+        'https://api.cloudflare.com/client/v4/accounts/cf-acct-123/ai/run/*' => Http::response([
+            'success' => true,
+            'result' => [
+                'response' => json_encode([
+                    'draft' => 'Live Cloudflare Llama 3.3 C.L.O.S.E.R. draft!',
+                    'closer_stage' => 'O',
+                    'tactic_used' => 'Overview Past Pain',
+                    'rationale' => 'Surfaces bottleneck before pitching.',
+                    'next_closing_move' => 'Confirm urgency.',
+                    'bant_zombies' => [
+                        'budget' => ['status' => 'unknown', 'evidence' => null],
+                        'authority' => ['status' => 'unknown', 'evidence' => null],
+                        'need' => ['status' => 'confirmed', 'evidence' => 'Mentions Apollo'],
+                        'timing' => ['status' => 'unknown', 'evidence' => null],
+                    ],
+                ]),
+            ],
+        ], 200),
+    ]);
+
+    $user = closerApiUser();
+    $this->actingAs($user, 'sanctum');
+
+    $response = $this->postJson('/crm/api/v2/outreach/closer-reply-draft', [
+        'platform' => 'linkedin',
+        'slug' => 'cf-fallback-prospect',
+        'participant_name' => 'Samir Patel',
+        'create_lead_if_missing' => false,
+        'messages' => [
+            [
+                'direction' => 'inbound',
+                'body' => 'Apollo is super powerful, how is yours different?',
+                'occurred_at' => '2026-12-18T16:18:00Z',
+                'timestamp_precision' => 'exact',
+            ],
+        ],
+    ]);
+
+    $response->assertOk()
+        ->assertJsonPath('data.llm_status', 'ok')
+        ->assertJsonPath('data.closer_stage', 'O')
+        ->assertJsonPath('data.draft', 'Live Cloudflare Llama 3.3 C.L.O.S.E.R. draft!');
+});
