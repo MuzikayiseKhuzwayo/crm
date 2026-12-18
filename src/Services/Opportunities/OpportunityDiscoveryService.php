@@ -407,6 +407,11 @@ class OpportunityDiscoveryService
             ]);
 
             if (! $redditRes->successful()) {
+                $pullpush = $this->fetchRedditViaPullPush($query, $maxPerSource);
+                if ($pullpush !== null) {
+                    return $pullpush;
+                }
+
                 $this->sourceHealth['reddit'] = [
                     'status' => 'error',
                     'count' => 0,
@@ -453,9 +458,78 @@ class OpportunityDiscoveryService
 
             return $candidates;
         } catch (\Throwable $e) {
+            $pullpush = $this->fetchRedditViaPullPush($query, $maxPerSource);
+            if ($pullpush !== null) {
+                return $pullpush;
+            }
+
             $this->sourceHealth['reddit'] = ['status' => 'error', 'count' => 0, 'message' => $e->getMessage()];
 
             return [];
+        }
+    }
+
+    /**
+     * Zero-key Reddit archive fallback (PullPush) when reddit.com blocks datacenter IPs (HTTP 403/429).
+     *
+     * @return array<int, array<string, mixed>>|null
+     */
+    protected function fetchRedditViaPullPush(string $query, int $maxPerSource): ?array
+    {
+        try {
+            $res = Http::timeout(12)->acceptJson()->get('https://api.pullpush.io/reddit/search/submission/', [
+                'q' => $query,
+                'size' => $maxPerSource,
+                'sort' => 'desc',
+                'sort_type' => 'created_utc',
+            ]);
+
+            if (! $res->successful()) {
+                return null;
+            }
+
+            $rows = $res->json('data') ?? [];
+            $candidates = [];
+            foreach (array_slice((array) $rows, 0, $maxPerSource) as $row) {
+                if (! is_array($row)) {
+                    continue;
+                }
+                $permalink = (string) ($row['permalink'] ?? '');
+                $url = $permalink !== '' ? 'https://www.reddit.com'.$permalink : (string) ($row['full_link'] ?? $row['url'] ?? '');
+                if ($url === '') {
+                    continue;
+                }
+                $title = trim((string) ($row['title'] ?? ''));
+                $body = trim((string) ($row['selftext'] ?? ''));
+                $snippet = $body !== '' ? "{$title}\n\n{$body}" : $title;
+                if ($snippet === '') {
+                    continue;
+                }
+                $author = ltrim((string) ($row['author'] ?? 'redditor'), 'u/');
+                $candidates[] = [
+                    'platform' => 'reddit',
+                    'source_provider' => 'pullpush',
+                    'treg_call_id' => null,
+                    'cost_micro_usd' => 0,
+                    'source_url' => $url,
+                    'author_name' => 'u/'.$author,
+                    'author_handle' => 'u/'.$author,
+                    'author_url' => $author !== '' && $author !== '[deleted]' ? 'https://www.reddit.com/user/'.$author : null,
+                    'title' => mb_substr($title ?: $snippet, 0, 200),
+                    'snippet' => mb_substr($snippet, 0, 800),
+                    'matched_keyword' => $query,
+                ];
+            }
+
+            $this->sourceHealth['reddit'] = [
+                'status' => count($candidates) > 0 ? 'ok' : 'empty',
+                'count' => count($candidates),
+                'message' => count($candidates) > 0 ? 'Reddit PullPush live' : 'No matching Reddit threads',
+            ];
+
+            return $candidates;
+        } catch (\Throwable) {
+            return null;
         }
     }
 
@@ -691,7 +765,7 @@ class OpportunityDiscoveryService
     {
         try {
             $sinceTs = now()->subDays(180)->timestamp;
-            $res = Http::timeout(8)->get('https://hn.algolia.com/api/v1/search', [
+            $res = Http::timeout(15)->retry(2, 300)->get('https://hn.algolia.com/api/v1/search', [
                 'query' => '"'.$query.'"',
                 'tags' => '(story,ask_hn)',
                 'numericFilters' => "created_at_i>{$sinceTs}",
