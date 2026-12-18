@@ -518,6 +518,10 @@ return [
 
     'opportunities' => [
         'serper_api_key' => env('SERPER_API_KEY', ''),
+        'auto_discover_enabled' => (bool) env('OPPORTUNITIES_AUTO_DISCOVER_ENABLED', true),
+        'auto_discover_max_per_source' => (int) env('OPPORTUNITIES_AUTO_DISCOVER_MAX_PER_SOURCE', 5),
+        'auto_discover_min_intent' => (int) env('OPPORTUNITIES_AUTO_DISCOVER_MIN_INTENT', 55),
+        'auto_discover_keywords_per_run' => (int) env('OPPORTUNITIES_AUTO_DISCOVER_KEYWORDS_PER_RUN', 2),
     ],
 
     'whop' => [

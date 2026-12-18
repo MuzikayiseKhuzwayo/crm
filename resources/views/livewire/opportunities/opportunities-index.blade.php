@@ -17,6 +17,12 @@
                 link="{{ route('laravel-crm.outreach-posts.brand-voices') }}"
                 class="btn-outline btn-sm"
             />
+            @if ($autoDiscoverEnabled)
+                <x-mary-badge
+                    value="Auto-Scan · Every 2h{{ $lastDiscoveredAt ? ' · Last '.$lastDiscoveredAt->diffForHumans() : '' }}"
+                    class="badge-info badge-soft"
+                />
+            @endif
             @if ($tregConfigured)
                 <x-mary-badge value="Treg · Multi-Channel" class="badge-success badge-soft" />
             @else
@@ -70,16 +76,36 @@
         @endif
     </form>
 
-    {{-- Filters --}}
-    <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="tabs tabs-boxed bg-base-100 border border-base-content/10">
-            <button type="button" wire:click="$set('statusFilter', 'new')" class="tab {{ $statusFilter === 'new' ? 'tab-active' : '' }}">New ({{ $counts['new'] }})</button>
-            <button type="button" wire:click="$set('statusFilter', 'acted')" class="tab {{ $statusFilter === 'acted' ? 'tab-active' : '' }}">Engaged ({{ $counts['acted'] }})</button>
-            <button type="button" wire:click="$set('statusFilter', 'promoted')" class="tab {{ $statusFilter === 'promoted' ? 'tab-active' : '' }}">Promoted ({{ $counts['promoted'] }})</button>
-            <button type="button" wire:click="$set('statusFilter', 'all')" class="tab {{ $statusFilter === 'all' ? 'tab-active' : '' }}">All</button>
+    {{-- Filters & Criteria Bar --}}
+    <div class="rounded-2xl border border-base-content/10 bg-base-100 p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="tabs tabs-boxed bg-base-200/60 border border-base-content/10">
+                <button type="button" wire:click="$set('statusFilter', 'new')" class="tab {{ $statusFilter === 'new' ? 'tab-active' : '' }}">New ({{ $counts['new'] }})</button>
+                <button type="button" wire:click="$set('statusFilter', 'acted')" class="tab {{ $statusFilter === 'acted' ? 'tab-active' : '' }}">Engaged ({{ $counts['acted'] }})</button>
+                <button type="button" wire:click="$set('statusFilter', 'promoted')" class="tab {{ $statusFilter === 'promoted' ? 'tab-active' : '' }}">Promoted ({{ $counts['promoted'] }})</button>
+                <button type="button" wire:click="$set('statusFilter', 'all')" class="tab {{ $statusFilter === 'all' ? 'tab-active' : '' }}">All</button>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+                <div class="min-w-[200px]">
+                    <label for="opp-feed-search" class="sr-only">Filter discovered opportunities</label>
+                    <input
+                        id="opp-feed-search"
+                        type="search"
+                        wire:model.live.debounce.250ms="feedSearch"
+                        placeholder="Filter feed by keyword, author, topic..."
+                        class="input input-bordered input-sm w-full"
+                    />
+                </div>
+                @if ($activeFilterCount > 0)
+                    <button type="button" wire:click="resetFilters" class="btn btn-ghost btn-sm text-base-content/70">
+                        Reset ({{ $activeFilterCount }})
+                    </button>
+                @endif
+            </div>
         </div>
 
-        <div class="flex flex-wrap items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-base-content/10">
             <select wire:model.live="platformFilter" class="select select-bordered select-sm" aria-label="Filter by platform">
                 <option value="all">All Platforms</option>
                 <option value="reddit">Reddit</option>
@@ -90,14 +116,41 @@
                 <option value="hackernews">Hacker News</option>
                 <option value="web">Web / Forums</option>
             </select>
+
+            <select wire:model.live="minIntentScore" class="select select-bordered select-sm" aria-label="Filter by minimum intent score">
+                <option value="0">Any Intent Score</option>
+                <option value="85">Hot Intent (85+)</option>
+                <option value="75">Strong Intent (75+)</option>
+                <option value="60">Qualified (60+)</option>
+            </select>
+
+            <select wire:model.live="recencyFilter" class="select select-bordered select-sm" aria-label="Filter by freshness">
+                <option value="all">Any Freshness</option>
+                <option value="24h">Last 24 Hours</option>
+                <option value="7d">Last 7 Days</option>
+                <option value="14d">Last 14 Days</option>
+            </select>
+
             <select wire:model.live="typeFilter" class="select select-bordered select-sm" aria-label="Filter by action type">
                 <option value="all">All Action Types</option>
                 <option value="comment_post">Comment on Post</option>
-                <option value="high_intent_dm">High-Intent DM + Reply</option>
+                <option value="high_intent_dm">High-Intent Reply + DM</option>
             </select>
+
             <select wire:model.live="relationshipFilter" class="select select-bordered select-sm" aria-label="Filter by profile relationship">
                 <option value="all">All Profiles</option>
                 <option value="warming">Tracked / Warming ({{ $counts['warming'] }})</option>
+            </select>
+
+            <select wire:model.live="dmFilter" class="select select-bordered select-sm" aria-label="Filter by paired DM readiness">
+                <option value="all">All Drafts</option>
+                <option value="has_dm">Has 1:1 DM Ready</option>
+            </select>
+
+            <select wire:model.live="sortBy" class="select select-bordered select-sm ml-auto" aria-label="Sort opportunities">
+                <option value="intent">Sort: Highest Intent</option>
+                <option value="newest">Sort: Most Recent</option>
+                <option value="touches">Sort: Most Tracked Touches</option>
             </select>
         </div>
     </div>

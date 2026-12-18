@@ -24,6 +24,7 @@ use Livewire\Livewire;
 use VentureDrake\LaravelCrm\Console\AnalyzeConversations;
 use VentureDrake\LaravelCrm\Console\BackfillEmailHistory;
 use VentureDrake\LaravelCrm\Console\ChannelWarmupTickCommand;
+use VentureDrake\LaravelCrm\Console\DiscoverOpportunitiesCommand;
 use VentureDrake\LaravelCrm\Console\Commands\IssueApiToken;
 use VentureDrake\LaravelCrm\Console\DispatchPreCallTouchpoints;
 use VentureDrake\LaravelCrm\Console\EmailCrossWarmupCommand;
@@ -1022,6 +1023,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
                 EmailHealthCheck::class,
                 EmailCrossWarmupCommand::class,
                 ChannelWarmupTickCommand::class,
+                DiscoverOpportunitiesCommand::class,
                 EmailWarmupTick::class,
                 LaravelCrmSmsCampaignsDispatch::class,
                 LaravelCrmMonitorCheck::class,
@@ -1397,6 +1399,13 @@ class LaravelCrmServiceProvider extends ServiceProvider
                     ->name('laravelCrmChannelWarmupTick')
                     ->daily()
                     ->withoutOverlapping();
+
+                if (config('laravel-crm.opportunities.auto_discover_enabled', true)) {
+                    $schedule->command('laravelcrm:discover-opportunities')
+                        ->name('laravelCrmDiscoverOpportunities')
+                        ->everyTwoHours()
+                        ->withoutOverlapping();
+                }
 
                 if (config('laravel-crm.email_peer_warmup_enabled', false)) {
                     $schedule->command('laravelcrm:email-warmup-tick')

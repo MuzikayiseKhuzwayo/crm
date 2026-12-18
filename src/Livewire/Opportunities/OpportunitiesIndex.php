@@ -26,6 +26,16 @@ class OpportunitiesIndex extends Component
 
     public string $relationshipFilter = 'all';
 
+    public string $minIntentScore = '0';
+
+    public string $recencyFilter = 'all';
+
+    public string $dmFilter = 'all';
+
+    public string $sortBy = 'intent';
+
+    public string $feedSearch = '';
+
     public string $searchQuery = '';
 
     /** @var array<int, string> */
@@ -251,12 +261,27 @@ class OpportunitiesIndex extends Component
         $this->success("Promoted to Lead #{$lead->id}.");
     }
 
+    public function resetFilters(): void
+    {
+        $this->platformFilter = 'all';
+        $this->typeFilter = 'all';
+        $this->relationshipFilter = 'all';
+        $this->minIntentScore = '0';
+        $this->recencyFilter = 'all';
+        $this->dmFilter = 'all';
+        $this->sortBy = 'intent';
+        $this->feedSearch = '';
+    }
+
     public function render()
     {
-        $query = Opportunity::query()
-            ->orderByDesc('intent_score')
-            ->orderByDesc('author_touchpoint_count')
-            ->orderByDesc('discovered_at');
+        $query = Opportunity::query();
+
+        match ($this->sortBy) {
+            'newest' => $query->orderByDesc('discovered_at')->orderByDesc('intent_score'),
+            'touches' => $query->orderByDesc('author_touchpoint_count')->orderByDesc('intent_score')->orderByDesc('discovered_at'),
+            default => $query->orderByDesc('intent_score')->orderByDesc('author_touchpoint_count')->orderByDesc('discovered_at'),
+        };
 
         if ($this->statusFilter !== 'all') {
             $query->where('status', $this->statusFilter);
@@ -276,6 +301,39 @@ class OpportunitiesIndex extends Component
             $query->where(function ($q) {
                 $q->where('author_touchpoint_count', '>', 0)
                     ->orWhere('relationship_stage', '!=', Opportunity::RELATIONSHIP_COLD);
+            });
+        }
+
+        $minScore = (int) $this->minIntentScore;
+        if ($minScore > 0) {
+            $query->where('intent_score', '>=', $minScore);
+        }
+
+        if ($this->recencyFilter !== 'all') {
+            $cutoff = match ($this->recencyFilter) {
+                '24h' => now()->subDay(),
+                '7d' => now()->subDays(7),
+                '14d' => now()->subDays(14),
+                default => null,
+            };
+            if ($cutoff !== null) {
+                $query->where('discovered_at', '>=', $cutoff);
+            }
+        }
+
+        if ($this->dmFilter === 'has_dm') {
+            $query->whereNotNull('dm_draft')->where('dm_draft', '!=', '');
+        }
+
+        $feedNeedle = trim($this->feedSearch);
+        if ($feedNeedle !== '') {
+            $like = '%'.str_replace(['%', '_'], ['\%', '\_'], $feedNeedle).'%';
+            $query->where(function ($q) use ($like) {
+                $q->where('title', 'like', $like)
+                    ->orWhere('snippet', 'like', $like)
+                    ->orWhere('author_name', 'like', $like)
+                    ->orWhere('matched_keyword', 'like', $like)
+                    ->orWhere('intent_reason', 'like', $like);
             });
         }
 
@@ -303,9 +361,25 @@ class OpportunitiesIndex extends Component
             'warming' => Opportunity::query()->where('status', '!=', Opportunity::STATUS_DISMISSED)->where('author_touchpoint_count', '>', 0)->count(),
         ];
 
+        $activeFilterCount = collect([
+            $this->platformFilter !== 'all',
+            $this->typeFilter !== 'all',
+            $this->relationshipFilter !== 'all',
+            (int) $this->minIntentScore > 0,
+            $this->recencyFilter !== 'all',
+            $this->dmFilter !== 'all',
+            $this->sortBy !== 'intent',
+            $feedNeedle !== '',
+        ])->filter()->count();
+
+        $lastDiscoveredAt = Opportunity::query()->max('discovered_at');
+
         return view('laravel-crm::livewire.opportunities.opportunities-index', [
             'opportunities' => $opportunities,
             'counts' => $counts,
+            'activeFilterCount' => $activeFilterCount,
+            'autoDiscoverEnabled' => (bool) config('laravel-crm.opportunities.auto_discover_enabled', true),
+            'lastDiscoveredAt' => $lastDiscoveredAt ? \Illuminate\Support\Carbon::parse($lastDiscoveredAt) : null,
             'tregConfigured' => app(TregClient::class)->isConfigured(),
             'modeOptions' => CommentDraftingEngine::modeOptions(),
             'sizeOptions' => CommentDraftingEngine::sizeOptions(),
