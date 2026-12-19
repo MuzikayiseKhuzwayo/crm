@@ -122,3 +122,46 @@ it('falls through OpenRouter candidate models when the first free model returns 
     expect($result['model'])->toBe('nvidia/nemotron-3.5-lightning:free')
         ->and($result['content'])->toBe('Fallback model answered cleanly.');
 });
+
+it('falls back gracefully to text-only drafting when multimodal vision endpoints return 503', function () {
+    config()->set('laravel-crm.alchemy_ai.provider', 'cloudflare');
+    config()->set('laravel-crm.alchemy_ai.cloudflare.account_id', 'acc_vis503');
+    config()->set('laravel-crm.alchemy_ai.cloudflare.api_token', 'tok_vis503');
+    config()->set('laravel-crm.alchemy_ai.openrouter.api_key', 'sk-or-vis503-key');
+    config()->set('laravel-crm.alchemy_ai.openrouter.model', 'openrouter/free');
+    config()->set('laravel-crm.alchemy_ai.openrouter.vision_model', 'nvidia/nemotron-3.5-super-vl:free');
+
+    Http::fake([
+        'https://api.cloudflare.com/client/v4/accounts/acc_vis503/ai/run/*' => Http::response([
+            'success' => false,
+            'errors' => [['code' => 4006, 'message' => 'Daily free allocation exhausted']],
+        ], 429),
+        'https://openrouter.ai/api/v1/chat/completions' => function (Request $request) {
+            $userContent = $request['messages'][1]['content'] ?? '';
+            if (is_array($userContent)) {
+                return Http::response(['error' => ['message' => 'Vision provider unavailable']], 503);
+            }
+
+            return Http::response([
+                'model' => 'nvidia/nemotron-3-ultra-550b-a55b:free',
+                'choices' => [['message' => ['content' => 'We saw the exact same week-2 reply dip until we split follow-ups by engagement tier.']]],
+            ], 200);
+        },
+    ]);
+
+    $engine = app(CommentDraftingEngine::class);
+    $result = $engine->draftComment([
+        'platform' => 'linkedin',
+        'post_text' => 'Here is our Q4 pipeline velocity chart showing reply rates dipping after week 2.',
+        'images' => [[
+            'data' => 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+            'mime_type' => 'image/png',
+        ]],
+        'mode' => 'authority',
+        'size' => 'medium',
+    ]);
+
+    expect($result['model'])->toBe('nvidia/nemotron-3-ultra-550b-a55b:free')
+        ->and($result['images_used'])->toBe(0)
+        ->and($result['draft'])->toContain('week-2 reply dip');
+});

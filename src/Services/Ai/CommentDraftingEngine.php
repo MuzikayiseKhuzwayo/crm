@@ -321,6 +321,36 @@ class CommentDraftingEngine
                 'voice_persona' => $crmVoice['brand_persona'] ?? null,
             ];
         } catch (\Throwable $e) {
+            if (count($images) > 0 && $postText !== '') {
+                Log::warning('CommentDraftingEngine::draftComment multimodal request failed; retrying text-only.', [
+                    'platform' => $platform,
+                    'mode' => $modeId,
+                    'error' => $e->getMessage(),
+                ]);
+
+                try {
+                    unset($chatOptions['model']);
+                    $reply = $ai->chat([
+                        ['role' => 'system', 'content' => $systemPrompt],
+                        ['role' => 'user', 'content' => $userText],
+                    ], $chatOptions);
+
+                    $raw = trim((string) ($reply['content'] ?? ''));
+                    $sanitized = $raw !== '' ? $this->sanitizeOutput($raw, $guardrails, $platform) : $fallback;
+
+                    return [
+                        'draft' => $sanitized !== '' ? $sanitized : $fallback,
+                        'mode' => $modeId,
+                        'size' => $sizeId,
+                        'model' => (string) ($reply['model'] ?? 'live'),
+                        'images_used' => 0,
+                        'voice_persona' => $crmVoice['brand_persona'] ?? null,
+                    ];
+                } catch (\Throwable $retryError) {
+                    $e = $retryError;
+                }
+            }
+
             Log::warning('CommentDraftingEngine::draftComment fell back to deterministic template.', [
                 'platform' => $platform,
                 'mode' => $modeId,
