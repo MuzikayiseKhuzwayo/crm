@@ -321,18 +321,43 @@ class CommentDraftingEngine
                 'voice_persona' => $crmVoice['brand_persona'] ?? null,
             ];
         } catch (\Throwable $e) {
-            if (count($images) > 0 && $postText !== '') {
+            if (count($images) > 0) {
                 Log::warning('CommentDraftingEngine::draftComment multimodal request failed; retrying text-only.', [
                     'platform' => $platform,
                     'mode' => $modeId,
                     'error' => $e->getMessage(),
                 ]);
 
+                $retryUserText = $userText;
+                if ($postText === '') {
+                    $altTexts = array_values(array_filter(array_map(
+                        fn ($img) => is_array($img) ? trim((string) ($img['alt'] ?? '')) : '',
+                        $images
+                    )));
+                    $urlHint = trim((string) ($params['post_url'] ?? ''));
+                    $slugHint = '';
+                    if ($urlHint !== '') {
+                        $path = trim((string) parse_url($urlHint, PHP_URL_PATH), '/');
+                        $slugHint = str_replace(['-', '_'], ' ', $path);
+                    }
+                    $fallbackContext = implode("\n", array_filter([
+                        count($altTexts) > 0 ? 'Image alt text: '.implode(' | ', $altTexts) : null,
+                        $slugHint !== '' ? 'Post URL topic hint: '.$slugHint : null,
+                    ]));
+                    if ($fallbackContext !== '') {
+                        $retryUserText = str_replace(
+                            'ORIGINAL POST: (See attached post image(s) below)',
+                            "ORIGINAL POST:\n".$fallbackContext,
+                            $userText
+                        );
+                    }
+                }
+
                 try {
                     unset($chatOptions['model']);
                     $reply = $ai->chat([
                         ['role' => 'system', 'content' => $systemPrompt],
-                        ['role' => 'user', 'content' => $userText],
+                        ['role' => 'user', 'content' => $retryUserText],
                     ], $chatOptions);
 
                     $raw = trim((string) ($reply['content'] ?? ''));

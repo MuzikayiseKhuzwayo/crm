@@ -165,3 +165,47 @@ it('falls back gracefully to text-only drafting when multimodal vision endpoints
         ->and($result['images_used'])->toBe(0)
         ->and($result['draft'])->toContain('week-2 reply dip');
 });
+
+it('falls back to text-only drafting using post_url topic hint when an image-only post hits vision 503', function () {
+    config()->set('laravel-crm.alchemy_ai.provider', 'cloudflare');
+    config()->set('laravel-crm.alchemy_ai.cloudflare.account_id', 'acc_imgonly');
+    config()->set('laravel-crm.alchemy_ai.cloudflare.api_token', 'tok_imgonly');
+    config()->set('laravel-crm.alchemy_ai.openrouter.api_key', 'sk-or-imgonly-key');
+    config()->set('laravel-crm.alchemy_ai.openrouter.model', 'openrouter/free');
+
+    Http::fake([
+        'https://api.cloudflare.com/client/v4/accounts/acc_imgonly/ai/run/*' => Http::response([
+            'success' => false,
+            'errors' => [['code' => 4006, 'message' => 'Daily free allocation exhausted']],
+        ], 429),
+        'https://openrouter.ai/api/v1/chat/completions' => function (Request $request) {
+            $userContent = $request['messages'][1]['content'] ?? '';
+            if (is_array($userContent)) {
+                return Http::response(['error' => ['message' => 'Vision provider unavailable']], 503);
+            }
+
+            return Http::response([
+                'model' => 'nvidia/nemotron-3.5-lightning:free',
+                'choices' => [['message' => ['content' => 'For Gmail integrations, OAuth token refresh handling is usually where workflows silently break after 7 days.']]],
+            ], 200);
+        },
+    ]);
+
+    $engine = app(CommentDraftingEngine::class);
+    $result = $engine->draftComment([
+        'platform' => 'skool',
+        'post_text' => '',
+        'post_url' => 'https://www.skool.com/learn-ai/gmail-integration-2',
+        'images' => [[
+            'data' => 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+            'mime_type' => 'image/png',
+            'alt' => 'Gmail OAuth node setup screenshot',
+        ]],
+        'mode' => 'authority',
+        'size' => 'medium',
+    ]);
+
+    expect($result['model'])->toBe('nvidia/nemotron-3.5-lightning:free')
+        ->and($result['images_used'])->toBe(0)
+        ->and($result['draft'])->toContain('Gmail integrations');
+});
