@@ -17,6 +17,56 @@ class WorkspaceProfile extends Model
 
     public const PRESET_PAPER = 'paper';
 
+    /** @var array<int, string> */
+    public const DISCOVERY_PLATFORMS = [
+        'linkedin',
+        'facebook',
+        'x',
+        'hackernews',
+        'instagram',
+        'reddit',
+    ];
+
+    /** @var array<string, int> */
+    public const DEFAULT_DISCOVERY_WEIGHTS = [
+        'linkedin' => 25,
+        'facebook' => 20,
+        'x' => 20,
+        'hackernews' => 15,
+        'instagram' => 10,
+        'reddit' => 10,
+    ];
+
+    /** @var array<string, array{label: string, weights: array<string, int>}> */
+    public const DISCOVERY_WEIGHT_PRESETS = [
+        'balanced' => [
+            'label' => 'Balanced Coverage',
+            'weights' => self::DEFAULT_DISCOVERY_WEIGHTS,
+        ],
+        'b2b_focus' => [
+            'label' => 'B2B Focus',
+            'weights' => [
+                'linkedin' => 35,
+                'x' => 25,
+                'hackernews' => 20,
+                'facebook' => 10,
+                'instagram' => 5,
+                'reddit' => 5,
+            ],
+        ],
+        'social_first' => [
+            'label' => 'Social First',
+            'weights' => [
+                'facebook' => 30,
+                'linkedin' => 25,
+                'instagram' => 20,
+                'x' => 15,
+                'reddit' => 5,
+                'hackernews' => 5,
+            ],
+        ],
+    ];
+
     /**
      * @var array<string, array{label: string, primary_color: string, accent_color: string, surface_color: string, text_color: string}>
      */
@@ -126,5 +176,158 @@ class WorkspaceProfile extends Model
             'text_color' => $sanitizeHex($raw['text_color'] ?? null, $preset['text_color']),
             'footer_text' => $footerText !== '' ? $footerText : 'Alchemy by Techfusion Automata',
         ];
+    }
+
+    /**
+     * Return sanitized per-platform discovery weights (0-100) with balanced defaults.
+     *
+     * @return array<string, int>
+     */
+    public function resolvedPlatformWeights(): array
+    {
+        $icp = is_array($this->icp_structured_json) ? $this->icp_structured_json : [];
+        $raw = $icp['platform_weights'] ?? null;
+
+        if (! is_array($raw) || $raw === []) {
+            return self::DEFAULT_DISCOVERY_WEIGHTS;
+        }
+
+        $weights = [];
+        $total = 0;
+
+        foreach (self::DISCOVERY_PLATFORMS as $platform) {
+            $val = array_key_exists($platform, $raw)
+                ? max(0, min(100, (int) $raw[$platform]))
+                : (self::DEFAULT_DISCOVERY_WEIGHTS[$platform] ?? 0);
+            $weights[$platform] = $val;
+            $total += $val;
+        }
+
+        return $total > 0 ? $weights : self::DEFAULT_DISCOVERY_WEIGHTS;
+    }
+
+    /**
+     * Allocate a deterministic per-scan candidate cap for every platform using largest-remainder
+     * rounding, guaranteeing >= 1 slot per active platform whenever budget permits.
+     *
+     * @return array<string, int>
+     */
+    public function resolvedPlatformCaps(int $totalBudget = 15): array
+    {
+        $budget = max(1, $totalBudget);
+        $weights = $this->resolvedPlatformWeights();
+        $active = array_filter($weights, static fn (int $w): bool => $w > 0);
+
+        $caps = array_fill_keys(self::DISCOVERY_PLATFORMS, 0);
+        if ($active === []) {
+            return $caps;
+        }
+
+        $activeCount = count($active);
+        if ($budget < $activeCount) {
+            $ordered = $this->resolvedPlatformOrder();
+            foreach (array_slice($ordered, 0, $budget) as $platform) {
+                $caps[$platform] = 1;
+            }
+
+            return $caps;
+        }
+
+        foreach (array_keys($active) as $platform) {
+            $caps[$platform] = 1;
+        }
+
+        $remaining = $budget - $activeCount;
+        if ($remaining === 0) {
+            return $caps;
+        }
+
+        $weightSum = array_sum($active);
+        $remainders = [];
+        $allocated = 0;
+
+        foreach ($active as $platform => $weight) {
+            $exact = ($remaining * $weight) / $weightSum;
+            $floor = (int) floor($exact);
+            $caps[$platform] += $floor;
+            $allocated += $floor;
+            $remainders[$platform] = $exact - $floor;
+        }
+
+        $leftover = $remaining - $allocated;
+        if ($leftover > 0) {
+            $orderIndex = array_flip(self::DISCOVERY_PLATFORMS);
+            $keys = array_keys($active);
+            usort($keys, static function (string $a, string $b) use ($remainders, $active, $orderIndex): int {
+                $remCmp = $remainders[$b] <=> $remainders[$a];
+                if ($remCmp !== 0) {
+                    return $remCmp;
+                }
+                $weightCmp = $active[$b] <=> $active[$a];
+                if ($weightCmp !== 0) {
+                    return $weightCmp;
+                }
+
+                return $orderIndex[$a] <=> $orderIndex[$b];
+            });
+
+            foreach (array_slice($keys, 0, $leftover) as $platform) {
+                $caps[$platform]++;
+            }
+        }
+
+        return $caps;
+    }
+
+    /**
+     * Return active discovery platforms (weight > 0) ordered by descending workspace weight.
+     *
+     * @return array<int, string>
+     */
+    public function resolvedPlatformOrder(): array
+    {
+        $weights = $this->resolvedPlatformWeights();
+        $active = array_filter($weights, static fn (int $w): bool => $w > 0);
+        $orderIndex = array_flip(self::DISCOVERY_PLATFORMS);
+        $platforms = array_keys($active);
+
+        usort($platforms, static function (string $a, string $b) use ($active, $orderIndex): int {
+            $cmp = $active[$b] <=> $active[$a];
+
+            return $cmp !== 0 ? $cmp : ($orderIndex[$a] <=> $orderIndex[$b]);
+        });
+
+        return $platforms;
+    }
+
+    /**
+     * Return cleaned, deduplicated ICP search keywords for this workspace.
+     *
+     * @return array<int, string>
+     */
+    public function resolvedSearchKeywords(): array
+    {
+        $icp = is_array($this->icp_structured_json) ? $this->icp_structured_json : [];
+        $raw = (array) ($icp['search_keywords'] ?? []);
+        $seen = [];
+        $clean = [];
+
+        foreach ($raw as $kw) {
+            $trimmed = trim((string) preg_replace('/\s+/', ' ', (string) $kw));
+            if ($trimmed === '') {
+                continue;
+            }
+            $key = mb_strtolower($trimmed, 'UTF-8');
+            if (isset($seen[$key])) {
+                continue;
+            }
+            $seen[$key] = true;
+            $clean[] = mb_substr($trimmed, 0, 120);
+            if (count($clean) >= 15) {
+                break;
+            }
+        }
+
+        return $clean;
     }
 }

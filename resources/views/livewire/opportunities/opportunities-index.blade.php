@@ -11,6 +11,15 @@
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
+            <button
+                type="button"
+                wire:click="$toggle('showTargetingPanel')"
+                aria-expanded="{{ $showTargetingPanel ? 'true' : 'false' }}"
+                class="btn btn-sm {{ $showTargetingPanel ? 'btn-primary' : 'btn-outline' }}"
+            >
+                <x-mary-icon name="o-adjustments-horizontal" class="w-4 h-4" />
+                <span>Targeting &amp; Weights</span>
+            </button>
             <x-mary-button
                 label="Voice & Content DNA"
                 icon="o-microphone"
@@ -25,6 +34,109 @@
             @endif
         </div>
     </div>
+
+    {{-- Collapsible Workspace Targeting & Platform Weights Panel --}}
+    @if ($showTargetingPanel)
+        <div class="rounded-2xl border border-base-content/10 bg-base-100 p-4 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                    <h2 class="text-sm font-semibold text-base-content">Discovery Weights &amp; ICP Keywords</h2>
+                    <p class="text-xs text-base-content/60">
+                        Control per-scan platform caps and SERP-first priority order (Serper primary, Treg fallback). Reddit runs SERP-only (score 70+) to protect your 10-minute rate limit.
+                    </p>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                    @foreach ($weightPresets as $presetKey => $preset)
+                        <button
+                            type="button"
+                            wire:click="applyWeightPreset('{{ $presetKey }}')"
+                            class="btn btn-xs btn-ghost border border-base-content/15"
+                        >
+                            {{ $preset['label'] }}
+                        </button>
+                    @endforeach
+                </div>
+            </div>
+
+            @php
+                $platformLabels = [
+                    'linkedin' => 'LinkedIn',
+                    'facebook' => 'Facebook',
+                    'x' => 'X (Twitter)',
+                    'hackernews' => 'Hacker News',
+                    'instagram' => 'Instagram',
+                    'reddit' => 'Reddit (SERP-only)',
+                ];
+                $weightTotal = max(1, array_sum(array_map('intval', $platformWeights)));
+            @endphp
+
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div class="space-y-2.5">
+                    <div class="flex items-center justify-between text-xs text-base-content/70">
+                        <span class="font-medium">Platform Allocation (set 0 to disable)</span>
+                        <span class="tabular-nums">Total budget: 15 / scan</span>
+                    </div>
+
+                    @foreach ($platformLabels as $platKey => $platLabel)
+                        @php
+                            $wVal = (int) ($platformWeights[$platKey] ?? 0);
+                            $pct = $wVal > 0 ? (int) round(($wVal / $weightTotal) * 100) : 0;
+                            $capVal = (int) ($previewCaps[$platKey] ?? 0);
+                        @endphp
+                        <div class="space-y-1">
+                            <div class="flex items-center justify-between text-xs">
+                                <label for="weight-{{ $platKey }}" class="font-medium text-base-content">{{ $platLabel }}</label>
+                                <span class="tabular-nums text-base-content/70">
+                                    {{ $pct }}% · cap {{ $capVal }}/scan
+                                </span>
+                            </div>
+                            <input
+                                id="weight-{{ $platKey }}"
+                                type="range"
+                                min="0"
+                                max="100"
+                                step="5"
+                                wire:model.live="platformWeights.{{ $platKey }}"
+                                class="range range-xs range-primary w-full"
+                            />
+                        </div>
+                    @endforeach
+
+                    @if (! empty($previewOrder))
+                        <p class="text-[11px] text-base-content/60 pt-1">
+                            SERP-first fetch order: {{ implode(' -> ', array_map('ucfirst', $previewOrder)) }}
+                        </p>
+                    @endif
+                </div>
+
+                <div class="space-y-2 flex flex-col">
+                    <label for="opp-icp-keywords" class="text-xs font-medium text-base-content">
+                        ICP Search Keywords (one per line, max 15 — hydrated from website screening)
+                    </label>
+                    <textarea
+                        id="opp-icp-keywords"
+                        wire:model="icpKeywordsText"
+                        rows="7"
+                        placeholder="sales automation&#10;cold email deliverability&#10;outbound CRM alternatives"
+                        class="textarea textarea-bordered w-full text-xs leading-relaxed flex-1"
+                    ></textarea>
+                    <div class="flex items-center justify-between gap-2 pt-1">
+                        <span class="text-[11px] text-base-content/60">
+                            Used by both manual Discover and 6h Auto-Scan.
+                        </span>
+                        <button
+                            type="button"
+                            wire:click="saveTargetingSettings"
+                            wire:loading.attr="disabled"
+                            class="btn btn-sm btn-primary"
+                        >
+                            Save Targeting
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    @endif
 
     {{-- Discovery Bar --}}
     <form wire:submit="discover" class="rounded-2xl border border-base-content/10 bg-base-100 p-4 space-y-3">
@@ -85,6 +197,21 @@
                         </a>
                     @endif
                 </div>
+            </div>
+        @endif
+
+        @if (! empty($savedKeywords))
+            <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                <span class="text-base-content/50 font-medium">ICP keywords:</span>
+                @foreach (array_slice($savedKeywords, 0, 8) as $kw)
+                    <button
+                        type="button"
+                        wire:click="$set('searchQuery', {{ \Illuminate\Support\Js::from($kw) }})"
+                        class="badge badge-sm cursor-pointer {{ $searchQuery === $kw ? 'badge-primary' : 'badge-ghost hover:badge-outline' }}"
+                    >
+                        {{ $kw }}
+                    </button>
+                @endforeach
             </div>
         @endif
 

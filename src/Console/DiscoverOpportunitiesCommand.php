@@ -54,11 +54,7 @@ class DiscoverOpportunitiesCommand extends Command
         $slot = intdiv((int) now()->hour, 6);
 
         foreach ($profiles as $profile) {
-            $icp = is_array($profile->icp_structured_json) ? $profile->icp_structured_json : [];
-            $keywords = array_values(array_filter(array_map(
-                fn ($kw) => trim((string) $kw),
-                (array) ($icp['search_keywords'] ?? [])
-            )));
+            $keywords = $profile->resolvedSearchKeywords();
 
             if ($keywords === []) {
                 $fallbackKeyword = trim((string) ($profile->company_name ?? ''));

@@ -34,8 +34,9 @@ it('calls Treg HTTP API with X-Treg-Token, team meta, and spend ceiling', functi
         && $req->hasHeader('X-Treg-Route-Max-Cost', '0.02'));
 });
 
-it('discovers, deduplicates, scores, and persists opportunities from Treg and Reddit', function () {
+it('discovers, deduplicates, scores, and persists opportunities from Treg and SERP-only Reddit', function () {
     config()->set('laravel-crm.treg.token', 'treg_tok_live');
+    config()->set('laravel-crm.opportunities.serper_api_key', '');
     config()->set('laravel-crm.alchemy_ai.cloudflare.account_id', 'acc_opp');
     config()->set('laravel-crm.alchemy_ai.cloudflare.api_token', 'tok_opp');
 
@@ -54,20 +55,22 @@ it('discovers, deduplicates, scores, and persists opportunities from Treg and Re
                 ],
             ],
         ], 200, ['X-Treg-Call-Id' => 'call_li_1', 'X-Treg-Cost-Micro' => '1200']),
-        'https://www.reddit.com/search.json*' => Http::response([
-            'data' => [
-                'children' => [
+        'https://treg.to/call/treg.google.serp.organic' => Http::response([
+            'output' => [
+                'results' => [
                     [
-                        'data' => [
-                            'title' => 'Struggling with LinkedIn warmup limits',
-                            'selftext' => 'Our SDR accounts keep getting restricted.',
-                            'author' => 'saas_ops',
-                            'permalink' => '/r/sales/comments/abc123/linkedin_warmup/',
-                        ],
+                        'title' => 'Struggling with LinkedIn warmup limits',
+                        'snippet' => 'Our SDR accounts keep getting restricted.',
+                        'url' => 'https://www.reddit.com/r/sales/comments/abc123/linkedin_warmup/',
+                        'date' => '2 days ago',
                     ],
                 ],
             ],
-        ], 200),
+        ], 200, ['X-Treg-Call-Id' => 'call_serp_1', 'X-Treg-Cost-Micro' => '480']),
+        'https://treg.to/call/treg.x.search.posts' => Http::response(['output' => ['posts' => []]], 200),
+        'https://treg.to/call/justoneapi.facebook-search-post-v1*' => Http::response(['data' => ['results' => []]], 200),
+        'https://treg.to/call/treg.instagram.hashtag.posts' => Http::response(['output' => ['posts' => []]], 200),
+        'https://hn.algolia.com/api/v1/search_by_date*' => Http::response(['hits' => []], 200),
         'https://api.cloudflare.com/client/v4/accounts/acc_opp/ai/run/*' => Http::response([
             'success' => true,
             'result' => [

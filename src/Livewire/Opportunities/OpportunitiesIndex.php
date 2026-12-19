@@ -56,13 +56,91 @@ class OpportunitiesIndex extends Component
     /** @var array<string, array{status: string, count: int, message: string}> */
     public array $lastSourceStatus = [];
 
+    public bool $showTargetingPanel = false;
+
+    /** @var array<string, int> */
+    public array $platformWeights = [];
+
+    public string $icpKeywordsText = '';
+
     public function mount(): void
     {
         $profile = WorkspaceProfile::forCurrentWorkspace();
-        $keywords = $profile->icp_structured_json['search_keywords'] ?? [];
-        if (is_array($keywords) && ! empty($keywords[0])) {
+        $keywords = $profile->resolvedSearchKeywords();
+        $this->platformWeights = $profile->resolvedPlatformWeights();
+        $this->icpKeywordsText = implode("\n", $keywords);
+        if (! empty($keywords[0])) {
             $this->searchQuery = (string) $keywords[0];
         }
+    }
+
+    public function applyWeightPreset(string $presetKey): void
+    {
+        $preset = WorkspaceProfile::DISCOVERY_WEIGHT_PRESETS[$presetKey] ?? null;
+        if ($preset === null) {
+            return;
+        }
+
+        $this->platformWeights = $preset['weights'];
+    }
+
+    public function saveTargetingSettings(): void
+    {
+        $this->authorize('viewAny', Lead::class);
+
+        $sanitizedWeights = [];
+        $weightSum = 0;
+        foreach (WorkspaceProfile::DISCOVERY_PLATFORMS as $platform) {
+            $val = max(0, min(100, (int) ($this->platformWeights[$platform] ?? 0)));
+            $sanitizedWeights[$platform] = $val;
+            $weightSum += $val;
+        }
+
+        if ($weightSum <= 0) {
+            $this->warning('Set at least one platform weight above 0 before saving.');
+
+            return;
+        }
+
+        $rawLines = preg_split('/[\r\n,]+/', $this->icpKeywordsText) ?: [];
+        $seen = [];
+        $keywords = [];
+        foreach ($rawLines as $line) {
+            $clean = trim((string) preg_replace('/\s+/', ' ', (string) $line));
+            if ($clean === '') {
+                continue;
+            }
+            $key = mb_strtolower($clean, 'UTF-8');
+            if (isset($seen[$key])) {
+                continue;
+            }
+            $seen[$key] = true;
+            $keywords[] = mb_substr($clean, 0, 120);
+            if (count($keywords) >= 15) {
+                break;
+            }
+        }
+
+        if ($keywords === []) {
+            $this->warning('Add at least one ICP search keyword before saving.');
+
+            return;
+        }
+
+        $profile = WorkspaceProfile::forCurrentWorkspace();
+        $icp = is_array($profile->icp_structured_json) ? $profile->icp_structured_json : [];
+        $icp['platform_weights'] = $sanitizedWeights;
+        $icp['search_keywords'] = $keywords;
+
+        $profile->update(['icp_structured_json' => $icp]);
+
+        $this->platformWeights = $profile->resolvedPlatformWeights();
+        $this->icpKeywordsText = implode("\n", $keywords);
+        if (trim($this->searchQuery) === '') {
+            $this->searchQuery = $keywords[0];
+        }
+
+        $this->success('Saved platform weights and '.count($keywords).' ICP '.Str::plural('keyword', count($keywords)).'.');
     }
 
     public function discover(): void
@@ -404,6 +482,10 @@ class OpportunitiesIndex extends Component
 
         $lastDiscoveredAt = Opportunity::query()->max('discovered_at');
         $entitlements = app(PlanEntitlementService::class);
+        $previewProfile = new WorkspaceProfile([
+            'icp_structured_json' => ['platform_weights' => $this->platformWeights],
+        ]);
+        $savedProfile = WorkspaceProfile::forCurrentWorkspace();
 
         return view('laravel-crm::livewire.opportunities.opportunities-index', [
             'opportunities' => $opportunities,
@@ -416,6 +498,10 @@ class OpportunitiesIndex extends Component
             'checkoutUrls' => $entitlements->checkoutUrls(),
             'modeOptions' => CommentDraftingEngine::modeOptions(),
             'sizeOptions' => CommentDraftingEngine::sizeOptions(),
+            'previewCaps' => $previewProfile->resolvedPlatformCaps(15),
+            'previewOrder' => $previewProfile->resolvedPlatformOrder(),
+            'weightPresets' => WorkspaceProfile::DISCOVERY_WEIGHT_PRESETS,
+            'savedKeywords' => $savedProfile->resolvedSearchKeywords(),
         ]);
     }
 }

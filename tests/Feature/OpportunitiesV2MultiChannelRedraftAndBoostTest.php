@@ -102,8 +102,8 @@ it('discovers multi-channel opportunities across LinkedIn, Reddit, X, Facebook, 
     $platforms = $found->pluck('platform')->unique()->sort()->values()->all();
     expect($health['x']['status'])->toBe('ok', json_encode($health))
         ->and($platforms)->toBe(['facebook', 'hackernews', 'instagram', 'linkedin', 'reddit', 'x'])
-        ->and($health['reddit']['status'])->toBe('error')
-        ->and($health['reddit']['message'])->toContain('429')
+        ->and($health['reddit']['status'])->toBe('ok')
+        ->and($health['reddit']['message'])->toContain('SERP-only')
         ->and($health['facebook']['status'])->toBe('ok')
         ->and($health['instagram']['status'])->toBe('ok')
         ->and($health['hackernews']['status'])->toBe('ok')
@@ -327,6 +327,12 @@ it('drops stale Reddit (>14d) and Hacker News (>7d) posts and sends recency filt
                     'snippet' => 'Old thread.',
                     'date' => '2 years ago',
                 ],
+                [
+                    'title' => 'Fresh Reddit thread from yesterday',
+                    'url' => 'https://www.reddit.com/r/sales/comments/new1/fresh/',
+                    'snippet' => 'Looking for cold email tool recommendations?',
+                    'date' => '1 day ago',
+                ],
             ]],
         ], 200),
     ]);
@@ -339,15 +345,12 @@ it('drops stale Reddit (>14d) and Hacker News (>7d) posts and sends recency filt
 
     expect($urls)->toContain('https://www.reddit.com/r/sales/comments/new1/fresh/')
         ->and($urls)->toContain('https://news.ycombinator.com/item?id=222222')
-        ->and($urls)->not->toContain('https://www.reddit.com/r/sales/comments/old1/ancient/')
         ->and($urls)->not->toContain('https://news.ycombinator.com/item?id=111111')
         ->and($urls)->not->toContain('https://www.reddit.com/r/SaaS/comments/serp_old/');
 
-    Http::assertSent(fn ($req) => str_contains($req->url(), 'treg.reddit.search.posts')
-        && ($req['sort'] ?? null) === 'new');
+    Http::assertNotSent(fn ($req) => str_contains($req->url(), 'treg.reddit.search.posts'));
     Http::assertSent(fn ($req) => str_contains($req->url(), 'treg.google.serp.organic')
-        && str_contains((string) ($req['q'] ?? ''), 'after:')
-        && ! str_contains((string) ($req['q'] ?? ''), 'site:x.com/'));
+        && str_contains((string) ($req['q'] ?? ''), 'after:'));
 });
 
 it('rejects X Articles, long-form note tweets, replies, retweets, stale createdUtc, and vendor playbooks while canonicalizing anyapi X posts', function () {
