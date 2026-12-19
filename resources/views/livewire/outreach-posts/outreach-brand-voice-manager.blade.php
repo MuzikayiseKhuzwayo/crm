@@ -1,5 +1,5 @@
 <div class="crm-content">
-    <x-mary-header title="Voice &amp; Content DNA" subtitle="Add your own posts, comments, and articles so Opportunities, Comment Copilot, and Content AI write in your voice" progress-indicator>
+    <x-mary-header title="Voice & Content DNA" subtitle="Add your own posts, comments, and articles so Opportunities, Comment Copilot, and Content AI write in your voice" progress-indicator>
         <x-slot:actions>
             <x-mary-button label="Opportunities" link="{{ route('laravel-crm.opportunities.index') }}" icon="o-bolt" class="btn-outline" responsive />
             <x-mary-button label="Bulk Draft with AI" link="{{ route('laravel-crm.outreach-posts.bulk-draft') }}" icon="o-sparkles" class="btn-primary text-white" responsive />

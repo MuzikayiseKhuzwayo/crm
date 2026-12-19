@@ -12,21 +12,16 @@
 
         <div class="flex flex-wrap items-center gap-2">
             <x-mary-button
-                label="Voice &amp; Content DNA"
+                label="Voice & Content DNA"
                 icon="o-microphone"
                 link="{{ route('laravel-crm.outreach-posts.brand-voices') }}"
                 class="btn-outline btn-sm"
             />
             @if ($autoDiscoverEnabled)
                 <x-mary-badge
-                    value="Auto-Scan · Every 2h{{ $lastDiscoveredAt ? ' · Last '.$lastDiscoveredAt->diffForHumans() : '' }}"
+                    value="Auto-Scan · Every {{ $autoDiscoverIntervalHours }}h{{ $lastDiscoveredAt ? ' · Last '.$lastDiscoveredAt->diffForHumans() : '' }}"
                     class="badge-info badge-soft"
                 />
-            @endif
-            @if ($tregConfigured)
-                <x-mary-badge value="Treg · Multi-Channel" class="badge-success badge-soft" />
-            @else
-                <x-mary-badge value="Open Web + HN + Reddit Mode" class="badge-warning badge-soft" />
             @endif
         </div>
     </div>
@@ -50,8 +45,48 @@
                 type="submit"
                 class="btn-primary"
                 spinner="discover"
+                :disabled="! $discoveryUsage['allowed']"
             />
         </div>
+
+        @if ($discoveryUsage['limit'] !== null)
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-base-content/70">
+                <span class="tabular-nums">
+                    Manual discoveries (24h):
+                    <strong class="{{ $discoveryUsage['allowed'] ? 'text-base-content' : 'text-warning' }}">
+                        {{ $discoveryUsage['remaining'] }} of {{ $discoveryUsage['limit'] }} remaining
+                    </strong>
+                    @if ($discoveryUsage['tier'])
+                        · {{ ucfirst((string) $discoveryUsage['tier']) }} plan
+                    @endif
+                </span>
+                @if (($discoveryUsage['tier'] ?? null) === 'ignition' && ! empty($checkoutUrls['velocity_upgrade']) && $discoveryUsage['allowed'])
+                    <a href="{{ $checkoutUrls['velocity_upgrade'] }}" target="_blank" rel="noopener" class="link link-primary font-medium">
+                        Need more daily scans? Upgrade to Velocity
+                    </a>
+                @endif
+            </div>
+        @endif
+
+        @if (! $discoveryUsage['allowed'])
+            <div class="rounded-xl border border-warning/40 bg-warning/10 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div class="text-xs sm:text-sm space-y-0.5">
+                    <p class="font-semibold text-base-content">Daily Discovery Limit Reached</p>
+                    <p class="text-base-content/80">{{ $discoveryUsage['reason'] }}</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 shrink-0">
+                    @if (($discoveryUsage['tier'] ?? null) === 'ignition' && ! empty($checkoutUrls['velocity_upgrade']))
+                        <a href="{{ $checkoutUrls['velocity_upgrade'] }}" target="_blank" rel="noopener" class="btn btn-sm btn-primary text-white">
+                            Upgrade to Velocity
+                        </a>
+                    @elseif (($discoveryUsage['tier'] ?? null) === 'velocity' && ! empty($checkoutUrls['scale_upgrade']))
+                        <a href="{{ $checkoutUrls['scale_upgrade'] }}" target="_blank" rel="noopener" class="btn btn-sm btn-primary text-white">
+                            Upgrade to Scale (Unlimited)
+                        </a>
+                    @endif
+                </div>
+            </div>
+        @endif
 
         @if (! empty($lastSourceStatus))
             <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-base-content/10 text-xs">

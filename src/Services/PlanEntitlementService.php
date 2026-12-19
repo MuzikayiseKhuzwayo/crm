@@ -2,6 +2,8 @@
 
 namespace VentureDrake\LaravelCrm\Services;
 
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
@@ -403,7 +405,106 @@ class PlanEntitlementService
     }
 
     /**
-     * @return array{velocity_upgrade: string, enterprise_addon: string, seat_addon: string}
+     * Track manual "Discover Opportunities" clicks in a rolling 24-hour window per team/user.
+     *
+     * @return array{used: int, limit: ?int, remaining: ?int, allowed: bool, tier: ?string, reason: ?string, next_available_at: ?Carbon}
+     */
+    public function opportunityDiscoveryUsage(?object $user = null, ?int $teamId = null): array
+    {
+        $user ??= auth()->user();
+        $resolvedTeamId = $teamId ?? ($user?->currentTeam?->id ?? $user?->current_team_id ?? null);
+        $subscription = $this->subscriptionFor($user, $resolvedTeamId);
+        $timestamps = $this->activeOpportunityDiscoveryTimestamps($resolvedTeamId, $user);
+        $used = count($timestamps);
+
+        if (! $subscription || $subscription->isUnlimitedTier()) {
+            return [
+                'used' => $used,
+                'limit' => null,
+                'remaining' => null,
+                'allowed' => true,
+                'tier' => $subscription?->tier,
+                'reason' => null,
+                'next_available_at' => null,
+            ];
+        }
+
+        $limit = $subscription->effectiveMaxDailyOpportunityDiscoveries();
+
+        if (! $subscription->isActive()) {
+            return [
+                'used' => $used,
+                'limit' => $limit,
+                'remaining' => 0,
+                'allowed' => false,
+                'tier' => $subscription->tier,
+                'reason' => 'Your Alchemy subscription is inactive. Reactivate your plan to run manual opportunity discoveries.',
+                'next_available_at' => null,
+            ];
+        }
+
+        if ($limit === null) {
+            return [
+                'used' => $used,
+                'limit' => null,
+                'remaining' => null,
+                'allowed' => true,
+                'tier' => $subscription->tier,
+                'reason' => null,
+                'next_available_at' => null,
+            ];
+        }
+
+        $allowed = $used < $limit;
+        $nextAvailableAt = (! $allowed && $timestamps !== [])
+            ? Carbon::createFromTimestamp(min($timestamps) + 86400)
+            : null;
+
+        $reason = null;
+        if (! $allowed) {
+            $unlocksText = $nextAvailableAt ? ' Next scan unlocks '.$nextAvailableAt->diffForHumans().'.' : '';
+            $tier = strtolower(trim((string) $subscription->tier));
+            if ($tier === 'ignition') {
+                $velocityLimit = (int) config('laravel-crm.opportunities.daily_discovery_limits.velocity', 25);
+                $reason = "Daily discovery limit reached ({$used}/{$limit} in the last 24 hours on Ignition).{$unlocksText} Upgrade to Velocity ({$velocityLimit}/24h) or Scale (unlimited).";
+            } else {
+                $reason = "Daily discovery limit reached ({$used}/{$limit} in the last 24 hours on ".ucfirst($subscription->tier).").{$unlocksText} Upgrade to Scale for unlimited discoveries.";
+            }
+        }
+
+        return [
+            'used' => $used,
+            'limit' => $limit,
+            'remaining' => max(0, $limit - $used),
+            'allowed' => $allowed,
+            'tier' => $subscription->tier,
+            'reason' => $reason,
+            'next_available_at' => $nextAvailableAt,
+        ];
+    }
+
+    /**
+     * Record a manual opportunity discovery click in the rolling 24-hour window.
+     *
+     * @return array{used: int, limit: ?int, remaining: ?int, allowed: bool, tier: ?string, reason: ?string, next_available_at: ?Carbon}
+     */
+    public function recordOpportunityDiscovery(?object $user = null, ?int $teamId = null): array
+    {
+        $user ??= auth()->user();
+        $resolvedTeamId = $teamId ?? ($user?->currentTeam?->id ?? $user?->current_team_id ?? null);
+        $cacheKey = $this->opportunityDiscoveryCacheKey($resolvedTeamId, $user);
+
+        $timestamps = $this->activeOpportunityDiscoveryTimestamps($resolvedTeamId, $user);
+        $timestamps[] = now()->timestamp;
+        sort($timestamps);
+
+        Cache::put($cacheKey, $timestamps, now()->addDay());
+
+        return $this->opportunityDiscoveryUsage($user, $resolvedTeamId);
+    }
+
+    /**
+     * @return array{velocity_upgrade: string, scale_upgrade: string, enterprise_addon: string, seat_addon: string}
      */
     public function checkoutUrls(?object $user = null): array
     {
@@ -422,6 +523,7 @@ class PlanEntitlementService
 
         return [
             'velocity_upgrade' => $appendEmail((string) config('laravel-crm.whop.checkout_urls.velocity_upgrade', 'https://whop.com/checkout/plan_gc19aGxaIXqGL')),
+            'scale_upgrade' => $appendEmail((string) config('laravel-crm.whop.checkout_urls.scale_upgrade', '')),
             'enterprise_addon' => $appendEmail((string) config('laravel-crm.whop.checkout_urls.enterprise_addon', '')),
             'seat_addon' => $appendEmail((string) config('laravel-crm.whop.checkout_urls.seat_addon', '')),
         ];
@@ -578,5 +680,36 @@ class PlanEntitlementService
         }
 
         return 0;
+    }
+
+    protected function opportunityDiscoveryCacheKey(?int $teamId, ?object $user): string
+    {
+        if ($teamId !== null) {
+            return 'alchemy:opp_discovery:v1:team:'.$teamId;
+        }
+
+        if ($user && isset($user->id)) {
+            return 'alchemy:opp_discovery:v1:user:'.$user->id;
+        }
+
+        return 'alchemy:opp_discovery:v1:global';
+    }
+
+    /**
+     * @return array<int, int>
+     */
+    protected function activeOpportunityDiscoveryTimestamps(?int $teamId, ?object $user): array
+    {
+        $raw = Cache::get($this->opportunityDiscoveryCacheKey($teamId, $user), []);
+        if (! is_array($raw)) {
+            return [];
+        }
+
+        $cutoff = now()->timestamp - 86400;
+
+        return array_values(array_filter(
+            array_map(static fn ($value): int => (int) $value, $raw),
+            static fn (int $timestamp): bool => $timestamp > $cutoff
+        ));
     }
 }

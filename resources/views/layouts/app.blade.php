@@ -200,7 +200,7 @@
                 @endhassmsmarketingenabled
                 @can('viewAny', \VentureDrake\LaravelCrm\Models\OutreachPost::class)
                     <x-mary-menu-item title="Content Calendar" icon="o-calendar-days" link="{{ url(route('laravel-crm.outreach-posts.index')) }}" />
-                    <x-mary-menu-item title="Voice &amp; Content DNA" icon="o-microphone" link="{{ url(route('laravel-crm.outreach-posts.brand-voices')) }}" />
+                    <x-mary-menu-item title="Voice & Content DNA" icon="o-microphone" link="{{ url(route('laravel-crm.outreach-posts.brand-voices')) }}" />
                 @endcan
                 @can('viewAny', \VentureDrake\LaravelCrm\Models\LinkedinCampaign::class)
                     <x-mary-menu-item title="Analytics" icon="o-chart-bar" link="{{ url(route('laravel-crm.outreach-analytics.index')) }}" />

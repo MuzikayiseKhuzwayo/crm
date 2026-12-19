@@ -139,3 +139,107 @@ it('runs off-screen background discovery via laravelcrm:discover-opportunities a
         ->and($low)->not->toBeNull()
         ->and($low->status)->toBe(Opportunity::STATUS_DISMISSED);
 });
+
+it('schedules background opportunity discovery every 6 hours and hides Treg badge with clean Voice & Content DNA label', function () {
+    $this->actingAsUser(['crm_access' => 1]);
+    Gate::before(fn () => true);
+    config()->set('laravel-crm.treg.token', 'test-treg-token');
+
+    $schedule = app(\Illuminate\Console\Scheduling\Schedule::class);
+    $event = collect($schedule->events())->first(
+        fn ($e) => ($e->description ?? '') === 'laravelCrmDiscoverOpportunities'
+    );
+
+    expect($event)->not->toBeNull()
+        ->and($event->expression)->toBe('0 */6 * * *');
+
+    $component = Livewire::test(OpportunitiesIndex::class)
+        ->assertSee('Auto-Scan · Every 6h')
+        ->assertDontSee('Auto-Scan · Every 2h')
+        ->assertDontSee('Treg · Multi-Channel')
+        ->assertDontSee('Open Web + HN + Reddit Mode')
+        ->assertSee('Voice & Content DNA');
+
+    expect($component->html())->not->toContain('Voice &amp;amp; Content DNA');
+});
+
+it('gates manual opportunity discoveries by subscription tier over a rolling 24-hour window', function () {
+    \Illuminate\Support\Facades\Cache::flush();
+
+    $user = $this->actingAsUser(['crm_access' => 1]);
+    Gate::before(fn () => true);
+
+    $subscription = \VentureDrake\LaravelCrm\Models\TeamSubscription::withoutGlobalScopes()->create([
+        'external_id' => 'sub-opp-gate-1',
+        'team_id' => $user->currentTeam?->id ?? $user->current_team_id,
+        'user_id' => $user->id,
+        'email' => $user->email,
+        'provider' => 'whop',
+        'tier' => 'ignition',
+        'status' => 'active',
+        'max_seats' => 2,
+        'max_mailboxes' => 5,
+        'max_linkedin_seats' => 1,
+    ]);
+
+    $discoverCalls = 0;
+    $fakeDiscovery = new class($discoverCalls) extends \VentureDrake\LaravelCrm\Services\Opportunities\OpportunityDiscoveryService
+    {
+        public function __construct(public int &$calls) {}
+
+        public function discoverForWorkspace(\VentureDrake\LaravelCrm\Models\WorkspaceProfile $profile, ?string $query = null, int $maxPerSource = 5): \Illuminate\Support\Collection
+        {
+            $this->calls++;
+
+            return collect();
+        }
+
+        public function lastSourceHealth(): array
+        {
+            return [];
+        }
+    };
+    app()->instance(\VentureDrake\LaravelCrm\Services\Opportunities\OpportunityDiscoveryService::class, $fakeDiscovery);
+
+    $component = Livewire::test(OpportunitiesIndex::class)
+        ->assertSee('5 of 5 remaining');
+
+    for ($i = 0; $i < 5; $i++) {
+        $component->call('discover');
+    }
+
+    expect($discoverCalls)->toBe(5);
+    $component
+        ->assertSee('0 of 5 remaining')
+        ->assertSee('Daily Discovery Limit Reached')
+        ->assertSee('Upgrade to Velocity');
+
+    // 6th click within 24 hours is blocked without hitting discovery service
+    $component->call('discover');
+    expect($discoverCalls)->toBe(5);
+
+    // Upgrading to Velocity (Tier 2: 25/24h) immediately unlocks more discoveries
+    $subscription->update(['tier' => 'velocity']);
+    $component->call('discover');
+    expect($discoverCalls)->toBe(6);
+    $component->assertSee('19 of 25 remaining');
+
+    // Upgrading to Scale (Tier 3) grants unlimited discoveries
+    $subscription->update(['tier' => 'scale']);
+    $entitlements = app(\VentureDrake\LaravelCrm\Services\PlanEntitlementService::class);
+    $scaleUsage = $entitlements->opportunityDiscoveryUsage($user);
+    expect($scaleUsage['limit'])->toBeNull()
+        ->and($scaleUsage['allowed'])->toBeTrue();
+
+    // Rolling 24-hour window resets after 24 hours on Ignition
+    $subscription->update(['tier' => 'ignition']);
+    \Illuminate\Support\Carbon::setTestNow(now()->addHours(24)->addMinute());
+    try {
+        $resetUsage = $entitlements->opportunityDiscoveryUsage($user);
+        expect($resetUsage['used'])->toBe(0)
+            ->and($resetUsage['remaining'])->toBe(5)
+            ->and($resetUsage['allowed'])->toBeTrue();
+    } finally {
+        \Illuminate\Support\Carbon::setTestNow();
+    }
+});

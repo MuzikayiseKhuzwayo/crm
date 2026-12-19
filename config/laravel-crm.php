@@ -530,15 +530,22 @@ return [
     'opportunities' => [
         'serper_api_key' => env('SERPER_API_KEY', ''),
         'auto_discover_enabled' => (bool) env('OPPORTUNITIES_AUTO_DISCOVER_ENABLED', true),
+        'auto_discover_interval_hours' => (int) env('OPPORTUNITIES_AUTO_DISCOVER_INTERVAL_HOURS', 6),
         'auto_discover_max_per_source' => (int) env('OPPORTUNITIES_AUTO_DISCOVER_MAX_PER_SOURCE', 5),
         'auto_discover_min_intent' => (int) env('OPPORTUNITIES_AUTO_DISCOVER_MIN_INTENT', 55),
         'auto_discover_keywords_per_run' => (int) env('OPPORTUNITIES_AUTO_DISCOVER_KEYWORDS_PER_RUN', 2),
+        'daily_discovery_limits' => [
+            'ignition' => (int) env('OPPORTUNITIES_DAILY_LIMIT_IGNITION', 5),
+            'velocity' => (int) env('OPPORTUNITIES_DAILY_LIMIT_VELOCITY', 25),
+            'scale' => null,
+        ],
     ],
 
     'whop' => [
         'provision_secret' => env('LARAVEL_CRM_WHOP_PROVISION_SECRET', ''),
         'checkout_urls' => [
             'velocity_upgrade' => env('LARAVEL_CRM_WHOP_VELOCITY_URL', 'https://whop.com/checkout/plan_gc19aGxaIXqGL'),
+            'scale_upgrade' => env('LARAVEL_CRM_WHOP_SCALE_URL', ''),
             'enterprise_addon' => env('LARAVEL_CRM_WHOP_ENTERPRISE_ADDON_URL', ''),
             'seat_addon' => env('LARAVEL_CRM_WHOP_SEAT_ADDON_URL', ''),
         ],

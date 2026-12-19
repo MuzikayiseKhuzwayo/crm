@@ -79,4 +79,24 @@ class TeamSubscription extends Model
 
         return 1 + max(0, (int) ($this->extra_enterprise_slots ?? 0));
     }
+
+    public function effectiveMaxDailyOpportunityDiscoveries(): ?int
+    {
+        if ($this->isUnlimitedTier()) {
+            return null;
+        }
+
+        $limits = config('laravel-crm.opportunities.daily_discovery_limits', [
+            'ignition' => 5,
+            'velocity' => 25,
+            'scale' => null,
+        ]);
+
+        $tier = strtolower(trim((string) $this->tier));
+        if (array_key_exists($tier, $limits)) {
+            return $limits[$tier] === null ? null : max(1, (int) $limits[$tier]);
+        }
+
+        return max(1, (int) ($limits['ignition'] ?? 5));
+    }
 }

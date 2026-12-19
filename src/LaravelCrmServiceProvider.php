@@ -1405,7 +1405,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
                 if (config('laravel-crm.opportunities.auto_discover_enabled', true)) {
                     $schedule->command('laravelcrm:discover-opportunities')
                         ->name('laravelCrmDiscoverOpportunities')
-                        ->everyTwoHours()
+                        ->everySixHours()
                         ->withoutOverlapping();
                 }
 

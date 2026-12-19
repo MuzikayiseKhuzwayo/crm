@@ -51,7 +51,7 @@ class DiscoverOpportunitiesCommand extends Command
         $discoveredTotal = 0;
         $autoDismissed = 0;
 
-        $slot = intdiv((int) now()->hour, 2);
+        $slot = intdiv((int) now()->hour, 6);
 
         foreach ($profiles as $profile) {
             $icp = is_array($profile->icp_structured_json) ? $profile->icp_structured_json : [];
@@ -109,7 +109,7 @@ class DiscoverOpportunitiesCommand extends Command
     }
 
     /**
-     * Deterministically rotate through a workspace's ICP keywords across 2-hour slots
+     * Deterministically rotate through a workspace's ICP keywords across 6-hour slots
      * so every keyword gets swept over the day without multiplying API spend per run.
      *
      * @param  array<int, string>  $keywords

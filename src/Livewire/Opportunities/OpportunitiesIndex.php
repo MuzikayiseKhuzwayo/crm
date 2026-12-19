@@ -11,7 +11,7 @@ use VentureDrake\LaravelCrm\Models\Opportunity;
 use VentureDrake\LaravelCrm\Models\WorkspaceProfile;
 use VentureDrake\LaravelCrm\Services\Ai\CommentDraftingEngine;
 use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityDiscoveryService;
-use VentureDrake\LaravelCrm\Services\Treg\TregClient;
+use VentureDrake\LaravelCrm\Services\PlanEntitlementService;
 
 class OpportunitiesIndex extends Component
 {
@@ -68,6 +68,17 @@ class OpportunitiesIndex extends Component
     public function discover(): void
     {
         $this->authorize('viewAny', Lead::class);
+
+        $entitlements = app(PlanEntitlementService::class);
+        $usage = $entitlements->opportunityDiscoveryUsage();
+
+        if (! $usage['allowed']) {
+            $this->warning($usage['reason'] ?? 'Daily discovery limit reached. Upgrade your plan or try again tomorrow.');
+
+            return;
+        }
+
+        $entitlements->recordOpportunityDiscovery();
 
         $profile = WorkspaceProfile::forCurrentWorkspace();
         $query = trim($this->searchQuery) !== '' ? trim($this->searchQuery) : null;
@@ -392,14 +403,17 @@ class OpportunitiesIndex extends Component
         ])->filter()->count();
 
         $lastDiscoveredAt = Opportunity::query()->max('discovered_at');
+        $entitlements = app(PlanEntitlementService::class);
 
         return view('laravel-crm::livewire.opportunities.opportunities-index', [
             'opportunities' => $opportunities,
             'counts' => $counts,
             'activeFilterCount' => $activeFilterCount,
             'autoDiscoverEnabled' => (bool) config('laravel-crm.opportunities.auto_discover_enabled', true),
+            'autoDiscoverIntervalHours' => max(1, (int) config('laravel-crm.opportunities.auto_discover_interval_hours', 6)),
             'lastDiscoveredAt' => $lastDiscoveredAt ? \Illuminate\Support\Carbon::parse($lastDiscoveredAt) : null,
-            'tregConfigured' => app(TregClient::class)->isConfigured(),
+            'discoveryUsage' => $entitlements->opportunityDiscoveryUsage(),
+            'checkoutUrls' => $entitlements->checkoutUrls(),
             'modeOptions' => CommentDraftingEngine::modeOptions(),
             'sizeOptions' => CommentDraftingEngine::sizeOptions(),
         ]);
