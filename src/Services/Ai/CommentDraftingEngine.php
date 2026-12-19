@@ -2,6 +2,7 @@
 
 namespace VentureDrake\LaravelCrm\Services\Ai;
 
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use VentureDrake\LaravelCrm\Models\WorkspaceProfile;
 use VentureDrake\LaravelCrm\Services\OutreachBrandVoiceService;
@@ -319,7 +320,13 @@ class CommentDraftingEngine
                 'images_used' => count($images),
                 'voice_persona' => $crmVoice['brand_persona'] ?? null,
             ];
-        } catch (\Throwable) {
+        } catch (\Throwable $e) {
+            Log::warning('CommentDraftingEngine::draftComment fell back to deterministic template.', [
+                'platform' => $platform,
+                'mode' => $modeId,
+                'error' => $e->getMessage(),
+            ]);
+
             return [
                 'draft' => $this->sanitizeOutput($fallback, $guardrails, $platform),
                 'mode' => $modeId,
@@ -397,7 +404,12 @@ class CommentDraftingEngine
                 'draft' => $clean !== '' ? $clean : $fallback,
                 'model' => (string) ($reply['model'] ?? 'live'),
             ];
-        } catch (\Throwable) {
+        } catch (\Throwable $e) {
+            Log::warning('CommentDraftingEngine::draftPairedDm fell back to deterministic template.', [
+                'platform' => $platform,
+                'error' => $e->getMessage(),
+            ]);
+
             return ['draft' => $fallback, 'model' => 'deterministic-fallback'];
         }
     }

@@ -500,7 +500,18 @@ return [
             'api_token' => env('CLOUDFLARE_AI_API_TOKEN', ''),
             'model' => env('CLOUDFLARE_AI_MODEL', '@cf/meta/llama-3.3-70b-instruct-fp8-fast'),
             'fallback_model' => env('CLOUDFLARE_AI_FALLBACK_MODEL', '@cf/meta/llama-3.1-8b-instruct-fast'),
+            'vision_model' => env('CLOUDFLARE_AI_VISION_MODEL', '@cf/meta/llama-4-scout-17b-16e-instruct'),
             'timeout' => (int) env('CLOUDFLARE_AI_TIMEOUT', 30),
+        ],
+        'openrouter' => [
+            'api_key' => env('OPENROUTER_API_KEY', ''),
+            'base_url' => env('OPENROUTER_BASE_URL', 'https://openrouter.ai/api/v1'),
+            'model' => env('OPENROUTER_MODEL', 'openrouter/free'),
+            'vision_model' => env('OPENROUTER_VISION_MODEL', 'nvidia/nemotron-3.5-super-vl:free'),
+            'fallback_models' => env('OPENROUTER_FALLBACK_MODELS', 'nvidia/nemotron-3.5-lightning:free,nvidia/nemotron-3.5-super-vl:free,google/gemma-4-26b-a4b-it:free'),
+            'timeout' => (int) env('OPENROUTER_TIMEOUT', 30),
+            'site_url' => env('OPENROUTER_SITE_URL', env('APP_URL', 'https://engine.techfusion-alchemy.xyz')),
+            'app_name' => env('OPENROUTER_APP_NAME', env('APP_NAME', 'Alchemy')),
         ],
     ],
 

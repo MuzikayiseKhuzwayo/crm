@@ -3,50 +3,89 @@
 namespace VentureDrake\LaravelCrm\Services\Ai;
 
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use RuntimeException;
 
 class CloudflareWorkersAiProvider implements AiProviderInterface
 {
+    private OpenRouterAiProvider $openRouter;
+
     public function __construct(
         private ?string $accountId = null,
         private ?string $apiToken = null,
         private ?string $model = null,
         private ?string $fallbackModel = null,
         private ?int $timeout = null,
+        ?OpenRouterAiProvider $openRouter = null,
     ) {
         $this->accountId ??= (string) config('laravel-crm.alchemy_ai.cloudflare.account_id', '');
         $this->apiToken ??= (string) config('laravel-crm.alchemy_ai.cloudflare.api_token', '');
         $this->model ??= (string) config('laravel-crm.alchemy_ai.cloudflare.model', '@cf/meta/llama-3.3-70b-instruct-fp8-fast');
         $this->fallbackModel ??= (string) config('laravel-crm.alchemy_ai.cloudflare.fallback_model', '@cf/meta/llama-3.1-8b-instruct-fast');
         $this->timeout ??= (int) config('laravel-crm.alchemy_ai.cloudflare.timeout', 30);
+        $this->openRouter = $openRouter ?? new OpenRouterAiProvider;
     }
 
-    public function isConfigured(): bool
+    public function isCloudflareConfigured(): bool
     {
         return trim($this->accountId) !== '' && trim($this->apiToken) !== '';
     }
 
+    public function isConfigured(): bool
+    {
+        return $this->isCloudflareConfigured() || $this->openRouter->isConfigured();
+    }
+
     /**
-     * @param  array<int, array{role: string, content: string}>  $messages
+     * @param  array<int, array{role: string, content: mixed}>  $messages
      * @param  array<string, mixed>  $options
      * @return array{content: string, model: string, usage: array<string, mixed>}
      */
     public function chat(array $messages, array $options = []): array
     {
         if (! $this->isConfigured()) {
-            throw new RuntimeException('Cloudflare Workers AI is not configured. Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_AI_API_TOKEN.');
+            throw new RuntimeException('Alchemy AI is not configured. Set CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_AI_API_TOKEN or OPENROUTER_API_KEY.');
         }
 
-        $primaryModel = (string) ($options['model'] ?? $this->model);
-        $models = array_values(array_unique(array_filter([$primaryModel, $this->fallbackModel])));
+        $preferOpenRouter = strtolower(trim((string) config('laravel-crm.alchemy_ai.provider', 'cloudflare'))) === 'openrouter';
+
+        if ($preferOpenRouter && $this->openRouter->isConfigured()) {
+            try {
+                return $this->openRouter->chat($messages, $options);
+            } catch (\Throwable $e) {
+                Log::warning('OpenRouter primary AI request failed; attempting Cloudflare Workers AI fallback.', [
+                    'error' => $e->getMessage(),
+                ]);
+                if (! $this->isCloudflareConfigured()) {
+                    throw $e;
+                }
+            }
+        }
 
         $lastError = null;
 
-        foreach ($models as $candidateModel) {
+        if ($this->isCloudflareConfigured()) {
+            $primaryModel = (string) ($options['model'] ?? $this->model);
+            $models = array_values(array_unique(array_filter([$primaryModel, $this->fallbackModel])));
+
+            foreach ($models as $candidateModel) {
+                try {
+                    return $this->runModel($candidateModel, $messages, $options);
+                } catch (\Throwable $e) {
+                    $lastError = $e;
+                }
+            }
+        }
+
+        if (! $preferOpenRouter && $this->openRouter->isConfigured()) {
+            Log::warning('Cloudflare Workers AI failed; failing over to OpenRouter.', [
+                'error' => $lastError?->getMessage() ?? 'Cloudflare not configured',
+            ]);
+
             try {
-                return $this->runModel($candidateModel, $messages, $options);
-            } catch (\Throwable $e) {
-                $lastError = $e;
+                return $this->openRouter->chat($messages, $options);
+            } catch (\Throwable $openRouterError) {
+                $lastError = $openRouterError;
             }
         }
 

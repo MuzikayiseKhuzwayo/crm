@@ -4,6 +4,7 @@ namespace VentureDrake\LaravelCrm\Services\Opportunities;
 
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use VentureDrake\LaravelCrm\Models\Lead;
@@ -1259,8 +1260,12 @@ class OpportunityDiscoveryService
                         ], (string) $item['platform']);
                     }
                 }
-            } catch (\Throwable) {
-                // Fall through cleanly to CommentDraftingEngine fallback.
+            } catch (\Throwable $e) {
+                Log::warning('OpportunityDiscoveryService::scoreAndDraft AI call failed; falling back to CommentDraftingEngine.', [
+                    'platform' => $item['platform'] ?? null,
+                    'source_url' => $item['source_url'] ?? null,
+                    'error' => $e->getMessage(),
+                ]);
             }
         }
 
