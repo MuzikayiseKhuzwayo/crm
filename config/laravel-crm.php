@@ -504,6 +504,11 @@ return [
         ],
     ],
 
+    'email_warmup_seed_pool' => array_values(array_filter(array_map(
+        'trim',
+        explode(',', (string) env('LARAVEL_CRM_EMAIL_WARMUP_SEED_POOL', ''))
+    ))),
+
     'treg' => [
         'base_url' => env('TREG_BASE_URL', 'https://treg.to'),
         'token' => env('TREG_TOKEN', ''),
@@ -514,6 +519,12 @@ return [
         'facebook_endpoint' => env('TREG_FACEBOOK_ENDPOINT', 'justoneapi.facebook-search-post-v1'),
         'instagram_endpoint' => env('TREG_INSTAGRAM_ENDPOINT', 'treg.instagram.hashtag.posts'),
         'serp_endpoint' => env('TREG_SERP_ENDPOINT', 'treg.google.serp.organic'),
+        'linkedin_profile_endpoint' => env('TREG_LINKEDIN_PROFILE_ENDPOINT', 'treg.linkedin.user.profile'),
+        'x_profile_endpoint' => env('TREG_X_PROFILE_ENDPOINT', 'treg.x.user.profile'),
+        'instagram_profile_endpoint' => env('TREG_INSTAGRAM_PROFILE_ENDPOINT', 'treg.instagram.user.profile'),
+        'facebook_profile_endpoint' => env('TREG_FACEBOOK_PROFILE_ENDPOINT', 'treg.facebook.user.profile'),
+        'reddit_profile_endpoint' => env('TREG_REDDIT_PROFILE_ENDPOINT', 'tikhub.x.reddit-app-fetch-user-profile'),
+        'profile_audit_cache_days' => (int) env('TREG_PROFILE_AUDIT_CACHE_DAYS', 7),
     ],
 
     'opportunities' => [

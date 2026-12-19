@@ -155,7 +155,7 @@
         <div class="space-y-6">
             <livewire:crm-email-account-index />
 
-            <x-mary-card shadow title="Social Channel Connectors" subtitle="Live worker heartbeat, backfill queue state, and pacing mode per social account.">
+            <x-mary-card shadow title="Social Channel Connectors" subtitle="Live worker heartbeat, Treg profile verification & optimization consensus, backfill queue state, and pacing mode per social account.">
                 @if($connectors['social']->isEmpty())
                     <p class="text-sm text-base-content/70">No social accounts tracked yet. Run a Channel Health check or launch a social outreach campaign.</p>
                 @else
@@ -164,35 +164,73 @@
                             <thead>
                                 <tr>
                                     <th>Platform</th>
-                                    <th>Account Key</th>
-                                    <th>Score</th>
+                                    <th>Account & Profile URL</th>
+                                    <th>Health</th>
+                                    <th>Treg Verification & Optimization</th>
                                     <th>Pacing Mode</th>
                                     <th>Worker Heartbeat</th>
-                                    <th>Pending Syncs</th>
                                     <th class="text-right">Action</th>
                                 </tr>
                             </thead>
                             <tbody>
                                 @foreach($connectors['social'] as $s)
+                                    @php
+                                        $verStatus = $s['verification_status'] ?? 'unverified';
+                                        $verBadge = match ($verStatus) {
+                                            'verified' => 'badge-success text-white',
+                                            'not_found', 'failed' => 'badge-error text-white',
+                                            default => 'badge-ghost',
+                                        };
+                                    @endphp
                                     <tr>
                                         <td class="uppercase font-semibold">{{ $s['platform'] }}</td>
-                                        <td class="font-mono text-xs">{{ $s['account_key'] }}</td>
+                                        <td class="min-w-[220px] space-y-1">
+                                            <div class="font-mono text-xs">{{ $s['account_key'] }}</div>
+                                            <input
+                                                type="text"
+                                                wire:model.defer="socialProfileUrls.{{ $s['id'] }}"
+                                                placeholder="Profile URL or @handle"
+                                                aria-label="Profile URL or handle for {{ $s['platform'] }} {{ $s['account_key'] }}"
+                                                class="input input-bordered input-xs w-full font-mono text-xs"
+                                            />
+                                        </td>
                                         <td class="tabular-nums font-semibold">{{ $s['score'] }}/100</td>
+                                        <td>
+                                            <div class="flex flex-col gap-1">
+                                                <span class="badge badge-xs {{ $verBadge }} uppercase">
+                                                    {{ str_replace('_', ' ', $verStatus) }}
+                                                    @if($s['optimization_score'] !== null)
+                                                        · {{ $s['optimization_score'] }}/100
+                                                    @endif
+                                                </span>
+                                                @if($s['verified_at'])
+                                                    <span class="text-[11px] text-base-content/60">Audited {{ \Carbon\Carbon::parse($s['verified_at'])->diffForHumans() }}</span>
+                                                @endif
+                                            </div>
+                                        </td>
                                         <td>
                                             <span class="badge badge-xs {{ $s['mode'] === 'enforced' ? 'badge-warning' : 'badge-ghost' }} uppercase">
                                                 {{ $s['mode'] }}{{ $s['auto_enforced'] ? ' (auto)' : '' }}
                                             </span>
                                         </td>
                                         <td class="text-xs text-base-content/70">{{ $s['last_heartbeat_at'] ? \Carbon\Carbon::parse($s['last_heartbeat_at'])->diffForHumans() : 'Never' }}</td>
-                                        <td class="tabular-nums">{{ $s['pending_backfills'] }}</td>
                                         <td class="text-right">
-                                            <x-mary-button
-                                                label="Sync Now"
-                                                icon="o-arrow-path"
-                                                wire:click="syncSocialConnector({{ $s['id'] }})"
-                                                spinner="syncSocialConnector({{ $s['id'] }})"
-                                                class="btn-xs btn-outline"
-                                            />
+                                            <div class="flex items-center justify-end gap-1.5">
+                                                <x-mary-button
+                                                    label="{{ $verStatus === 'verified' ? 'Re-Audit' : 'Verify via Treg' }}"
+                                                    icon="o-shield-check"
+                                                    wire:click="verifySocialChannel({{ $s['id'] }}, {{ $verStatus === 'verified' ? 'true' : 'false' }})"
+                                                    spinner="verifySocialChannel({{ $s['id'] }})"
+                                                    class="btn-xs btn-primary text-white"
+                                                />
+                                                <x-mary-button
+                                                    label="Sync"
+                                                    icon="o-arrow-path"
+                                                    wire:click="syncSocialConnector({{ $s['id'] }})"
+                                                    spinner="syncSocialConnector({{ $s['id'] }})"
+                                                    class="btn-xs btn-outline"
+                                                />
+                                            </div>
                                         </td>
                                     </tr>
                                 @endforeach
@@ -311,15 +349,25 @@
                 </x-slot:menu>
                 <div class="space-y-4">
                     @forelse($socialPlaybooks as $entry)
-                        @php $s = $entry['social']; $stage = $entry['stage_policy']; @endphp
+                        @php
+                            $s = $entry['social'];
+                            $stage = $entry['stage_policy'];
+                            $progress = $entry['warmup_progress'];
+                            $verification = $entry['verification'];
+                        @endphp
                         <div class="rounded-box border border-base-300 p-4 space-y-3">
                             <div class="flex flex-wrap items-center justify-between gap-2">
-                                <div>
+                                <div class="flex flex-wrap items-center gap-1.5">
                                     <span class="font-semibold uppercase">{{ $s->platform }}</span>
-                                    <span class="font-mono text-xs text-base-content/70 ml-1">{{ $s->account_key }}</span>
-                                    <span class="badge badge-xs badge-outline ml-2 tabular-nums">{{ $s->score }}/100</span>
+                                    <span class="font-mono text-xs text-base-content/70">{{ $s->account_key }}</span>
+                                    <span class="badge badge-xs badge-outline tabular-nums">{{ $s->score }}/100</span>
                                     @if($s->warmup_enabled)
-                                        <span class="badge badge-xs badge-primary text-white ml-1">{{ $stage['label'] }}</span>
+                                        <span class="badge badge-xs badge-primary text-white">{{ $stage['label'] }}</span>
+                                    @endif
+                                    @if($s->verification_status === 'verified')
+                                        <span class="badge badge-xs badge-success text-white tabular-nums">Treg Verified · {{ $s->optimization_score ?? 0 }}/100</span>
+                                    @elseif($s->verification_status === 'not_found')
+                                        <span class="badge badge-xs badge-error text-white">Profile Not Found</span>
                                     @endif
                                 </div>
                                 <div class="flex items-center gap-2">
@@ -335,6 +383,26 @@
                                     />
                                 </div>
                             </div>
+                            @if($s->warmup_enabled && $stage['stage'] < 3)
+                                <div class="flex flex-wrap items-center gap-4 text-xs text-base-content/75 tabular-nums bg-base-200/40 rounded px-3 py-2">
+                                    <span><strong>Proof-of-Human Comments:</strong> {{ $progress['human_comments'] }} / {{ $progress['min_human_comments'] }}</span>
+                                    <span>·</span>
+                                    <span><strong>Warmup Days:</strong> {{ $progress['days_elapsed'] }} / {{ $progress['min_days'] }}</span>
+                                    @if($progress['ready_to_advance'])
+                                        <span class="badge badge-xs badge-success text-white">Ready to advance</span>
+                                    @endif
+                                </div>
+                            @endif
+                            @if(is_array($verification) && ! empty($verification['checks']))
+                                <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">
+                                    @foreach($verification['checks'] as $chk)
+                                        <div class="rounded border border-base-300/80 px-2.5 py-1.5 flex items-center justify-between gap-2">
+                                            <span class="truncate">{{ $chk['label'] }}</span>
+                                            <span class="badge badge-xs {{ $chk['passed'] ? 'badge-success text-white' : 'badge-warning' }} tabular-nums shrink-0">{{ $chk['score'] }}/{{ $chk['max_score'] }}</span>
+                                        </div>
+                                    @endforeach
+                                </div>
+                            @endif
                             @if(! empty($entry['items']))
                                 <ul class="space-y-1.5 text-xs">
                                     @foreach($entry['items'] as $item)

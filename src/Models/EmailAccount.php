@@ -42,7 +42,7 @@ class EmailAccount extends Model
         'warmup_start_limit' => 5,
         'warmup_daily_increment' => 5,
         'warmup_max_limit' => 50,
-        'cross_warmup_enabled' => false,
+        'cross_warmup_enabled' => true,
         'cross_warmup_daily_target' => 5,
         'cross_warmup_sent_today' => 0,
         'min_delay_seconds' => 30,

@@ -190,7 +190,18 @@ test('Phase 2: SocialWarmupService advances clean accounts, SocialAccountHealthS
             'warmup_started_at' => $now->copy()->subDays(5),
         ]);
 
-        $summary = app(SocialWarmupService::class)->tickAll(null, $now);
+        // Without proof-of-human comments, Stage 1 must hold even after 5 days
+        $heldSummary = app(SocialWarmupService::class)->tickAll(null, $now);
+        expect($heldSummary['advanced'])->toBe(0);
+        expect($cleanSocial->fresh()->warmup_stage)->toBe(1);
+
+        // Log 5 proof-of-human comments -> Stage 1 advances to Stage 2
+        $warmupSvc = app(SocialWarmupService::class);
+        for ($i = 1; $i <= 5; $i++) {
+            $warmupSvc->recordHumanEngagement('linkedin', 'clean_acct', null, ['source' => 'opportunity'], $now->copy()->subDays(1));
+        }
+
+        $summary = $warmupSvc->tickAll(null, $now);
         expect($summary['advanced'])->toBe(1);
         expect($cleanSocial->fresh()->warmup_stage)->toBe(2);
 

@@ -21,6 +21,25 @@ class ChannelIdentityService
      */
     public function syncAndScoreAll(?int $teamId = null): Collection
     {
+        if ($teamId === null) {
+            $teamIds = $this->discoverActiveTeamIds();
+            $all = collect();
+
+            foreach ($teamIds as $discoveredTeamId) {
+                $all = $all->merge($this->syncAndScoreForTeam($discoveredTeamId));
+            }
+
+            return $all;
+        }
+
+        return $this->syncAndScoreForTeam($teamId);
+    }
+
+    /**
+     * @return Collection<int, ChannelIdentity>
+     */
+    protected function syncAndScoreForTeam(?int $teamId): Collection
+    {
         $this->ensureIdentitiesAndBackfillLinks($teamId);
 
         $identities = ChannelIdentity::withoutGlobalScope(BelongsToTeamsScope::class)
@@ -37,6 +56,25 @@ class ChannelIdentityService
         }
 
         return $identities->fresh();
+    }
+
+    /**
+     * @return list<int|null>
+     */
+    protected function discoverActiveTeamIds(): array
+    {
+        $ids = collect()
+            ->merge(OutreachBrandVoice::withoutGlobalScope(BelongsToTeamsScope::class)->distinct()->pluck('team_id'))
+            ->merge(SocialAccountHealth::withoutGlobalScope(BelongsToTeamsScope::class)->distinct()->pluck('team_id'))
+            ->merge(EmailDomainHealth::withoutGlobalScope(BelongsToTeamsScope::class)->distinct()->pluck('team_id'))
+            ->merge(EmailAccount::withoutGlobalScope(BelongsToTeamsScope::class)->distinct()->pluck('team_id'))
+            ->merge(ChannelIdentity::withoutGlobalScope(BelongsToTeamsScope::class)->distinct()->pluck('team_id'))
+            ->map(fn ($id) => $id !== null ? (int) $id : null)
+            ->unique(fn ($id) => $id === null ? '__null__' : (string) $id)
+            ->values()
+            ->all();
+
+        return $ids !== [] ? $ids : [null];
     }
 
     public function ensureIdentitiesAndBackfillLinks(?int $teamId = null): void

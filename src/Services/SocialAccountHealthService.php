@@ -166,7 +166,53 @@ class SocialAccountHealthService
         }
         $friction = $this->evaluateFriction($frictionCount24h, $touchpoints24h);
 
-        $score = max(0, min(100, $trust['score'] + $velocity['score'] + $engagement['score'] + $friction['score']));
+        $humanComments7d = 0;
+        if ($existing) {
+            $humanComments7d = ChannelWarmupLog::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->where('channel_type', ChannelWarmupLog::TYPE_SOCIAL)
+                ->where('channel_id', $existing->id)
+                ->where('action', ChannelWarmupLog::ACTION_HUMAN_COMMENT)
+                ->where('occurred_at', '>=', $now->copy()->subDays(7))
+                ->count();
+        }
+
+        if ($humanComments7d >= 5 && $engagement['score'] < 25) {
+            $engagement['score'] = min(25, (int) $engagement['score'] + 5);
+            $engagement['human_comments_7d'] = $humanComments7d;
+            $engagement['message'] .= " Boosted by {$humanComments7d} proof-of-human comments in 7d.";
+        } else {
+            $engagement['human_comments_7d'] = $humanComments7d;
+        }
+
+        $verificationDelta = 0;
+        $existingVerification = is_array($existing?->details['verification'] ?? null)
+            ? $existing->details['verification']
+            : null;
+        $verificationRecommendations = [];
+
+        if ($existing) {
+            if ($existing->verification_status === SocialAccountHealth::VERIFICATION_NOT_FOUND) {
+                $verificationDelta = -20;
+                $verificationRecommendations[] = [
+                    'check' => 'verification',
+                    'title' => 'Social profile not found via Treg',
+                    'summary' => 'Verify the profile URL/handle in Channel Hub — unverified or broken profiles hurt identity reputation.',
+                ];
+            } elseif ($existing->verification_status === SocialAccountHealth::VERIFICATION_VERIFIED && $existing->optimization_score !== null) {
+                if ((int) $existing->optimization_score < 60) {
+                    $verificationDelta = -8;
+                    foreach ((array) ($existingVerification['recommendations'] ?? []) as $rec) {
+                        if (is_array($rec)) {
+                            $verificationRecommendations[] = $rec;
+                        }
+                    }
+                } elseif ((int) $existing->optimization_score >= 80) {
+                    $verificationDelta = 5;
+                }
+            }
+        }
+
+        $score = max(0, min(100, $trust['score'] + $velocity['score'] + $engagement['score'] + $friction['score'] + $verificationDelta));
         $status = $this->determineStatus($score, $hasActiveCircuitBreaker, $probationActive);
 
         // Policy (Decision 5A): auto-enforce safe pacing on critical (<50) or active probation,
@@ -196,12 +242,12 @@ class SocialAccountHealthService
             );
         }
 
-        $recommendations = array_values(array_filter([
+        $recommendations = array_values(array_filter(array_merge([
             $trust['fix'] ?? null,
             $velocity['fix'] ?? null,
             $engagement['fix'] ?? null,
             $friction['fix'] ?? null,
-        ]));
+        ], $verificationRecommendations)));
 
         $details = [
             'trust' => $trust,
@@ -212,7 +258,12 @@ class SocialAccountHealthService
             'recommendations' => $recommendations,
             'circuit_broken' => $hasActiveCircuitBreaker,
             'campaigns_count' => $campaigns->count(),
+            'human_comments_7d' => $humanComments7d,
         ];
+
+        if ($existingVerification !== null) {
+            $details['verification'] = $existingVerification;
+        }
 
         $attributes = [
             'team_id' => $teamId,

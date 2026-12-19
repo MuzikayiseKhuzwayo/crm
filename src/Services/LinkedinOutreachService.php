@@ -910,6 +910,22 @@ class LinkedinOutreachService
                 'occurred_at' => $now,
             ]);
 
+            if ($eventAction === LinkedinOutreachEvent::ACTION_COMMENT_SENT) {
+                app(SocialWarmupService::class)->recordHumanEngagement(
+                    $platform,
+                    $accountKey,
+                    $recipient->team_id !== null ? (int) $recipient->team_id : ($campaign->team_id !== null ? (int) $campaign->team_id : null),
+                    [
+                        'source' => 'campaign_worker',
+                        'campaign_id' => $campaign->id,
+                        'recipient_id' => $recipient->id,
+                        'post_url' => $result['post_url'] ?? null,
+                        'comment_preview' => Str::limit((string) ($result['comment'] ?? $messagePreview), 160),
+                    ],
+                    $now
+                );
+            }
+
             if ($isConnect) {
                 $campaign->increment('connects_sent_count');
             } elseif (! $isEngagement) {

@@ -1271,7 +1271,7 @@ class TestSchema
             $table->unsignedInteger('warmup_start_limit')->default(5);
             $table->unsignedInteger('warmup_daily_increment')->default(5);
             $table->unsignedInteger('warmup_max_limit')->default(50);
-            $table->boolean('cross_warmup_enabled')->default(false);
+            $table->boolean('cross_warmup_enabled')->default(true);
             $table->unsignedInteger('cross_warmup_daily_target')->default(5);
             $table->unsignedInteger('cross_warmup_sent_today')->default(0);
             $table->date('cross_warmup_sent_date')->nullable();
@@ -1317,6 +1317,10 @@ class TestSchema
             $table->unsignedBigInteger('channel_identity_id')->nullable()->index();
             $table->string('platform', 16)->index();
             $table->string('account_key', 64)->default('default');
+            $table->string('profile_url', 512)->nullable();
+            $table->string('verification_status', 24)->default('unverified')->index();
+            $table->unsignedTinyInteger('optimization_score')->nullable();
+            $table->timestamp('verified_at')->nullable();
             $table->unsignedTinyInteger('score')->default(100);
             $table->string('status', 16)->default('healthy')->index();
             $table->string('mode', 16)->default('advisory');

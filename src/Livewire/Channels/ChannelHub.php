@@ -20,9 +20,11 @@ use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 use VentureDrake\LaravelCrm\Services\ChannelConnectorService;
 use VentureDrake\LaravelCrm\Services\ChannelHealthPlaybookService;
 use VentureDrake\LaravelCrm\Services\ChannelIdentityService;
+use VentureDrake\LaravelCrm\Services\ChannelVerificationService;
 use VentureDrake\LaravelCrm\Services\EmailCrossWarmupService;
 use VentureDrake\LaravelCrm\Services\EmailHistoryBackfillService;
 use VentureDrake\LaravelCrm\Services\SocialWarmupService;
+use VentureDrake\LaravelCrm\Services\Treg\TregClient;
 
 class ChannelHub extends Component
 {
@@ -40,6 +42,9 @@ class ChannelHub extends Component
     public string $activityDirection = 'all';
 
     public string $activitySearch = '';
+
+    /** @var array<int, string> */
+    public array $socialProfileUrls = [];
 
     /** @var array<int, string> */
     public array $classificationContexts = [];
@@ -206,6 +211,24 @@ class ChannelHub extends Component
         $social = SocialAccountHealth::findOrFail($socialHealthId);
         $result = $connectorService->enqueueSocialSync($social);
         $this->success($result['message']);
+    }
+
+    public function verifySocialChannel(int $socialHealthId, ChannelVerificationService $verificationService, bool $force = false): void
+    {
+        $this->authorize('create', EmailAccount::class);
+
+        $social = SocialAccountHealth::findOrFail($socialHealthId);
+        $input = isset($this->socialProfileUrls[$socialHealthId]) && trim((string) $this->socialProfileUrls[$socialHealthId]) !== ''
+            ? trim((string) $this->socialProfileUrls[$socialHealthId])
+            : null;
+
+        $result = $verificationService->verifyAndAuditSocialAccount($social, $input, $force);
+
+        if ($result['ok']) {
+            $this->success($result['message']);
+        } else {
+            $this->warning($result['message']);
+        }
     }
 
     public function toggleCrossWarmup(int $emailAccountId): void
@@ -398,10 +421,16 @@ class ChannelHub extends Component
         }
 
         $socialPlaybooks = [];
+        $warmupService = app(SocialWarmupService::class);
         foreach ($socials as $social) {
+            if (! array_key_exists($social->id, $this->socialProfileUrls)) {
+                $this->socialProfileUrls[$social->id] = (string) ($social->profile_url ?: '');
+            }
             $socialPlaybooks[$social->id] = [
                 'social' => $social,
                 'stage_policy' => SocialWarmupService::stagePolicy((int) ($social->warmup_stage ?: 1)),
+                'warmup_progress' => $warmupService->warmupProgress($social),
+                'verification' => is_array($social->details['verification'] ?? null) ? $social->details['verification'] : null,
                 'items' => $playbookService->socialPlaybook($social),
             ];
         }
@@ -451,6 +480,8 @@ class ChannelHub extends Component
             'socialPlaybooks' => $socialPlaybooks,
             'warmupLogs' => $warmupLogs,
             'discoverySummary' => $discoverySummary,
+            'tregConfigured' => app(TregClient::class)->isConfigured(),
+            'emailWarmupSeedPoolCount' => count((array) config('laravel-crm.email_warmup_seed_pool', [])),
             'activities' => $this->activeTab === 'activity' ? $this->recentActivities($teamId) : collect(),
         ]);
     }

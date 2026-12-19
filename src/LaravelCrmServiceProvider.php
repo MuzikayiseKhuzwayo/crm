@@ -1399,20 +1399,13 @@ class LaravelCrmServiceProvider extends ServiceProvider
 
                 $schedule->command('laravelcrm:channel-warmup-tick')
                     ->name('laravelCrmChannelWarmupTick')
-                    ->daily()
+                    ->everySixHours()
                     ->withoutOverlapping();
 
                 if (config('laravel-crm.opportunities.auto_discover_enabled', true)) {
                     $schedule->command('laravelcrm:discover-opportunities')
                         ->name('laravelCrmDiscoverOpportunities')
                         ->everyTwoHours()
-                        ->withoutOverlapping();
-                }
-
-                if (config('laravel-crm.email_peer_warmup_enabled', false)) {
-                    $schedule->command('laravelcrm:email-warmup-tick')
-                        ->name('laravelCrmEmailWarmupTick')
-                        ->hourly()
                         ->withoutOverlapping();
                 }
 

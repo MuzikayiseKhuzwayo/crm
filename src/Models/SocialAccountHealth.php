@@ -24,6 +24,14 @@ class SocialAccountHealth extends Model
 
     public const CHECK_FAIL = 'fail';
 
+    public const VERIFICATION_UNVERIFIED = 'unverified';
+
+    public const VERIFICATION_VERIFIED = 'verified';
+
+    public const VERIFICATION_NOT_FOUND = 'not_found';
+
+    public const VERIFICATION_FAILED = 'failed';
+
     protected $guarded = ['id'];
 
     protected $casts = [
@@ -44,6 +52,8 @@ class SocialAccountHealth extends Model
         'checked_at' => 'datetime',
         'discovery_sweep_requested_at' => 'datetime',
         'last_discovery_sweep_at' => 'datetime',
+        'optimization_score' => 'integer',
+        'verified_at' => 'datetime',
     ];
 
     public function getTable()

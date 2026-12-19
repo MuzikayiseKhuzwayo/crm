@@ -208,7 +208,26 @@ class OpportunitiesIndex extends Component
             'acted_at' => now(),
         ]);
 
-        $this->success('Marked as engaged.');
+        $platform = \VentureDrake\LaravelCrm\Services\SocialWarmupService::normalizePlatform((string) ($opp->platform ?: 'linkedin'));
+        $teamId = $opp->team_id !== null ? (int) $opp->team_id : null;
+        $accountKey = \VentureDrake\LaravelCrm\Models\SocialAccountHealth::withoutGlobalScopes()
+            ->where('platform', $platform)
+            ->when($teamId !== null, fn ($q) => $q->where('team_id', $teamId), fn ($q) => $q->whereNull('team_id'))
+            ->value('account_key') ?: 'default';
+
+        app(\VentureDrake\LaravelCrm\Services\SocialWarmupService::class)->recordHumanEngagement(
+            $platform,
+            (string) $accountKey,
+            $teamId,
+            [
+                'source' => 'opportunity',
+                'opportunity_id' => $opp->id,
+                'post_url' => $opp->source_url,
+                'comment_preview' => \Illuminate\Support\Str::limit((string) ($this->editableDrafts[$opportunityId] ?? $opp->ai_draft ?? ''), 160),
+            ]
+        );
+
+        $this->success('Marked as engaged & logged as proof-of-human warmup.');
     }
 
     public function dismiss(int $opportunityId): void

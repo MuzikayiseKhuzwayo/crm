@@ -21,6 +21,10 @@ class ChannelWarmupLog extends Model
 
     public const ACTION_AUTO_ENFORCE = 'auto_enforce';
 
+    public const ACTION_HUMAN_COMMENT = 'human_comment';
+
+    public const ACTION_TREG_VERIFY = 'treg_verify';
+
     protected $guarded = ['id'];
 
     protected $casts = [
