@@ -12,4 +12,11 @@ class ChannelController extends Controller
 
         return view('laravel-crm::channels.index');
     }
+
+    public function discovery()
+    {
+        $this->authorize('viewAny', EmailAccount::class);
+
+        return view('laravel-crm::channels.discovery');
+    }
 }

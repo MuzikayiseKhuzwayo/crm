@@ -64,15 +64,62 @@
         @endforelse
     </div>
 
+    {{-- 1-Click Touchpoint Discovery Banner --}}
+    <div class="rounded-box border border-base-300 bg-base-100 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4" data-slot="touchpoint-discovery-card">
+        <div class="space-y-1 min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+                <h2 class="text-sm font-semibold">Touchpoint Discovery &amp; Multi-Venture Triage</h2>
+                @if(($discoverySummary['pending_triage'] ?? 0) > 0)
+                    <span class="badge badge-xs badge-primary text-white tabular-nums">
+                        {{ $discoverySummary['pending_triage'] }} pending triage
+                    </span>
+                @else
+                    <span class="badge badge-xs badge-ghost">Queue clear</span>
+                @endif
+                @if(! empty($discoverySummary['last_sweep_requested_at']))
+                    <span class="text-xs text-base-content/60 tabular-nums">
+                        Last sweep requested {{ \Carbon\Carbon::parse($discoverySummary['last_sweep_requested_at'])->diffForHumans() }}
+                    </span>
+                @endif
+            </div>
+            <p class="text-xs text-base-content/70">
+                Scan Email IMAP and signal the Companion extension to index LinkedIn inbox threads and connections into the AI triage queue without polluting your CRM pipeline.
+            </p>
+            <div class="flex flex-wrap items-center gap-3 text-xs text-base-content/70 tabular-nums pt-0.5">
+                <span><strong>{{ $discoverySummary['promoted_lead'] ?? 0 }}</strong> promoted leads</span>
+                <span>·</span>
+                <span><strong>{{ $discoverySummary['saved_contact'] ?? 0 }}</strong> saved contacts</span>
+                <span>·</span>
+                <span><strong>{{ $discoverySummary['ignored'] ?? 0 }}</strong> shielded</span>
+            </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <x-mary-button
+                label="Scan My Touchpoints"
+                icon="o-magnifying-glass"
+                wire:click="startTouchpointSweep"
+                spinner="startTouchpointSweep"
+                class="btn-primary text-white btn-sm"
+            />
+            <x-mary-button
+                label="Triage Queue"
+                icon="o-inbox-stack"
+                link="{{ route('laravel-crm.channels.discovery') }}"
+                class="btn-outline btn-sm"
+            />
+        </div>
+    </div>
+
     {{-- Primary Channel Hub Tabs --}}
     <div class="flex flex-wrap items-center gap-2 border-b border-base-300 pb-3" role="tablist" aria-label="Channel hub sections">
         @php
             $tabs = [
                 'health' => 'Channel Health & Diagnostics',
+                'discovery' => 'Discovery & Triage',
                 'accounts' => 'Accounts & Connectors',
                 'warmup' => 'Warmup & Health Builders',
                 'activity' => 'Channel Activity & Sync',
-                'identity' => 'Portable Identity Proof',
+                'identity' => 'Ventures & Identity Proof',
             ];
         @endphp
         @foreach($tabs as $tabKey => $tabLabel)
@@ -96,6 +143,11 @@
     {{-- Tab: Channel Health & Diagnostics --}}
     @if($activeTab === 'health')
         <livewire:crm-channel-health-panel />
+    @endif
+
+    {{-- Tab: Discovery & Triage --}}
+    @if($activeTab === 'discovery')
+        <livewire:crm-discovery-triage-queue />
     @endif
 
     {{-- Tab: Accounts & Connectors --}}
@@ -402,50 +454,115 @@
         </x-mary-card>
     @endif
 
-    {{-- Tab: Portable Identity Proof --}}
+    {{-- Tab: Ventures & Portable Identity Proof --}}
     @if($activeTab === 'identity')
-        <x-mary-card shadow title="Portable Identity & Verifiable Reputation Proofs" subtitle="Publish an HMAC-SHA256 signed reputation card & JSON manifest for any brand identity (contains verified domains and channel tiers only — zero private PII or incident logs).">
-            <div class="space-y-4">
-                @forelse($identities as $identity)
-                    <div class="rounded-box border border-base-300 p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
-                        <div class="space-y-1 min-w-0">
-                            <div class="flex flex-wrap items-center gap-2">
-                                <span class="font-semibold">{{ $identity->name }}</span>
-                                <span class="font-mono text-xs text-base-content/60">{{ $identity->slug }}</span>
-                                <span class="badge badge-xs badge-outline tabular-nums">{{ $identity->composite_score }}/100 · {{ strtoupper($identity->reputation_tier) }}</span>
-                            </div>
-                            @if($identity->public_proof_enabled)
-                                <div class="text-xs space-x-3">
-                                    <a href="{{ route('laravel-crm.identity-proof.show', ['slug' => $identity->slug]) }}" target="_blank" class="link link-primary">
-                                        Public Reputation Card
-                                    </a>
-                                    <a href="{{ route('laravel-crm.identity-proof.json', ['slug' => $identity->slug]) }}" target="_blank" class="link link-primary font-mono">
-                                        Signed JSON Manifest
-                                    </a>
-                                </div>
-                            @else
-                                <div class="text-xs text-base-content/60">Public proof is currently disabled (returns HTTP 404).</div>
-                            @endif
-                        </div>
-                        <div class="flex flex-wrap items-center gap-2 shrink-0">
-                            <x-mary-button
-                                label="{{ $identity->public_proof_enabled ? 'Disable Public Proof' : 'Enable Public Proof' }}"
-                                wire:click="togglePublicProof({{ $identity->id }})"
-                                class="btn-xs {{ $identity->public_proof_enabled ? 'btn-outline btn-error' : 'btn-primary text-white' }}"
+        <div class="space-y-6">
+            <x-mary-card shadow title="Venture AI Classification Context" subtitle="Define each venture or brand identity so the AI triage classifier routes discovered prospects to the right pipeline and label (e.g., Alchemy vs. Dubstrata).">
+                <x-slot:menu>
+                    <x-mary-button
+                        label="{{ $showAddVentureForm ? 'Close Form' : 'Add Venture / Identity' }}"
+                        icon="{{ $showAddVentureForm ? 'o-x-mark' : 'o-plus' }}"
+                        wire:click="toggleAddVentureForm"
+                        class="btn-outline btn-xs"
+                    />
+                </x-slot:menu>
+
+                @if($showAddVentureForm)
+                    <form wire:submit="createVentureIdentity" class="rounded-box border border-base-300 bg-base-200/30 p-4 mb-4 space-y-3">
+                        <div class="grid md:grid-cols-2 gap-3">
+                            <x-mary-input
+                                wire:model="newVentureName"
+                                label="Venture / Brand Name"
+                                placeholder="e.g., Dubstrata"
+                                required
                             />
-                            @if($identity->public_proof_enabled)
-                                <x-mary-button
-                                    label="Rotate Signing Key"
-                                    wire:click="rotateProofSecret({{ $identity->id }})"
-                                    class="btn-xs btn-outline"
-                                />
-                            @endif
+                            <x-mary-textarea
+                                wire:model="newVentureContext"
+                                label="AI Classification Context"
+                                placeholder="e.g., Quantitative trading, algorithmic backtesting, institutional partners, Dubstrata Pty Ltd"
+                                rows="2"
+                            />
                         </div>
-                    </div>
-                @empty
-                    <p class="text-sm text-base-content/60">No identities available yet.</p>
-                @endforelse
-            </div>
-        </x-mary-card>
+                        <div class="flex justify-end">
+                            <x-mary-button
+                                label="Save Venture Identity"
+                                type="submit"
+                                spinner="createVentureIdentity"
+                                class="btn-primary text-white btn-xs"
+                            />
+                        </div>
+                    </form>
+                @endif
+
+                <div class="space-y-4">
+                    @forelse($identities as $identity)
+                        <div class="rounded-box border border-base-300 p-4 space-y-3">
+                            <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                                <div class="space-y-1 min-w-0">
+                                    <div class="flex flex-wrap items-center gap-2">
+                                        <span class="font-semibold">{{ $identity->name }}</span>
+                                        <span class="font-mono text-xs text-base-content/60">{{ $identity->slug }}</span>
+                                        <span class="badge badge-xs badge-outline tabular-nums">{{ $identity->composite_score }}/100 · {{ strtoupper($identity->reputation_tier) }}</span>
+                                    </div>
+                                    @if($identity->public_proof_enabled)
+                                        <div class="text-xs space-x-3">
+                                            <a href="{{ route('laravel-crm.identity-proof.show', ['slug' => $identity->slug]) }}" target="_blank" class="link link-primary">
+                                                Public Reputation Card
+                                            </a>
+                                            <a href="{{ route('laravel-crm.identity-proof.json', ['slug' => $identity->slug]) }}" target="_blank" class="link link-primary font-mono">
+                                                Signed JSON Manifest
+                                            </a>
+                                        </div>
+                                    @else
+                                        <div class="text-xs text-base-content/60">Public proof is currently disabled (returns HTTP 404).</div>
+                                    @endif
+                                </div>
+                                <div class="flex flex-wrap items-center gap-2 shrink-0">
+                                    <x-mary-button
+                                        label="{{ $identity->public_proof_enabled ? 'Disable Public Proof' : 'Enable Public Proof' }}"
+                                        wire:click="togglePublicProof({{ $identity->id }})"
+                                        class="btn-xs {{ $identity->public_proof_enabled ? 'btn-outline btn-error' : 'btn-primary text-white' }}"
+                                    />
+                                    @if($identity->public_proof_enabled)
+                                        <x-mary-button
+                                            label="Rotate Signing Key"
+                                            wire:click="rotateProofSecret({{ $identity->id }})"
+                                            class="btn-xs btn-outline"
+                                        />
+                                    @endif
+                                </div>
+                            </div>
+
+                            <div class="border-t border-base-300 pt-3 flex flex-col md:flex-row md:items-end gap-3">
+                                <div class="flex-1">
+                                    <label for="venture-context-{{ $identity->id }}" class="block text-xs font-medium text-base-content/80 mb-1">
+                                        AI Classification Context for {{ $identity->name }}
+                                    </label>
+                                    <textarea
+                                        id="venture-context-{{ $identity->id }}"
+                                        wire:model="classificationContexts.{{ $identity->id }}"
+                                        rows="2"
+                                        placeholder="Describe target buyers, topics, and keywords for {{ $identity->name }}..."
+                                        class="textarea textarea-bordered textarea-sm w-full text-xs"
+                                    ></textarea>
+                                </div>
+                                <div class="shrink-0">
+                                    <x-mary-button
+                                        label="Save Context"
+                                        icon="o-check"
+                                        aria-label="Save AI classification context for {{ $identity->name }}"
+                                        wire:click="saveClassificationContext({{ $identity->id }})"
+                                        spinner="saveClassificationContext({{ $identity->id }})"
+                                        class="btn-outline btn-xs"
+                                    />
+                                </div>
+                            </div>
+                        </div>
+                    @empty
+                        <p class="text-sm text-base-content/60">No identities available yet. Click <strong>Add Venture / Identity</strong> above to create one.</p>
+                    @endforelse
+                </div>
+            </x-mary-card>
+        </div>
     @endif
 </div>

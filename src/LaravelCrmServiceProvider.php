@@ -143,6 +143,7 @@ use VentureDrake\LaravelCrm\Livewire\BusinessDevelopment\HandoffGateModal;
 use VentureDrake\LaravelCrm\Livewire\Calls\CallItem;
 use VentureDrake\LaravelCrm\Livewire\Calls\CallRelated;
 use VentureDrake\LaravelCrm\Livewire\Channels\ChannelHub;
+use VentureDrake\LaravelCrm\Livewire\Channels\DiscoveryTriageQueue;
 use VentureDrake\LaravelCrm\Livewire\Chat\ChatIndex;
 use VentureDrake\LaravelCrm\Livewire\Chat\ChatShow;
 use VentureDrake\LaravelCrm\Livewire\Dashboard;
@@ -1153,6 +1154,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
         // Email Marketing
         Livewire::component('crm-email-account-index', EmailAccountIndex::class);
         Livewire::component('crm-channel-hub', ChannelHub::class);
+        Livewire::component('crm-discovery-triage-queue', DiscoveryTriageQueue::class);
         Livewire::component('crm-email-domain-health-panel', EmailDomainHealthPanel::class);
         Livewire::component('crm-channel-health-panel', EmailDomainHealthPanel::class);
         Livewire::component('crm-email-campaign-index', EmailCampaignIndex::class);

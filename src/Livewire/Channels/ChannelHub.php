@@ -4,20 +4,24 @@ namespace VentureDrake\LaravelCrm\Livewire\Channels;
 
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Str;
 use Livewire\Attributes\Url;
 use Livewire\Component;
 use Mary\Traits\Toast;
+use VentureDrake\LaravelCrm\Jobs\ClassifyOutreachCandidatesJob;
 use VentureDrake\LaravelCrm\Models\ChannelIdentity;
 use VentureDrake\LaravelCrm\Models\ChannelWarmupLog;
 use VentureDrake\LaravelCrm\Models\EmailAccount;
 use VentureDrake\LaravelCrm\Models\EmailDomainHealth;
 use VentureDrake\LaravelCrm\Models\OutreachActivity;
+use VentureDrake\LaravelCrm\Models\OutreachContactCandidate;
 use VentureDrake\LaravelCrm\Models\SocialAccountHealth;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 use VentureDrake\LaravelCrm\Services\ChannelConnectorService;
 use VentureDrake\LaravelCrm\Services\ChannelHealthPlaybookService;
 use VentureDrake\LaravelCrm\Services\ChannelIdentityService;
 use VentureDrake\LaravelCrm\Services\EmailCrossWarmupService;
+use VentureDrake\LaravelCrm\Services\EmailHistoryBackfillService;
 use VentureDrake\LaravelCrm\Services\SocialWarmupService;
 
 class ChannelHub extends Component
@@ -37,6 +41,15 @@ class ChannelHub extends Component
 
     public string $activitySearch = '';
 
+    /** @var array<int, string> */
+    public array $classificationContexts = [];
+
+    public bool $showAddVentureForm = false;
+
+    public string $newVentureName = '';
+
+    public string $newVentureContext = '';
+
     public function mount(ChannelIdentityService $identityService): void
     {
         $teamId = $this->currentTeamId();
@@ -51,9 +64,112 @@ class ChannelHub extends Component
 
     public function setTab(string $tab): void
     {
-        if (in_array($tab, ['health', 'accounts', 'warmup', 'activity', 'identity'], true)) {
+        if (in_array($tab, ['health', 'discovery', 'accounts', 'warmup', 'activity', 'identity'], true)) {
             $this->activeTab = $tab;
         }
+    }
+
+    public function toggleAddVentureForm(): void
+    {
+        $this->showAddVentureForm = ! $this->showAddVentureForm;
+    }
+
+    public function saveClassificationContext(int $identityId): void
+    {
+        $identity = ChannelIdentity::findOrFail($identityId);
+        $this->authorize('update', $identity);
+
+        $context = trim((string) ($this->classificationContexts[$identityId] ?? ''));
+        $metadata = is_array($identity->metadata) ? $identity->metadata : [];
+
+        if ($context !== '') {
+            $metadata['classification_context'] = mb_substr($context, 0, 1000, 'UTF-8');
+        } else {
+            unset($metadata['classification_context']);
+        }
+
+        $identity->update([
+            'metadata' => $metadata !== [] ? $metadata : null,
+        ]);
+
+        $this->classificationContexts[$identityId] = $metadata['classification_context'] ?? '';
+        $this->success("Saved AI classification context for {$identity->name}.");
+    }
+
+    public function createVentureIdentity(): void
+    {
+        $this->authorize('create', ChannelIdentity::class);
+
+        $validated = $this->validate([
+            'newVentureName' => ['required', 'string', 'max:120'],
+            'newVentureContext' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $teamId = $this->currentTeamId();
+        $name = trim((string) $validated['newVentureName']);
+        $slug = ChannelIdentity::normalizeSlug($name);
+        $context = trim((string) ($validated['newVentureContext'] ?? ''));
+
+        $existing = ChannelIdentity::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->when($teamId !== null, fn ($q) => $q->where('team_id', $teamId), fn ($q) => $q->whereNull('team_id'))
+            ->where('slug', $slug)
+            ->first();
+
+        if ($existing) {
+            $metadata = is_array($existing->metadata) ? $existing->metadata : [];
+            if ($context !== '') {
+                $metadata['classification_context'] = $context;
+            }
+            $existing->update([
+                'name' => $name,
+                'metadata' => $metadata !== [] ? $metadata : null,
+            ]);
+            $this->classificationContexts[$existing->id] = $metadata['classification_context'] ?? '';
+            $this->success("Updated venture identity {$existing->name}.");
+        } else {
+            $created = ChannelIdentity::create([
+                'external_id' => (string) Str::uuid(),
+                'team_id' => $teamId,
+                'name' => $name,
+                'slug' => $slug,
+                'metadata' => $context !== '' ? ['classification_context' => $context] : null,
+            ]);
+            $this->classificationContexts[$created->id] = $context;
+            $this->success("Created venture identity {$created->name}.");
+        }
+
+        $this->newVentureName = '';
+        $this->newVentureContext = '';
+        $this->showAddVentureForm = false;
+    }
+
+    public function startTouchpointSweep(EmailHistoryBackfillService $emailBackfillService): void
+    {
+        $this->authorize('create', EmailAccount::class);
+
+        $teamId = $this->currentTeamId();
+        $now = now();
+
+        $signaled = SocialAccountHealth::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->when($teamId !== null, fn ($q) => $q->where('team_id', $teamId), fn ($q) => $q->whereNull('team_id'))
+            ->update(['discovery_sweep_requested_at' => $now]);
+
+        $emailSummary = $emailBackfillService->backfill([
+            'team_id' => $teamId,
+            'since' => '90d',
+            'limit' => 200,
+            'discover_unmatched' => true,
+        ]);
+
+        if (($emailSummary['discovered'] ?? 0) > 0) {
+            ClassifyOutreachCandidatesJob::dispatch($teamId);
+        }
+
+        $this->success(sprintf(
+            'Touchpoint sweep started: %d social account(s) signaled, %d email contact(s) discovered.',
+            $signaled,
+            (int) ($emailSummary['discovered'] ?? 0)
+        ));
     }
 
     public function selectIdentity(?int $identityId): void
@@ -297,12 +413,44 @@ class ChannelHub extends Component
             ->limit(20)
             ->get();
 
+        foreach ($identities as $identity) {
+            if (! array_key_exists($identity->id, $this->classificationContexts)) {
+                $meta = is_array($identity->metadata) ? $identity->metadata : [];
+                $this->classificationContexts[$identity->id] = is_string($meta['classification_context'] ?? null)
+                    ? $meta['classification_context']
+                    : '';
+            }
+        }
+
+        $discoveryBase = OutreachContactCandidate::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->when($teamId !== null, fn ($q) => $q->where('team_id', $teamId), fn ($q) => $q->whereNull('team_id'));
+
+        $discoveryRaw = (clone $discoveryBase)
+            ->selectRaw('status, COUNT(*) as aggregate_count')
+            ->groupBy('status')
+            ->pluck('aggregate_count', 'status')
+            ->all();
+
+        $lastSweepRequestedAt = SocialAccountHealth::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->when($teamId !== null, fn ($q) => $q->where('team_id', $teamId), fn ($q) => $q->whereNull('team_id'))
+            ->whereNotNull('discovery_sweep_requested_at')
+            ->max('discovery_sweep_requested_at');
+
+        $discoverySummary = [
+            'pending_triage' => (int) ($discoveryRaw[OutreachContactCandidate::STATUS_PENDING_TRIAGE] ?? 0),
+            'promoted_lead' => (int) ($discoveryRaw[OutreachContactCandidate::STATUS_PROMOTED_LEAD] ?? 0),
+            'saved_contact' => (int) ($discoveryRaw[OutreachContactCandidate::STATUS_SAVED_CONTACT] ?? 0),
+            'ignored' => (int) ($discoveryRaw[OutreachContactCandidate::STATUS_IGNORED] ?? 0),
+            'last_sweep_requested_at' => $lastSweepRequestedAt,
+        ];
+
         return view('laravel-crm::livewire.channels.channel-hub', [
             'identities' => $identities,
             'connectors' => $connectors,
             'dnsSnippetsByDomain' => $dnsSnippetsByDomain,
             'socialPlaybooks' => $socialPlaybooks,
             'warmupLogs' => $warmupLogs,
+            'discoverySummary' => $discoverySummary,
             'activities' => $this->activeTab === 'activity' ? $this->recentActivities($teamId) : collect(),
         ]);
     }

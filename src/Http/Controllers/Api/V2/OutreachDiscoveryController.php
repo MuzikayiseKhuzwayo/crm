@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
+use VentureDrake\LaravelCrm\Jobs\ClassifyOutreachCandidatesJob;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\OutreachActivity;
 use VentureDrake\LaravelCrm\Models\OutreachContactCandidate;
@@ -74,6 +75,10 @@ class OutreachDiscoveryController extends ApiController
             $discoverySource,
             $validated['contacts']
         );
+
+        if (($counts['created'] ?? 0) > 0 || ($counts['updated'] ?? 0) > 0) {
+            ClassifyOutreachCandidatesJob::dispatch($teamId);
+        }
 
         return response()->json([
             'data' => $counts,

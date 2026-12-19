@@ -35,6 +35,10 @@ Route::group(['prefix' => 'channels', 'middleware' => 'auth.laravel-crm'], funct
     Route::get('', 'VentureDrake\LaravelCrm\Http\Controllers\ChannelController@index')
         ->name('laravel-crm.channels.index')
         ->middleware(['can:viewAny,VentureDrake\LaravelCrm\Models\EmailAccount']);
+
+    Route::get('discovery', 'VentureDrake\LaravelCrm\Http\Controllers\ChannelController@discovery')
+        ->name('laravel-crm.channels.discovery')
+        ->middleware(['can:viewAny,VentureDrake\LaravelCrm\Models\EmailAccount']);
 });
 
 Route::group(['prefix' => 'email-accounts', 'middleware' => 'auth.laravel-crm'], function () {
