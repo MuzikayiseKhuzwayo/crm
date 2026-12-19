@@ -17,6 +17,7 @@ use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OrganizationController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachAnalyticsController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachAssetController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachBackfillController;
+use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachDiscoveryController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachIngestController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachPostController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OutreachReplyDraftController;
@@ -175,6 +176,16 @@ Route::middleware(['auth:sanctum', 'crm-api', 'laravel-crm.api.team'])->group(fu
         ->name('laravel-crm.api.v2.outreach.backfill.seed');
     Route::post('outreach/backfill/{cursor}/fail', [OutreachBackfillController::class, 'fail'])
         ->name('laravel-crm.api.v2.outreach.backfill.fail');
+
+    // Touchpoint Discovery & Candidate Triage APIs
+    Route::post('outreach/discovery/ingest', [OutreachDiscoveryController::class, 'ingest'])
+        ->name('laravel-crm.api.v2.outreach.discovery.ingest');
+    Route::post('outreach/discovery/start-sweep', [OutreachDiscoveryController::class, 'startSweep'])
+        ->name('laravel-crm.api.v2.outreach.discovery.start_sweep');
+    Route::get('outreach/discovery/status', [OutreachDiscoveryController::class, 'status'])
+        ->name('laravel-crm.api.v2.outreach.discovery.status');
+    Route::post('outreach/discovery/candidates/{candidate}/triage', [OutreachDiscoveryController::class, 'triage'])
+        ->name('laravel-crm.api.v2.outreach.discovery.candidates.triage');
     Route::post('outreach/circuit-breaker/reset', [LinkedinOutreachController::class, 'resetCircuitBreaker'])
         ->name('laravel-crm.api.v2.outreach.circuit_breaker.reset');
     Route::post('outreach/limits', [LinkedinOutreachController::class, 'updateLimits'])

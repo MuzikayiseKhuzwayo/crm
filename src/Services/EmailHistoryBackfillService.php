@@ -13,6 +13,7 @@ use VentureDrake\LaravelCrm\Models\EmailAccount;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\Organization;
 use VentureDrake\LaravelCrm\Models\OutreachActivity;
+use VentureDrake\LaravelCrm\Models\OutreachContactCandidate;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 use VentureDrake\LaravelCrm\Services\Imap\ImapClientInterface;
@@ -50,12 +51,16 @@ class EmailHistoryBackfillService
 
     private ?Closure $imapClientFactory;
 
+    private ?DiscoveryIngestService $discoveryIngestService;
+
     public function __construct(
         ?OutreachActivityService $activityService = null,
-        ?Closure $imapClientFactory = null
+        ?Closure $imapClientFactory = null,
+        ?DiscoveryIngestService $discoveryIngestService = null
     ) {
         $this->activityService = $activityService ?? app(OutreachActivityService::class);
         $this->imapClientFactory = $imapClientFactory;
+        $this->discoveryIngestService = $discoveryIngestService;
     }
 
     /**
@@ -68,7 +73,8 @@ class EmailHistoryBackfillService
      *     folders?: array<int, string>|string|null,
      *     limit?: int,
      *     dry_run?: bool,
-     *     team_id?: int|null
+     *     team_id?: int|null,
+     *     discover_unmatched?: bool
      * }  $options
      * @return array{
      *     accounts_processed: int,
@@ -77,6 +83,7 @@ class EmailHistoryBackfillService
      *     upgraded: int,
      *     deduplicated: int,
      *     unmatched: int,
+     *     discovered: int,
      *     skipped: int,
      *     errors: array<int, string>
      * }
@@ -90,6 +97,7 @@ class EmailHistoryBackfillService
             'upgraded' => 0,
             'deduplicated' => 0,
             'unmatched' => 0,
+            'discovered' => 0,
             'skipped' => 0,
             'errors' => [],
         ];
@@ -98,6 +106,7 @@ class EmailHistoryBackfillService
         $folders = $this->normalizeFolders($options['folders'] ?? ['INBOX', 'Sent']);
         $limit = max(1, (int) ($options['limit'] ?? 200));
         $dryRun = (bool) ($options['dry_run'] ?? false);
+        $discoverUnmatched = (bool) ($options['discover_unmatched'] ?? false);
         $accountFilter = $options['account'] ?? null;
         $teamId = isset($options['team_id']) ? (int) $options['team_id'] : null;
 
@@ -138,7 +147,7 @@ class EmailHistoryBackfillService
                             continue;
                         }
 
-                        $outcome = $this->ingestParsedMessage($parsed, $mailbox, $dryRun);
+                        $outcome = $this->ingestParsedMessage($parsed, $mailbox, $dryRun, $discoverUnmatched);
                         if (isset($summary[$outcome])) {
                             $summary[$outcome]++;
                         }
@@ -197,6 +206,18 @@ class EmailHistoryBackfillService
         $inReplyTo = $this->normalizeHeaderValue($headers['in-reply-to'] ?? null);
         $references = $this->normalizeHeaderValue($headers['references'] ?? null);
         $isWarmupHeader = trim((string) ($headers['x-crm-warmup'] ?? '')) !== '';
+        $hasListUnsubscribe = trim((string) ($headers['list-unsubscribe'] ?? '')) !== '';
+        $autoSubmitted = strtolower(trim((string) ($headers['auto-submitted'] ?? '')));
+        $precedence = strtolower(trim((string) ($headers['precedence'] ?? '')));
+        $isAutomatedHeader = ($autoSubmitted !== '' && $autoSubmitted !== 'no')
+            || in_array($precedence, ['bulk', 'list', 'junk', 'auto_reply'], true);
+
+        $addressNames = [];
+        foreach (array_merge($fromParsed, $toParsed, $ccParsed) as $addrItem) {
+            if (! empty($addrItem['email']) && ! empty($addrItem['name'])) {
+                $addressNames[strtolower((string) $addrItem['email'])] = (string) $addrItem['name'];
+            }
+        }
 
         $occurredAt = $this->parseRfc5322Date($headers['date'] ?? null);
 
@@ -213,9 +234,12 @@ class EmailHistoryBackfillService
             'in_reply_to' => $inReplyTo,
             'references' => $references,
             'is_warmup' => $isWarmupHeader,
+            'has_list_unsubscribe' => $hasListUnsubscribe,
+            'is_automated' => $isAutomatedHeader,
             'subject' => trim($subject),
             'from_email' => $fromParsed[0]['email'] ?? null,
             'from_name' => $fromParsed[0]['name'] ?? null,
+            'address_names' => $addressNames,
             'to' => array_values(array_unique(array_filter(array_column($toParsed, 'email')))),
             'cc' => array_values(array_unique(array_filter(array_column($ccParsed, 'email')))),
             'occurred_at' => $occurredAt,
@@ -280,7 +304,7 @@ class EmailHistoryBackfillService
      * @param  array<string, mixed>  $parsed
      * @param  array<string, mixed>  $mailbox
      */
-    protected function ingestParsedMessage(array $parsed, array $mailbox, bool $dryRun): string
+    protected function ingestParsedMessage(array $parsed, array $mailbox, bool $dryRun, bool $discoverUnmatched = false): string
     {
         if (! empty($parsed['is_warmup']) || $this->isKnownWarmupMessage($parsed)) {
             return 'skipped';
@@ -309,7 +333,11 @@ class EmailHistoryBackfillService
         $match = $this->matchCounterparties($teamId, $counterparties, $ownDomain);
 
         if (! $match['lead'] && ! $match['person']) {
-            return 'unmatched';
+            if (! $discoverUnmatched) {
+                return 'unmatched';
+            }
+
+            return $this->discoverUnmatchedCounterparties($parsed, $mailbox, $counterparties, $isOutbound, $fromEmail, $dryRun);
         }
 
         $activityType = $isOutbound
@@ -357,6 +385,89 @@ class EmailHistoryBackfillService
         ]);
 
         return $res['status'];
+    }
+
+    /**
+     * Route unmatched, non-automated email counterparties into DiscoveryIngestService.
+     *
+     * @param  array<string, mixed>  $parsed
+     * @param  array<string, mixed>  $mailbox
+     * @param  array<int, string>  $counterparties
+     */
+    protected function discoverUnmatchedCounterparties(
+        array $parsed,
+        array $mailbox,
+        array $counterparties,
+        bool $isOutbound,
+        ?string $fromEmail,
+        bool $dryRun
+    ): string {
+        if (! empty($parsed['has_list_unsubscribe']) || ! empty($parsed['is_automated'])) {
+            return 'skipped';
+        }
+
+        $discoveryService = $this->discoveryIngestService ??= app(DiscoveryIngestService::class);
+        $ownEmail = strtolower(trim((string) ($mailbox['email'] ?? $mailbox['username'] ?? '')));
+
+        $targetEmails = $isOutbound
+            ? array_values(array_filter(array_map('strtolower', $parsed['to'] ?? []), static fn (string $addr): bool => $addr !== '' && $addr !== $ownEmail))
+            : ($fromEmail !== null && $fromEmail !== $ownEmail ? [$fromEmail] : [$counterparties[0]]);
+
+        if ($targetEmails === []) {
+            $targetEmails = [$counterparties[0]];
+        }
+
+        $direction = $isOutbound ? OutreachActivity::DIRECTION_OUTBOUND : OutreachActivity::DIRECTION_INBOUND;
+        $body = $parsed['body'] !== '' ? $parsed['body'] : ($parsed['subject'] !== '' ? $parsed['subject'] : '(No body)');
+        $occurredAt = ($parsed['occurred_at'] ?? now()->utc())->toIso8601String();
+        $addressNames = is_array($parsed['address_names'] ?? null) ? $parsed['address_names'] : [];
+
+        $contacts = [];
+        foreach ($targetEmails as $email) {
+            $displayName = $addressNames[$email] ?? (! $isOutbound ? ($parsed['from_name'] ?? null) : null);
+            $contacts[] = [
+                'email' => $email,
+                'display_name' => $displayName,
+                'has_list_unsubscribe' => (bool) ($parsed['has_list_unsubscribe'] ?? false),
+                'is_automated' => (bool) ($parsed['is_automated'] ?? false),
+                'last_interaction_at' => $occurredAt,
+                'sample_messages' => [[
+                    'direction' => $direction,
+                    'body' => mb_substr($body, 0, 2000, 'UTF-8'),
+                    'subject' => $parsed['subject'] !== '' ? $parsed['subject'] : null,
+                    'message_id' => $parsed['message_id'] ?? null,
+                    'occurred_at' => $occurredAt,
+                ]],
+            ];
+        }
+
+        if ($dryRun) {
+            foreach ($contacts as $contact) {
+                if (! $discoveryService->isNoiseContact($contact, $contact['email'])) {
+                    return 'discovered';
+                }
+            }
+
+            return 'skipped';
+        }
+
+        $res = $discoveryService->ingestContacts(
+            $mailbox['team_id'] ?? null,
+            OutreachActivity::PLATFORM_EMAIL,
+            (string) ($mailbox['account_key'] ?? 'default'),
+            $isOutbound ? OutreachContactCandidate::SOURCE_IMAP_SENT : OutreachContactCandidate::SOURCE_IMAP_INBOX,
+            $contacts
+        );
+
+        if ($res['created'] > 0 || $res['updated'] > 0) {
+            return 'discovered';
+        }
+
+        if ($res['filtered_noise'] > 0 || $res['suppressed_ignored'] > 0 || $res['already_triaged'] > 0) {
+            return 'skipped';
+        }
+
+        return 'unmatched';
     }
 
     /**

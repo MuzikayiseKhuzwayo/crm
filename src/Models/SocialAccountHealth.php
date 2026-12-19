@@ -42,6 +42,8 @@ class SocialAccountHealth extends Model
         'last_incident_at' => 'datetime',
         'details' => 'array',
         'checked_at' => 'datetime',
+        'discovery_sweep_requested_at' => 'datetime',
+        'last_discovery_sweep_at' => 'datetime',
     ];
 
     public function getTable()

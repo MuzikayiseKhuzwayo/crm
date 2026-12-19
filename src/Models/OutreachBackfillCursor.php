@@ -80,6 +80,11 @@ class OutreachBackfillCursor extends Model
         return $this->belongsTo(LinkedinCampaignRecipient::class, 'linkedin_campaign_recipient_id');
     }
 
+    public function candidate()
+    {
+        return $this->belongsTo(OutreachContactCandidate::class, 'candidate_id');
+    }
+
     public function resolvedProfileUrl(): ?string
     {
         if ($this->recipient?->resolvedProfileUrl()) {
