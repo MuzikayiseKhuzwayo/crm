@@ -145,3 +145,51 @@ test('message renderer resolves nested fallback placeholders cleanly', function 
 
     expect($withBothEmpty['body'])->toBe('Checklist: https://crm.example.test/fallback.');
 });
+
+test('message renderer exposes per-recipient step_overrides without shadowing core identity variables', function () {
+    $renderer = new LinkedinMessageRenderer;
+
+    $organization = Organization::create(['name' => 'Midwifery Wisdom Collective']);
+    $person = Person::create([
+        'first_name' => 'Augustine',
+        'last_name' => 'Colebrook',
+        'organization_id' => $organization->id,
+    ]);
+    $lead = Lead::create([
+        'title' => 'Midwifery Wisdom Collective - Founder',
+        'person_id' => $person->id,
+        'organization_id' => $organization->id,
+    ]);
+    $campaign = LinkedinCampaign::create(['name' => 'Override Test', 'platform' => LinkedinCampaign::PLATFORM_EMAIL]);
+    $recipient = LinkedinCampaignRecipient::create([
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $lead->id,
+        'person_id' => $person->id,
+        'platform' => LinkedinCampaign::PLATFORM_EMAIL,
+        'profile_url' => 'amy@midwiferywisdom.com',
+        'normalized_handle' => 'amy@midwiferywisdom.com',
+        'linkedin_url' => 'amy@midwiferywisdom.com',
+        'metadata' => [
+            'step_overrides' => [
+                'first_name' => 'ShouldNotShadow',
+                'step_1_subject' => '10-minute fix sheet for Midwifery Wisdom',
+                'step_1_body' => 'Hi {{first_name}}, bespoke step 1 copy for {{company}}.',
+                'step_1_dm' => 'Hey {{first_name}} — bespoke DM copy.',
+            ],
+        ],
+    ]);
+
+    $vars = $renderer->extractVariables($recipient);
+
+    expect($vars['first_name'])->toBe('Augustine')
+        ->and($vars['step_1_subject'])->toBe('10-minute fix sheet for Midwifery Wisdom')
+        ->and($vars['step_1_dm'])->toBe('Hey {{first_name}} — bespoke DM copy.');
+
+    $renderedSubject = $renderer->renderBody('{{step_1_subject|Fallback Subject}}', $vars);
+    $renderedBody = $renderer->renderBody('{{step_1_body|Generic fallback for {{company}}}}', $vars);
+    $renderedMissingStep = $renderer->renderBody('{{step_2_dm|Generic step 2 for {{first_name}}}}', $vars);
+
+    expect($renderedSubject['body'])->toBe('10-minute fix sheet for Midwifery Wisdom')
+        ->and($renderedBody['body'])->toBe('Hi Augustine, bespoke step 1 copy for Midwifery Wisdom Collective.')
+        ->and($renderedMissingStep['body'])->toBe('Generic step 2 for Augustine');
+});

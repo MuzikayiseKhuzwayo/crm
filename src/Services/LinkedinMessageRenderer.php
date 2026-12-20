@@ -186,7 +186,43 @@ class LinkedinMessageRenderer
             'personalized_opener' => $personalizedOpener,
         ];
 
-        return array_merge($variables, $this->extractAssetVariables($lead, $recipient));
+        return array_merge(
+            $this->extractStepOverrideVariables($recipient),
+            $variables,
+            $this->extractAssetVariables($lead, $recipient)
+        );
+    }
+
+    /**
+     * Expose per-recipient bespoke copy overrides from metadata.step_overrides
+     * (e.g. step_1_subject, step_1_body, step_1_dm) without shadowing core identity or asset keys.
+     *
+     * @return array<string, string>
+     */
+    protected function extractStepOverrideVariables(LinkedinCampaignRecipient $recipient): array
+    {
+        $metadata = is_array($recipient->metadata) ? $recipient->metadata : [];
+        $overrides = $metadata['step_overrides'] ?? null;
+
+        if (! is_array($overrides)) {
+            return [];
+        }
+
+        $vars = [];
+        foreach ($overrides as $key => $value) {
+            if (! is_string($key) || ! preg_match('/^[a-zA-Z0-9_]+$/', $key)) {
+                continue;
+            }
+            if (! is_string($value)) {
+                continue;
+            }
+            $trimmed = trim($value);
+            if ($trimmed !== '') {
+                $vars[$key] = $trimmed;
+            }
+        }
+
+        return $vars;
     }
 
     /**
