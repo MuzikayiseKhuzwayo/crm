@@ -25,6 +25,7 @@ use VentureDrake\LaravelCrm\Console\AnalyzeConversations;
 use VentureDrake\LaravelCrm\Console\BackfillEmailHistory;
 use VentureDrake\LaravelCrm\Console\ChannelWarmupTickCommand;
 use VentureDrake\LaravelCrm\Console\DiscoverOpportunitiesCommand;
+use VentureDrake\LaravelCrm\Console\ReconcileOpportunitiesCommand;
 use VentureDrake\LaravelCrm\Console\SendEmailDigestsCommand;
 use VentureDrake\LaravelCrm\Console\Commands\IssueApiToken;
 use VentureDrake\LaravelCrm\Console\DispatchPreCallTouchpoints;
@@ -1028,6 +1029,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
                 EmailCrossWarmupCommand::class,
                 ChannelWarmupTickCommand::class,
                 DiscoverOpportunitiesCommand::class,
+                ReconcileOpportunitiesCommand::class,
                 SendEmailDigestsCommand::class,
                 EmailWarmupTick::class,
                 LaravelCrmSmsCampaignsDispatch::class,
@@ -1419,6 +1421,11 @@ class LaravelCrmServiceProvider extends ServiceProvider
                         ->everySixHours()
                         ->withoutOverlapping();
                 }
+
+                $schedule->command('laravelcrm:reconcile-opportunities')
+                    ->name('laravelCrmReconcileOpportunities')
+                    ->hourly()
+                    ->withoutOverlapping();
 
                 if (! is_array(config('laravel-crm.modules')) || in_array('monitoring', config('laravel-crm.modules'))) {
                     $schedule->command('laravelcrm:monitor-check')

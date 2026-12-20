@@ -159,6 +159,15 @@ class OutreachActivityService
             $this->reconcileOpenOutreachTasksForActivity($outreachActivity, $lead, $person);
         }
 
+        if (in_array($activityType, [OutreachActivity::TYPE_MESSAGE_SENT, OutreachActivity::TYPE_MESSAGE_RECEIVED], true)) {
+            app(\VentureDrake\LaravelCrm\Services\Opportunities\OpportunityReconciliationService::class)->reconcileForAuthor(
+                $effectiveTeamId !== null ? (int) $effectiveTeamId : null,
+                (string) ($metadata['post_author_url'] ?? $metadata['profile_url'] ?? ''),
+                $senderHandle,
+                $senderName ?: $person?->name
+            );
+        }
+
         return ['status' => 'created', 'activity' => $outreachActivity];
     }
 
