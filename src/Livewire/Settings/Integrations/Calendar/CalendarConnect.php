@@ -44,7 +44,7 @@ class CalendarConnect extends Component
 
     public function mount(CalendarSyncService $calendarSync, SettingService $settings): void
     {
-        $this->authorize('view', Setting::class);
+        $this->authorize('viewAny', Setting::class);
 
         $this->timezone = (string) ($settings->get(CalendarSyncService::TIMEZONE_SETTING_KEY)
             ?: config('laravel-crm.calendar_sync.default_timezone', 'Africa/Johannesburg'));

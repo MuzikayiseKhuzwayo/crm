@@ -1,4 +1,33 @@
 <div class="crm-content">
+    <style>
+        .alchemy-cal-grid-7 {
+            display: grid;
+            grid-template-columns: repeat(7, minmax(0, 1fr));
+        }
+        .alchemy-cal-week-7 {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr);
+            gap: 0.75rem;
+        }
+        @media (min-width: 768px) {
+            .alchemy-cal-week-7 {
+                grid-template-columns: repeat(7, minmax(0, 1fr));
+            }
+        }
+        .alchemy-cal-dot {
+            display: inline-block;
+            width: 0.5rem;
+            height: 0.5rem;
+            border-radius: 9999px;
+            flex-shrink: 0;
+        }
+        .alchemy-cal-dot-info { background-color: oklch(0.68 0.16 235); }
+        .alchemy-cal-dot-secondary { background-color: oklch(0.65 0.20 305); }
+        .alchemy-cal-dot-primary { background-color: oklch(0.65 0.18 165); }
+        .alchemy-cal-dot-accent { background-color: oklch(0.70 0.16 195); }
+        .alchemy-cal-dot-warning { background-color: oklch(0.78 0.16 80); }
+        .alchemy-cal-dot-error { background-color: oklch(0.64 0.22 25); }
+    </style>
     <x-mary-header title="Calendar" subtitle="Unified schedule across connected Google/ICS calendars, email mailboxes, bookings, tasks, and invoices" class="mb-4" progress-indicator>
         <x-slot:actions>
             <x-mary-button
@@ -71,27 +100,33 @@
 
         <div class="flex flex-wrap items-center gap-x-4 gap-y-2 pt-2 border-t border-base-300 text-xs">
             <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
-                <input type="checkbox" wire:model.live="showIcs" class="checkbox checkbox-xs checkbox-info" />
+                <input type="checkbox" wire:model.live="showIcs" class="checkbox checkbox-xs checkbox-primary" />
+                <span class="alchemy-cal-dot alchemy-cal-dot-info"></span>
                 <span>Google &amp; ICS</span>
             </label>
             <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
-                <input type="checkbox" wire:model.live="showCaldav" class="checkbox checkbox-xs checkbox-secondary" />
+                <input type="checkbox" wire:model.live="showCaldav" class="checkbox checkbox-xs checkbox-primary" />
+                <span class="alchemy-cal-dot alchemy-cal-dot-secondary"></span>
                 <span>Email CalDAV</span>
             </label>
             <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
                 <input type="checkbox" wire:model.live="showManualMeetings" class="checkbox checkbox-xs checkbox-primary" />
+                <span class="alchemy-cal-dot alchemy-cal-dot-primary"></span>
                 <span>CRM Meetings</span>
             </label>
             <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
-                <input type="checkbox" wire:model.live="showBookings" class="checkbox checkbox-xs checkbox-accent" />
+                <input type="checkbox" wire:model.live="showBookings" class="checkbox checkbox-xs checkbox-primary" />
+                <span class="alchemy-cal-dot alchemy-cal-dot-accent"></span>
                 <span>Pre-Call Bookings</span>
             </label>
             <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
-                <input type="checkbox" wire:model.live="showTasks" class="checkbox checkbox-xs checkbox-warning" />
+                <input type="checkbox" wire:model.live="showTasks" class="checkbox checkbox-xs checkbox-primary" />
+                <span class="alchemy-cal-dot alchemy-cal-dot-warning"></span>
                 <span>Tasks</span>
             </label>
             <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
-                <input type="checkbox" wire:model.live="showInvoices" class="checkbox checkbox-xs checkbox-error" />
+                <input type="checkbox" wire:model.live="showInvoices" class="checkbox checkbox-xs checkbox-primary" />
+                <span class="alchemy-cal-dot alchemy-cal-dot-error"></span>
                 <span>Invoices Due</span>
             </label>
             <span class="ml-auto opacity-65 tabular-nums">Timezone: {{ $timezone }}</span>
@@ -100,64 +135,67 @@
 
     {{-- Month View --}}
     @if($viewMode === 'month')
-        <div class="rounded-xl border border-base-300 bg-base-100 overflow-hidden">
-            <div class="grid grid-cols-7 border-b border-base-300 bg-base-200/50 text-xs font-medium text-base-content/75">
-                @foreach(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as $weekdayHeader)
-                    <div class="px-2.5 py-2 border-r last:border-r-0 border-base-300">{{ $weekdayHeader }}</div>
-                @endforeach
-            </div>
-            <div class="grid grid-cols-7">
-                @foreach($days as $day)
-                    <div class="min-h-32 p-2 border-r border-b border-base-300 flex flex-col gap-1 {{ $day['is_current_month'] ? 'bg-base-100' : 'bg-base-200/35 opacity-70' }}">
-                        <div class="flex items-center justify-between gap-1">
-                            <button
-                                type="button"
-                                wire:click="focusDay('{{ $day['date'] }}')"
-                                aria-label="View agenda for {{ $day['date'] }}"
-                                class="text-xs font-medium tabular-nums px-1.5 py-0.5 rounded-md {{ $day['is_today'] ? 'bg-primary text-primary-content' : 'hover:bg-base-200' }}"
-                            >
-                                {{ $day['day_number'] }}
-                            </button>
-                            <button
-                                type="button"
-                                wire:click="openCreateModal('{{ $day['date'] }}')"
-                                aria-label="Add meeting on {{ $day['date'] }}"
-                                class="btn btn-ghost btn-xs px-1 opacity-40 hover:opacity-100"
-                                title="Add meeting"
-                            >+</button>
-                        </div>
-
-                        <div class="flex flex-col gap-1">
-                            @foreach(array_slice($day['events'], 0, 4) as $event)
-                                <button
-                                    type="button"
-                                    wire:click="openEvent('{{ $event['kind'] }}', {{ $event['record_id'] }})"
-                                    aria-label="Inspect {{ $event['source_label'] }} {{ $event['title'] }} at {{ $event['time_label'] }}"
-                                    class="w-full text-left px-1.5 py-1 rounded-md border border-base-300 bg-base-200/60 hover:bg-base-200 text-xs leading-tight flex items-center gap-1.5 transition-colors"
-                                >
-                                    <span class="w-2 h-2 rounded-full shrink-0 {{ str_replace('badge-', 'bg-', $event['badge_class']) }}"></span>
-                                    <span class="tabular-nums opacity-70 shrink-0">{{ substr($event['time_label'], 0, 5) }}</span>
-                                    <span class="truncate font-medium">{{ $event['title'] }}</span>
-                                </button>
-                            @endforeach
-
-                            @if(count($day['events']) > 4)
+        <div class="rounded-xl border border-base-300 bg-base-100 overflow-x-auto">
+            <div class="min-w-[760px]">
+                <div class="alchemy-cal-grid-7 border-b border-base-300 bg-base-200/50 text-xs font-medium text-base-content/75">
+                    @foreach(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as $weekdayHeader)
+                        <div class="px-2.5 py-2 border-r last:border-r-0 border-base-300">{{ $weekdayHeader }}</div>
+                    @endforeach
+                </div>
+                <div class="alchemy-cal-grid-7">
+                    @foreach($days as $day)
+                        <div class="min-h-32 p-2 border-r border-b border-base-300 flex flex-col gap-1 min-w-0 {{ $day['is_current_month'] ? 'bg-base-100' : 'bg-base-200/35 opacity-70' }}">
+                            <div class="flex items-center justify-between gap-1">
                                 <button
                                     type="button"
                                     wire:click="focusDay('{{ $day['date'] }}')"
-                                    class="text-[11px] font-medium text-primary hover:underline text-left px-1 tabular-nums"
+                                    aria-label="View agenda for {{ $day['date'] }}"
+                                    class="text-xs font-medium tabular-nums px-1.5 py-0.5 rounded-md {{ $day['is_today'] ? 'bg-primary text-primary-content' : 'hover:bg-base-200' }}"
                                 >
-                                    +{{ count($day['events']) - 4 }} more
+                                    {{ $day['day_number'] }}
                                 </button>
-                            @endif
+                                <button
+                                    type="button"
+                                    wire:click="openCreateModal('{{ $day['date'] }}')"
+                                    aria-label="Add meeting on {{ $day['date'] }}"
+                                    class="btn btn-ghost btn-xs px-1 opacity-40 hover:opacity-100"
+                                    title="Add meeting"
+                                >+</button>
+                            </div>
+
+                            <div class="flex flex-col gap-1 min-w-0">
+                                @foreach(array_slice($day['events'], 0, 4) as $event)
+                                    @php $dotMod = str_replace('badge-', 'alchemy-cal-dot-', $event['badge_class']); @endphp
+                                    <button
+                                        type="button"
+                                        wire:click="openEvent('{{ $event['kind'] }}', {{ $event['record_id'] }})"
+                                        aria-label="Inspect {{ $event['source_label'] }} {{ $event['title'] }} at {{ $event['time_label'] }}"
+                                        class="w-full min-w-0 text-left px-1.5 py-1 rounded-md border border-base-300 bg-base-200/60 hover:bg-base-200 text-xs leading-tight flex items-center gap-1.5 transition-colors"
+                                    >
+                                        <span class="alchemy-cal-dot {{ $dotMod }}"></span>
+                                        <span class="tabular-nums opacity-70 shrink-0">{{ $event['short_time'] ?? '' }}</span>
+                                        <span class="truncate font-medium">{{ $event['title'] }}</span>
+                                    </button>
+                                @endforeach
+
+                                @if(count($day['events']) > 4)
+                                    <button
+                                        type="button"
+                                        wire:click="focusDay('{{ $day['date'] }}')"
+                                        class="text-[11px] font-medium text-primary hover:underline text-left px-1 tabular-nums"
+                                    >
+                                        +{{ count($day['events']) - 4 }} more
+                                    </button>
+                                @endif
+                            </div>
                         </div>
-                    </div>
-                @endforeach
+                    @endforeach
+                </div>
             </div>
         </div>
     @elseif($viewMode === 'week')
         {{-- Week View --}}
-        <div class="grid grid-cols-1 md:grid-cols-7 gap-3">
+        <div class="alchemy-cal-week-7">
             @foreach($days as $day)
                 <div class="rounded-xl border border-base-300 bg-base-100 p-3 flex flex-col gap-2 min-h-72">
                     <div class="flex items-center justify-between pb-2 border-b border-base-300">

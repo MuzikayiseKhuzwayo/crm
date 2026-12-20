@@ -323,6 +323,7 @@ class CalendarIndex extends Component
                     'record_id' => (int) $meeting->id,
                     'title' => (string) ($meeting->name ?: 'Untitled meeting'),
                     'date' => $startLocal->toDateString(),
+                    'short_time' => $startLocal->format('H:i'),
                     'time_label' => $endLocal
                         ? $startLocal->format('H:i').' – '.$endLocal->format('H:i')
                         : $startLocal->format('H:i'),
@@ -361,6 +362,7 @@ class CalendarIndex extends Component
                     'record_id' => (int) $booking->id,
                     'title' => (string) ($booking->meeting_title ?: 'Booked Call'),
                     'date' => $startLocal->toDateString(),
+                    'short_time' => $startLocal->format('H:i'),
                     'time_label' => $startLocal->format('H:i'),
                     'sort_key' => $startLocal->format('Y-m-d H:i:s'),
                     'source_label' => 'Pre-Call Booking',
@@ -397,6 +399,7 @@ class CalendarIndex extends Component
                     'record_id' => (int) $task->id,
                     'title' => (string) ($task->name ?: 'Task'),
                     'date' => $dueLocal->toDateString(),
+                    'short_time' => 'Due',
                     'time_label' => 'Due '.$dueLocal->format('H:i'),
                     'sort_key' => $dueLocal->format('Y-m-d H:i:s'),
                     'source_label' => 'Task',
@@ -434,6 +437,7 @@ class CalendarIndex extends Component
                     'record_id' => (int) $invoice->id,
                     'title' => sprintf('%s (%s %s due)', $invoice->invoice_id ?: 'Invoice #'.$invoice->id, $invoice->currency ?: 'USD', $amountFormatted),
                     'date' => $dueDate->toDateString(),
+                    'short_time' => 'Inv',
                     'time_label' => 'Due date',
                     'sort_key' => $dueDate->format('Y-m-d').' 08:00:00',
                     'source_label' => 'Invoice Due',
