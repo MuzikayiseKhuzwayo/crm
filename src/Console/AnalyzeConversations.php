@@ -30,7 +30,7 @@ class AnalyzeConversations extends Command
      *
      * @var string
      */
-    protected $description = 'Backfill or refresh Qwen3-4B conversation intelligence for leads with outreach activity transcripts';
+    protected $description = 'Backfill or refresh AI conversation intelligence for leads with outreach activity transcripts';
 
     public function handle(ConversationIntelligenceService $service): int
     {

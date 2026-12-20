@@ -67,7 +67,7 @@
     <div class="grid gap-4 rounded-xl border border-base-300 bg-base-200/30 p-4">
         <div>
             <h4 class="text-sm font-semibold text-base-content">AI Reply Grounding (Owner / Campaign Specific)</h4>
-            <p class="text-xs text-base-content/70">Injected into self-hosted Qwen3-4B when drafting replies to prospects in this campaign. Leave blank to inherit team defaults.</p>
+            <p class="text-xs text-base-content/70">Injected into Alchemy AI when drafting replies to prospects in this campaign. Leave blank to inherit team defaults.</p>
         </div>
         <x-mary-input
             wire:model="reply_booking_url"

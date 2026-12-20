@@ -13,6 +13,13 @@ use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 
 class CurrentTeamController extends Controller
 {
+    public function show(): RedirectResponse
+    {
+        $redirect = config('fortify.home') ?? route('laravel-crm.dashboard');
+
+        return redirect($redirect);
+    }
+
     /**
      * Update the authenticated user's current team.
      *

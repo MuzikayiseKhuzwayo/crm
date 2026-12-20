@@ -226,3 +226,11 @@ test('switching teams drops the cached settings map', function () {
 
     expect(cache()->has($keyBefore))->toBeFalse();
 });
+
+test('direct GET requests to current-team redirect to the dashboard instead of returning 405', function () {
+    $user = currentTeamUser([$this->teamOne->id], $this->teamOne->id);
+
+    $this->actingAs($user)
+        ->get(route('current-team.show'))
+        ->assertRedirect(route('laravel-crm.dashboard'));
+});

@@ -176,7 +176,7 @@ class AgentTelegramWebhookController extends Controller
         $provider = $llmClient->provider();
         $model = $llmClient->model();
         $isLocal = $provider === OutreachLlmClient::PROVIDER_LOCAL_OPENAI;
-        $label = $isLocal ? 'Internal Sovereign AI (Local Qwen)' : 'Gemini (Cloud)';
+        $label = $isLocal ? 'Internal AI' : 'Cloud AI';
 
         $text = "🧠 *Outreach AI Engine Mode*\n"
             ."*Active:* {$label}\n"

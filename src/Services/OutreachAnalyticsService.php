@@ -57,7 +57,10 @@ class OutreachAnalyticsService
      *     range?: string|null,
      *     platform?: string|null,
      *     campaign_id?: int|string|null,
-     *     include_ai_health?: bool
+     *     status?: string|null,
+     *     search?: string|null,
+     *     include_ai_health?: bool,
+     *     include_charts?: bool
      * }  $filters
      * @return array<string, mixed>
      */
@@ -67,14 +70,16 @@ class OutreachAnalyticsService
         $platform = $this->normalizePlatform($filters['platform'] ?? null);
         $campaignFilter = $this->normalizeCampaignFilter($filters['campaign_id'] ?? null);
         $statusFilter = $this->normalizeStatusFilter($filters['status'] ?? null);
+        $rawSearch = is_string($filters['search'] ?? null) ? trim($filters['search']) : '';
+        $searchFilter = $rawSearch !== '' ? $rawSearch : null;
         $includeAiHealth = (bool) ($filters['include_ai_health'] ?? true);
         $includeCharts = (bool) ($filters['include_charts'] ?? true);
 
         $now = now();
         $from = $this->resolveRangeStart($range, $now);
 
-        $socialRecipients = $this->querySocialRecipients($from, $platform, $campaignFilter, $statusFilter);
-        $emailRecipients = $this->queryEmailRecipients($from, $platform, $campaignFilter, $statusFilter);
+        $socialRecipients = $this->querySocialRecipients($from, $platform, $campaignFilter, $statusFilter, $searchFilter);
+        $emailRecipients = $this->queryEmailRecipients($from, $platform, $campaignFilter, $statusFilter, $searchFilter);
 
         $totals = $this->emptyBucket();
         $platformBuckets = [];
@@ -186,7 +191,7 @@ class OutreachAnalyticsService
         $stepAttribution = ['labels' => [], 'sent' => [], 'replies' => [], 'reply_rate_pct' => []];
 
         if ($includeCharts) {
-            $socialEvents = $this->querySocialEvents($from, $platform, $campaignFilter, $statusFilter);
+            $socialEvents = $this->querySocialEvents($from, $platform, $campaignFilter, $statusFilter, $searchFilter);
             $dailyTrend = $this->buildDailyTrend($socialEvents, $range, $from, $now);
             $stepAttribution = $this->buildStepAttribution($socialEvents);
         }
@@ -197,6 +202,7 @@ class OutreachAnalyticsService
                 'platform' => $platform,
                 'campaign_id' => $campaignFilter,
                 'status' => $statusFilter,
+                'search' => $searchFilter,
                 'from' => $from?->toIso8601String(),
                 'to' => $now->toIso8601String(),
             ],
@@ -436,16 +442,18 @@ class OutreachAnalyticsService
     /**
      * @return array<int, array{id: string, name: string, platform: string}>
      */
-    public function availableCampaigns(?string $platform = null, ?string $status = null): array
+    public function availableCampaigns(?string $platform = null, ?string $status = null, ?string $search = null): array
     {
         $normalizedPlatform = $this->normalizePlatform($platform);
         $normalizedStatus = $this->normalizeStatusFilter($status);
+        $normalizedSearch = $search !== null && trim($search) !== '' ? trim($search) : null;
         $options = [];
 
         if ($normalizedPlatform === null || $normalizedPlatform !== self::PLATFORM_EMAIL) {
             $social = LinkedinCampaign::query()
                 ->when($normalizedPlatform !== null, fn (Builder $q) => $q->where('platform', $normalizedPlatform))
                 ->when($normalizedStatus !== null, fn (Builder $q) => $q->where('status', $normalizedStatus))
+                ->when($normalizedSearch !== null, fn (Builder $q) => $q->where('name', 'like', '%'.$normalizedSearch.'%'))
                 ->orderBy('name')
                 ->get(['id', 'name', 'platform']);
 
@@ -461,6 +469,7 @@ class OutreachAnalyticsService
         if ($normalizedPlatform === null || $normalizedPlatform === self::PLATFORM_EMAIL) {
             $email = EmailCampaign::query()
                 ->when($normalizedStatus !== null, fn (Builder $q) => $q->where('status', $normalizedStatus))
+                ->when($normalizedSearch !== null, fn (Builder $q) => $q->where('name', 'like', '%'.$normalizedSearch.'%'))
                 ->orderBy('name')
                 ->get(['id', 'name']);
 
@@ -532,7 +541,8 @@ class OutreachAnalyticsService
         ?CarbonInterface $from,
         ?string $platform,
         ?string $campaignFilter,
-        ?string $statusFilter = null
+        ?string $statusFilter = null,
+        ?string $searchFilter = null
     ): Collection {
         if ($platform === self::PLATFORM_EMAIL) {
             return collect();
@@ -544,9 +554,13 @@ class OutreachAnalyticsService
 
         $query = LinkedinCampaignRecipient::query()
             ->with(['campaign', 'lead.pipelineStage'])
-            ->whereHas('campaign', function (Builder $cq) use ($statusFilter): void {
+            ->whereHas('campaign', function (Builder $cq) use ($statusFilter, $searchFilter): void {
                 if ($statusFilter !== null) {
                     $cq->where('status', $statusFilter);
+                }
+
+                if ($searchFilter !== null) {
+                    $cq->where('name', 'like', '%'.$searchFilter.'%');
                 }
             });
 
@@ -585,7 +599,8 @@ class OutreachAnalyticsService
         ?CarbonInterface $from,
         ?string $platform,
         ?string $campaignFilter,
-        ?string $statusFilter = null
+        ?string $statusFilter = null,
+        ?string $searchFilter = null
     ): Collection {
         if ($platform !== null && $platform !== self::PLATFORM_EMAIL) {
             return collect();
@@ -597,9 +612,13 @@ class OutreachAnalyticsService
 
         $query = EmailCampaignRecipient::query()
             ->with(['campaign'])
-            ->whereHas('campaign', function (Builder $cq) use ($statusFilter): void {
+            ->whereHas('campaign', function (Builder $cq) use ($statusFilter, $searchFilter): void {
                 if ($statusFilter !== null) {
                     $cq->where('status', $statusFilter);
+                }
+
+                if ($searchFilter !== null) {
+                    $cq->where('name', 'like', '%'.$searchFilter.'%');
                 }
             });
 
@@ -980,7 +999,8 @@ class OutreachAnalyticsService
         ?CarbonInterface $from,
         ?string $platform,
         ?string $campaignFilter,
-        ?string $statusFilter = null
+        ?string $statusFilter = null,
+        ?string $searchFilter = null
     ): Collection {
         if ($platform === self::PLATFORM_EMAIL) {
             return collect();
@@ -997,13 +1017,17 @@ class OutreachAnalyticsService
                 LinkedinOutreachEvent::ACTION_DM_SENT,
                 LinkedinOutreachEvent::ACTION_REPLY_RECEIVED,
             ])
-            ->whereHas('campaign', function (Builder $cq) use ($platform, $campaignFilter, $statusFilter): void {
+            ->whereHas('campaign', function (Builder $cq) use ($platform, $campaignFilter, $statusFilter, $searchFilter): void {
                 if ($platform !== null) {
                     $cq->where('platform', $platform);
                 }
 
                 if ($statusFilter !== null) {
                     $cq->where('status', $statusFilter);
+                }
+
+                if ($searchFilter !== null) {
+                    $cq->where('name', 'like', '%'.$searchFilter.'%');
                 }
 
                 if ($campaignFilter !== null) {

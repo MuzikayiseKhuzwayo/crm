@@ -8,7 +8,6 @@ use Mary\Traits\Toast;
 use RuntimeException;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\OutreachReplyDraft;
-use VentureDrake\LaravelCrm\Services\Ai\OutreachLlmClient;
 use VentureDrake\LaravelCrm\Services\OutreachAnalyticsService;
 use VentureDrake\LaravelCrm\Services\OutreachReplyTriageService;
 
@@ -25,6 +24,10 @@ class OutreachAnalytics extends Component
     public string $campaignId = '';
 
     public string $campaignStatus = '';
+
+    public string $search = '';
+
+    public bool $showFunnel = false;
 
     public string $replyFilter = 'actionable';
 
@@ -49,6 +52,7 @@ class OutreachAnalytics extends Component
             $queryPlatform = request()->query('platform');
             $queryCampaign = request()->query('campaign_id');
             $queryStatus = request()->query('status');
+            $querySearch = request()->query('search');
 
             if (is_string($queryRange) && in_array($queryRange, OutreachAnalyticsService::RANGES, true)) {
                 $this->range = $queryRange;
@@ -61,6 +65,9 @@ class OutreachAnalytics extends Component
             }
             if (is_string($queryStatus) && in_array($queryStatus, self::ALLOWED_STATUSES, true)) {
                 $this->campaignStatus = $queryStatus;
+            }
+            if (is_string($querySearch)) {
+                $this->search = trim($querySearch);
             }
         }
 
@@ -109,23 +116,28 @@ class OutreachAnalytics extends Component
         $this->campaignId = '';
     }
 
+    public function updatedCampaignStatus(): void
+    {
+        $this->campaignId = '';
+    }
+
+    public function updatedSearch(): void
+    {
+        $this->campaignId = '';
+    }
+
+    public function toggleFunnel(): void
+    {
+        $this->showFunnel = ! $this->showFunnel;
+    }
+
     public function resetFilters(): void
     {
         $this->range = 'all';
         $this->platform = '';
         $this->campaignId = '';
         $this->campaignStatus = '';
-    }
-
-    public function setAiProvider(string $provider, OutreachLlmClient $llmClient): void
-    {
-        $this->authorize('update', new LinkedinCampaign);
-
-        if (in_array($provider, [OutreachLlmClient::PROVIDER_LOCAL_OPENAI, OutreachLlmClient::PROVIDER_GEMINI], true)) {
-            $llmClient->setProvider($provider);
-            $label = $provider === OutreachLlmClient::PROVIDER_GEMINI ? 'Gemini Cloud' : 'Internal Sovereign AI';
-            $this->success("AI provider switched to {$label}.");
-        }
+        $this->search = '';
     }
 
     public function setAutonomyMode(string $mode, OutreachReplyTriageService $triageService): void
@@ -406,7 +418,8 @@ class OutreachAnalytics extends Component
             'platform' => $this->platform !== '' ? $this->platform : null,
             'campaign_id' => $this->campaignId !== '' ? $this->campaignId : null,
             'status' => $this->campaignStatus !== '' ? $this->campaignStatus : null,
-            'include_ai_health' => true,
+            'search' => trim($this->search) !== '' ? trim($this->search) : null,
+            'include_ai_health' => false,
             'include_charts' => ! $this->compact,
         ]);
 
@@ -414,7 +427,8 @@ class OutreachAnalytics extends Component
             ? []
             : $analyticsService->availableCampaigns(
                 $this->platform !== '' ? $this->platform : null,
-                $this->campaignStatus !== '' ? $this->campaignStatus : null
+                $this->campaignStatus !== '' ? $this->campaignStatus : null,
+                trim($this->search) !== '' ? trim($this->search) : null
             );
 
         $dailyTrend = $summary['daily_trend'] ?? ['labels' => [], 'connects' => [], 'accepted' => [], 'dms' => [], 'replies' => []];
@@ -470,7 +484,6 @@ class OutreachAnalytics extends Component
             'rates' => $summary['rates'],
             'byCampaign' => $summary['by_campaign'],
             'byPlatform' => $summary['by_platform'],
-            'aiEngine' => $summary['ai_engine'],
             'replyAutonomy' => $summary['reply_autonomy'] ?? [],
             'assetEngagement' => $summary['asset_engagement'] ?? [],
             'replyDrafts' => $replyDrafts,

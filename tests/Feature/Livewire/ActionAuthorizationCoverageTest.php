@@ -187,7 +187,6 @@ const GUARDED_WITHOUT_PERSISTENCE_SIGNAL = [
     'EmailAccountIndex::sendTestEmail',
     'EmailAccountIndex::verifyConnection',
     'OrganizationImport::startImport',
-    'OutreachAnalytics::setAiProvider',
     'OutreachPostBulkDraft::saveSelected',
     'PayPalConnect::save',
     'PayPalConnect::syncTransactions',

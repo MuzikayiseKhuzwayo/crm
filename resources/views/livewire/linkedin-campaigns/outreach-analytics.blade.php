@@ -54,60 +54,8 @@
 
 <div class="{{ $compact ? 'mb-5' : 'crm-content' }}" data-slot="outreach-analytics">
     @if(! $compact)
-        <x-mary-header title="Outreach Performance & Conversion Analytics" subtitle="Live response rates, meeting booking conversion, and sovereign AI telemetry" progress-indicator>
+        <x-mary-header title="Outreach Performance & Conversion Analytics" subtitle="Live response rates, funnel velocity, and meeting booking conversion" progress-indicator>
             <x-slot:actions>
-                {{-- AI Provider Switcher (Internal Sovereign AI vs Gemini Cloud) --}}
-                <div role="group" aria-label="AI provider mode" class="join" data-slot="ai-provider-switch">
-                    <button
-                        type="button"
-                        wire:click="setAiProvider('local_openai')"
-                        aria-pressed="{{ $aiEngine['provider'] === 'local_openai' ? 'true' : 'false' }}"
-                        class="btn btn-sm join-item {{ $aiEngine['provider'] === 'local_openai' ? 'bg-base-content text-base-100 border-base-content hover:bg-base-content/90' : 'btn-outline border-base-300' }}"
-                    >
-                        Internal AI
-                    </button>
-                    <button
-                        type="button"
-                        wire:click="setAiProvider('gemini')"
-                        aria-pressed="{{ $aiEngine['provider'] === 'gemini' ? 'true' : 'false' }}"
-                        class="btn btn-sm join-item {{ $aiEngine['provider'] === 'gemini' ? 'bg-base-content text-base-100 border-base-content hover:bg-base-content/90' : 'btn-outline border-base-300' }}"
-                    >
-                        Gemini
-                    </button>
-                </div>
-
-                {{-- Sovereign AI Engine Status Pill --}}
-                <div
-                    data-slot="sovereign-ai-pill"
-                    class="inline-flex items-center gap-2 rounded-full border border-base-300 bg-base-100 px-3 py-1.5 text-xs font-medium text-base-content"
-                    title="Provider: {{ $aiEngine['provider'] }} · Model: {{ $aiEngine['model'] }}"
-                >
-                    <span class="relative flex h-2 w-2 shrink-0" aria-hidden="true">
-                        @if($aiEngine['reachable'])
-                            <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-success opacity-60 motion-reduce:hidden"></span>
-                            <span class="relative inline-flex h-2 w-2 rounded-full bg-success"></span>
-                        @else
-                            <span class="relative inline-flex h-2 w-2 rounded-full bg-error"></span>
-                        @endif
-                    </span>
-                    <span class="font-semibold">{{ $aiEngine['display_name'] }}</span>
-                    <span class="text-base-content/40" aria-hidden="true">·</span>
-                    <span class="tabular-nums text-base-content/80">
-                        @if($aiEngine['reachable'] && $aiEngine['latency_ms'] !== null)
-                            {{ $aiEngine['latency_ms'] }} ms
-                        @elseif($aiEngine['reachable'])
-                            Online
-                        @else
-                            Offline
-                        @endif
-                    </span>
-                    @if($aiEngine['zero_leakage'])
-                        <span class="badge badge-success badge-xs font-medium">Zero-Leakage</span>
-                    @else
-                        <span class="badge badge-info badge-xs font-medium">Cloud</span>
-                    @endif
-                </div>
-
                 <x-mary-button
                     label="Campaigns"
                     link="{{ route('laravel-crm.linkedin-campaigns.index') }}"
@@ -124,6 +72,16 @@
             class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-base-300 bg-base-100 px-4 py-3 mb-5"
         >
             <div class="flex flex-wrap items-center gap-3">
+                <div class="w-52">
+                    <input
+                        type="search"
+                        wire:model.live.debounce.300ms="search"
+                        placeholder="Search campaigns..."
+                        aria-label="Search campaigns"
+                        class="input input-bordered input-sm w-full border-base-content/30 bg-base-100 text-base-content placeholder:text-base-content/55"
+                    />
+                </div>
+
                 <div role="group" aria-label="Date range filter" class="join">
                     @foreach($rangeOptions as $opt)
                         <button
@@ -173,7 +131,7 @@
                 </div>
             </div>
 
-            @if($range !== 'all' || $platform !== '' || $campaignId !== '' || $campaignStatus !== '')
+            @if($range !== 'all' || $platform !== '' || $campaignId !== '' || $campaignStatus !== '' || trim($search) !== '')
                 <button
                     type="button"
                     wire:click="resetFilters"
@@ -184,50 +142,54 @@
             @endif
         </div>
     @else
-        {{-- Compact Embedded Header inside LinkedinCampaignIndex --}}
-        <div class="rounded-xl border border-base-300 bg-base-100 p-4">
-            <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
-                <div>
-                    <h2 class="text-base font-semibold text-base-content">Conversion &amp; Booking Performance</h2>
-                    <p class="text-xs text-base-content/75">Live team-scoped funnel across outreach campaigns</p>
+        @php
+            $hasCompactFilters = $range !== 'all' || $platform !== '' || $campaignStatus !== '' || trim($search) !== '';
+            $fullAnalyticsQuery = array_filter([
+                'range' => $range !== 'all' ? $range : null,
+                'platform' => $platform !== '' ? $platform : null,
+                'status' => $campaignStatus !== '' ? $campaignStatus : null,
+                'search' => trim($search) !== '' ? trim($search) : null,
+            ], static fn ($value): bool => $value !== null);
+        @endphp
+        <div class="rounded-xl border border-base-300 bg-base-100 p-3.5">
+            <div class="flex flex-wrap items-center justify-between gap-2.5 mb-3">
+                <div class="min-w-0">
+                    <h2 class="text-sm font-semibold text-base-content">Conversion &amp; Booking Performance</h2>
+                    <p class="text-xs text-base-content/70">Live team-scoped funnel across outreach campaigns</p>
                 </div>
 
-                <div class="flex flex-wrap items-center gap-2">
-                    <div role="group" aria-label="AI provider mode" class="join" data-slot="ai-provider-switch">
-                        <button
-                            type="button"
-                            wire:click="setAiProvider('local_openai')"
-                            aria-pressed="{{ $aiEngine['provider'] === 'local_openai' ? 'true' : 'false' }}"
-                            class="btn btn-xs join-item {{ $aiEngine['provider'] === 'local_openai' ? 'bg-base-content text-base-100 border-base-content hover:bg-base-content/90' : 'btn-outline border-base-300' }}"
-                        >
-                            Internal AI
-                        </button>
-                        <button
-                            type="button"
-                            wire:click="setAiProvider('gemini')"
-                            aria-pressed="{{ $aiEngine['provider'] === 'gemini' ? 'true' : 'false' }}"
-                            class="btn btn-xs join-item {{ $aiEngine['provider'] === 'gemini' ? 'bg-base-content text-base-100 border-base-content hover:bg-base-content/90' : 'btn-outline border-base-300' }}"
-                        >
-                            Gemini
-                        </button>
-                    </div>
+                <div data-slot="controls" class="flex flex-wrap items-center gap-2">
+                    <input
+                        type="search"
+                        wire:model.live.debounce.300ms="search"
+                        placeholder="Search campaigns..."
+                        aria-label="Search campaigns in analytics"
+                        class="input input-bordered input-xs w-36 sm:w-44 border-base-content/30 bg-base-100 text-base-content placeholder:text-base-content/55"
+                    />
 
-                    <div
-                        data-slot="sovereign-ai-pill"
-                        class="inline-flex items-center gap-2 rounded-full border border-base-300 bg-base-200/60 px-3 py-1 text-xs font-medium text-base-content"
-                        title="Provider: {{ $aiEngine['provider'] }} · Model: {{ $aiEngine['model'] }}"
+                    <select
+                        wire:model.live="platform"
+                        aria-label="Filter analytics by platform"
+                        class="select select-bordered select-xs border-base-content/30 bg-base-100 text-base-content"
                     >
-                        <span class="inline-flex h-2 w-2 rounded-full {{ $aiEngine['reachable'] ? 'bg-success' : 'bg-error' }}" aria-hidden="true"></span>
-                        <span class="font-semibold">{{ $aiEngine['display_name'] }}</span>
-                        <span class="tabular-nums text-base-content/75">
-                            {{ $aiEngine['reachable'] && $aiEngine['latency_ms'] !== null ? $aiEngine['latency_ms'].' ms' : ($aiEngine['reachable'] ? 'Online' : 'Offline') }}
-                        </span>
-                        @if($aiEngine['zero_leakage'])
-                            <span class="badge badge-success badge-xs font-medium">Zero-Leakage</span>
-                        @else
-                            <span class="badge badge-info badge-xs font-medium">Cloud</span>
-                        @endif
-                    </div>
+                        <option value="">All Platforms</option>
+                        @foreach($platformOptions as $opt)
+                            <option value="{{ $opt['id'] }}">{{ $opt['name'] }}</option>
+                        @endforeach
+                    </select>
+
+                    <select
+                        wire:model.live="campaignStatus"
+                        aria-label="Filter analytics by campaign status"
+                        class="select select-bordered select-xs border-base-content/30 bg-base-100 text-base-content"
+                    >
+                        <option value="">All Statuses</option>
+                        @foreach($statusOptions as $opt)
+                            @if($opt['id'] !== '')
+                                <option value="{{ $opt['id'] }}">{{ $opt['label'] }}</option>
+                            @endif
+                        @endforeach
+                    </select>
 
                     <div role="group" aria-label="Date range filter" class="join">
                         @foreach($rangeOptions as $opt)
@@ -242,8 +204,27 @@
                         @endforeach
                     </div>
 
+                    @if($hasCompactFilters)
+                        <button
+                            type="button"
+                            wire:click="resetFilters"
+                            class="btn btn-xs btn-ghost text-base-content/80"
+                        >
+                            Reset
+                        </button>
+                    @endif
+
+                    <button
+                        type="button"
+                        wire:click="toggleFunnel"
+                        aria-expanded="{{ $showFunnel ? 'true' : 'false' }}"
+                        class="btn btn-xs {{ $showFunnel ? 'bg-base-content text-base-100 border-base-content hover:bg-base-content/90' : 'btn-outline border-base-300' }}"
+                    >
+                        {{ $showFunnel ? 'Hide Funnel' : 'Funnel' }}
+                    </button>
+
                     <a
-                        href="{{ route('laravel-crm.outreach-analytics.index') }}"
+                        href="{{ route('laravel-crm.outreach-analytics.index', $fullAnalyticsQuery) }}"
                         class="btn btn-xs btn-outline border-base-300"
                     >
                         Full Analytics
@@ -253,10 +234,10 @@
     @endif
 
     {{-- Primary Conversion Rates Row --}}
-    <div class="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-5">
-        <div class="rounded-xl border border-base-300 bg-base-100 p-4">
+    <div class="grid grid-cols-2 lg:grid-cols-5 {{ $compact ? 'gap-2.5' : 'gap-3 mb-5' }}">
+        <div class="rounded-xl border border-base-300 bg-base-100 {{ $compact ? 'p-3' : 'p-4' }}">
             <div class="text-xs font-medium text-base-content/75">Reply Rate</div>
-            <div class="mt-1 text-2xl font-semibold tabular-nums text-base-content">
+            <div class="mt-1 {{ $compact ? 'text-xl' : 'text-2xl' }} font-semibold tabular-nums text-base-content">
                 {{ number_format((float) $rates['reply_rate_pct'], 1) }}%
             </div>
             <div class="mt-1 text-xs tabular-nums text-base-content/70">
@@ -264,9 +245,9 @@
             </div>
         </div>
 
-        <div class="rounded-xl border border-base-300 bg-base-100 p-4">
+        <div class="rounded-xl border border-base-300 bg-base-100 {{ $compact ? 'p-3' : 'p-4' }}">
             <div class="text-xs font-medium text-base-content/75">Positive Reply Rate</div>
-            <div class="mt-1 text-2xl font-semibold tabular-nums text-base-content">
+            <div class="mt-1 {{ $compact ? 'text-xl' : 'text-2xl' }} font-semibold tabular-nums text-base-content">
                 {{ number_format((float) $rates['positive_reply_rate_pct'], 1) }}%
             </div>
             <div class="mt-1 text-xs tabular-nums text-base-content/70">
@@ -274,9 +255,9 @@
             </div>
         </div>
 
-        <div class="rounded-xl border border-base-300 bg-base-100 p-4">
+        <div class="rounded-xl border border-base-300 bg-base-100 {{ $compact ? 'p-3' : 'p-4' }}">
             <div class="text-xs font-medium text-base-content/75">Meeting Booking Rate</div>
-            <div class="mt-1 text-2xl font-semibold tabular-nums text-emerald-700 [[data-theme=dark]_&]:text-emerald-400">
+            <div class="mt-1 {{ $compact ? 'text-xl' : 'text-2xl' }} font-semibold tabular-nums text-emerald-700 [[data-theme=dark]_&]:text-emerald-400">
                 {{ number_format((float) $rates['booking_rate_of_contacted_pct'], 1) }}%
             </div>
             <div class="mt-1 text-xs tabular-nums text-base-content/70">
@@ -284,9 +265,9 @@
             </div>
         </div>
 
-        <div class="rounded-xl border border-base-300 bg-base-100 p-4">
+        <div class="rounded-xl border border-base-300 bg-base-100 {{ $compact ? 'p-3' : 'p-4' }}">
             <div class="text-xs font-medium text-base-content/75">Connection / Open Rate</div>
-            <div class="mt-1 text-2xl font-semibold tabular-nums text-base-content">
+            <div class="mt-1 {{ $compact ? 'text-xl' : 'text-2xl' }} font-semibold tabular-nums text-base-content">
                 {{ number_format((float) $rates['connection_or_open_rate_pct'], 1) }}%
             </div>
             <div class="mt-1 text-xs tabular-nums text-base-content/70">
@@ -294,9 +275,9 @@
             </div>
         </div>
 
-        <div class="rounded-xl border border-base-300 bg-base-100 p-4 col-span-2 lg:col-span-1">
+        <div class="rounded-xl border border-base-300 bg-base-100 {{ $compact ? 'p-3' : 'p-4' }} col-span-2 lg:col-span-1">
             <div class="text-xs font-medium text-base-content/75">Median Time to Reply</div>
-            <div class="mt-1 text-2xl font-semibold tabular-nums text-base-content">
+            <div class="mt-1 {{ $compact ? 'text-xl' : 'text-2xl' }} font-semibold tabular-nums text-base-content">
                 {{ $rates['median_time_to_reply_label'] }}
             </div>
             <div class="mt-1 text-xs text-base-content/70">
@@ -306,31 +287,33 @@
     </div>
 
     {{-- 6-Stage Conversion Funnel --}}
-    <div class="rounded-xl border border-base-300 bg-base-100 p-4 {{ $compact ? '' : 'mb-5' }}" data-slot="conversion-funnel">
-        <div class="flex items-center justify-between mb-3">
-            <h3 class="text-sm font-semibold text-base-content">End-to-End Conversion Funnel</h3>
-            <span class="text-xs tabular-nums text-base-content/70">
-                {{ number_format($funnel['enrolled']) }} total enrolled
-            </span>
-        </div>
+    @if(! $compact || $showFunnel)
+        <div class="rounded-xl border border-base-300 bg-base-100 {{ $compact ? 'mt-3 p-3' : 'p-4 mb-5' }}" data-slot="conversion-funnel">
+            <div class="flex items-center justify-between mb-3">
+                <h3 class="text-sm font-semibold text-base-content">End-to-End Conversion Funnel</h3>
+                <span class="text-xs tabular-nums text-base-content/70">
+                    {{ number_format($funnel['enrolled']) }} total enrolled
+                </span>
+            </div>
 
-        <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-            @foreach($funnelSteps as $step)
-                <div class="rounded-lg border border-base-200 bg-base-200/40 p-3">
-                    <div class="text-xs font-medium text-base-content/75">{{ $step['label'] }}</div>
-                    <div class="mt-1 text-xl font-semibold tabular-nums text-base-content">
-                        {{ number_format($step['count']) }}
+            <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                @foreach($funnelSteps as $step)
+                    <div class="rounded-lg border border-base-200 bg-base-200/40 p-3">
+                        <div class="text-xs font-medium text-base-content/75">{{ $step['label'] }}</div>
+                        <div class="mt-1 text-xl font-semibold tabular-nums text-base-content">
+                            {{ number_format($step['count']) }}
+                        </div>
+                        <div class="mt-2 h-1.5 w-full rounded-full bg-base-300 overflow-hidden" aria-hidden="true">
+                            <div class="h-full rounded-full {{ $step['tone'] }}" style="width: {{ $step['pct'] }}%"></div>
+                        </div>
+                        <div class="mt-1.5 text-xs tabular-nums text-base-content/70">
+                            {{ $step['sub'] }}
+                        </div>
                     </div>
-                    <div class="mt-2 h-1.5 w-full rounded-full bg-base-300 overflow-hidden" aria-hidden="true">
-                        <div class="h-full rounded-full {{ $step['tone'] }}" style="width: {{ $step['pct'] }}%"></div>
-                    </div>
-                    <div class="mt-1.5 text-xs tabular-nums text-base-content/70">
-                        {{ $step['sub'] }}
-                    </div>
-                </div>
-            @endforeach
+                @endforeach
+            </div>
         </div>
-    </div>
+    @endif
 
     @if($compact)
         </div>

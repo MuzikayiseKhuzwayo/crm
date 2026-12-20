@@ -44,7 +44,7 @@ beforeEach(function () {
     ]);
 });
 
-test('OutreachAnalytics Livewire component renders funnel, rates, campaign breakdown, and sovereign AI pill', function () {
+test('OutreachAnalytics Livewire component renders funnel, rates, campaign breakdown, and abstracts AI model details', function () {
     $pipeline = Pipeline::create(['name' => 'Lead Funnel', 'model' => Lead::class]);
     $bookedStage = PipelineStage::create(['pipeline_id' => $pipeline->id, 'name' => 'Call Booked', 'order' => 5]);
 
@@ -74,27 +74,66 @@ test('OutreachAnalytics Livewire component renders funnel, rates, campaign break
     Livewire::test(OutreachAnalytics::class)
         ->assertOk()
         ->assertSee('Outreach Performance & Conversion Analytics')
-        ->assertSee('Qwen3-4B Local')
-        ->assertSee('Zero-Leakage')
+        ->assertDontSee('Qwen3-4B')
+        ->assertDontSee('Internal AI')
+        ->assertDontSee('Gemini')
+        ->assertDontSee('Zero-Leakage')
         ->assertSee('Numida Boardroom Campaign')
         ->assertSee('100.0%')
         ->call('setRange', '7d')
         ->assertSet('range', '7d')
+        ->set('search', 'Nonexistent')
+        ->assertDontSee('Numida Boardroom Campaign')
+        ->set('search', 'Numida')
+        ->assertSee('Numida Boardroom Campaign')
         ->set('platform', 'skool')
         ->assertDontSee('Numida Boardroom Campaign')
         ->call('resetFilters')
         ->assertSet('range', 'all')
         ->assertSet('platform', '')
+        ->assertSet('search', '')
         ->assertSee('Numida Boardroom Campaign');
 });
 
-test('OutreachAnalytics renders cleanly in compact mode for LinkedinCampaignIndex embedding', function () {
+test('OutreachAnalytics renders cleanly in compact mode with search, filters, collapsible funnel, and no AI model details', function () {
+    $campaign = LinkedinCampaign::create([
+        'name' => 'Executive Pipeline Wave',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+    ]);
+
+    LinkedinCampaignRecipient::create([
+        'linkedin_campaign_id' => $campaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'linkedin_url' => 'https://www.linkedin.com/in/exec-wave-lead/',
+        'status' => LinkedinCampaignRecipient::STATUS_REPLIED,
+        'connect_sent_at' => now()->subHours(4),
+        'connected_at' => now()->subHours(3),
+        'replied_at' => now()->subHour(),
+    ]);
+
     Livewire::test(OutreachAnalytics::class, ['compact' => true])
         ->assertOk()
         ->assertSee('Conversion & Booking Performance')
-        ->assertSee('Qwen3-4B Local')
+        ->assertDontSee('Qwen3-4B')
+        ->assertDontSee('Internal AI')
+        ->assertDontSee('Gemini')
+        ->assertDontSee('Zero-Leakage')
         ->assertSee('Full Analytics')
-        ->assertDontSee('Performance by Campaign');
+        ->assertSee('Funnel')
+        ->assertDontSee('End-to-End Conversion Funnel')
+        ->assertDontSee('Performance by Campaign')
+        ->call('toggleFunnel')
+        ->assertSet('showFunnel', true)
+        ->assertSee('End-to-End Conversion Funnel')
+        ->assertSee('Hide Funnel')
+        ->set('search', 'Executive')
+        ->assertSee('100.0%')
+        ->set('search', 'OtherCampaign')
+        ->assertSee('0.0%')
+        ->call('resetFilters')
+        ->assertSet('search', '')
+        ->assertSee('100.0%');
 });
 
 test('OutreachAnalytics renders Graduated Autonomy progress and supports approve, edit-approve, escalate, and discard actions', function () {
@@ -287,7 +326,7 @@ test('OutreachAnalytics builds daily trend, campaign comparison, step attributio
         ->assertSee('Paused Quant Wave');
 });
 
-test('OutreachAnalytics enforces authorization on setAiProvider and setAutonomyMode, enforces 95% unlock gate, and rejects empty drafts', function () {
+test('OutreachAnalytics enforces authorization on setAutonomyMode, enforces 95% unlock gate, and rejects empty drafts', function () {
     $campaign = LinkedinCampaign::create([
         'name' => 'Guardrail Campaign',
         'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
@@ -314,31 +353,24 @@ test('OutreachAnalytics enforces authorization on setAiProvider and setAutonomyM
         'status' => OutreachReplyDraft::STATUS_PENDING_HITL,
     ]);
 
-    // View-only user cannot switch AI provider or autonomy mode.
+    // View-only user cannot switch autonomy mode.
     $this->actingAsUserWithPermissions(['view crm linkedin-campaigns']);
-
-    Livewire::test(OutreachAnalytics::class)
-        ->call('setAiProvider', OutreachLlmClient::PROVIDER_GEMINI)
-        ->assertForbidden();
 
     Livewire::test(OutreachAnalytics::class)
         ->call('setAutonomyMode', OutreachReplyTriageService::MODE_AUTONOMOUS)
         ->assertForbidden();
 
-    // User with edit permission can switch AI provider, cannot unlock autonomous below 95%, and cannot approve empty draft.
+    // User with edit permission cannot unlock autonomous below 95%, and cannot approve empty draft.
     $this->actingAsUserWithPermissions(['view crm linkedin-campaigns', 'edit crm linkedin-campaigns']);
 
     Livewire::test(OutreachAnalytics::class)
-        ->call('setAiProvider', OutreachLlmClient::PROVIDER_GEMINI)
-        ->assertOk()
         ->call('setAutonomyMode', OutreachReplyTriageService::MODE_AUTONOMOUS)
         ->assertOk()
         ->set("draftEdits.{$pendingDraft->id}", '   ')
         ->call('approveReplyDraft', $pendingDraft->id)
         ->assertHasErrors("draftEdits.{$pendingDraft->id}");
 
-    expect(app(OutreachLlmClient::class)->provider())->toBe(OutreachLlmClient::PROVIDER_GEMINI)
-        ->and(app(OutreachReplyTriageService::class)->autonomyMode())->toBe(OutreachReplyTriageService::MODE_HITL)
+    expect(app(OutreachReplyTriageService::class)->autonomyMode())->toBe(OutreachReplyTriageService::MODE_HITL)
         ->and($pendingDraft->fresh()->status)->toBe(OutreachReplyDraft::STATUS_PENDING_HITL);
 
     // Approve pending draft cleanly so unedited approval reaches 100% (>= 95%), unlocking autonomous mode toggle.

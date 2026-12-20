@@ -298,7 +298,7 @@
                     </label>
                     <label class="inline-flex items-center gap-2 text-xs text-base-content cursor-pointer">
                         <input type="checkbox" wire:model.live="useLlmPolish" class="checkbox checkbox-xs" />
-                        <span>Polish 1-line context via Qwen3-4B</span>
+                        <span>Polish 1-line context with AI</span>
                     </label>
                 </div>
                 <button type="button" wire:click="refreshPreview" class="btn btn-xs btn-ghost">
