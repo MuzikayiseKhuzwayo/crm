@@ -1,0 +1,214 @@
+<?php
+
+use Carbon\Carbon;
+use Illuminate\Support\Facades\Gate;
+use Livewire\Livewire;
+use VentureDrake\LaravelCrm\Livewire\Calendar\CalendarIndex;
+use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\Calendar\CalendarConnect;
+use VentureDrake\LaravelCrm\Models\Invoice;
+use VentureDrake\LaravelCrm\Models\Meeting;
+use VentureDrake\LaravelCrm\Models\Setting;
+use VentureDrake\LaravelCrm\Models\Task;
+use VentureDrake\LaravelCrm\Services\CalendarSyncService;
+use VentureDrake\LaravelCrm\Tests\Stubs\User;
+
+test('CalendarSyncService stores encrypted per-team ICS feeds, masks secret URLs, and syncs stored feeds', function () {
+    $now = Carbon::parse('2026-12-20 10:00:00', 'UTC');
+
+    $icsPayload = <<<'ICS'
+BEGIN:VCALENDAR
+VERSION:2.0
+X-WR-CALNAME:Founder Google Calendar
+BEGIN:VEVENT
+UID:team-ics-meeting-1
+SUMMARY:Portfolio Kickoff with Valle
+DTSTART:20261222T100000Z
+DTEND:20261222T104500Z
+LOCATION:https://meet.google.com/abc-defg-hij
+ATTENDEE:mailto:valle@levatus.eu
+STATUS:CONFIRMED
+END:VEVENT
+END:VCALENDAR
+ICS;
+
+    $service = new CalendarSyncService;
+    $service->setHttpClient(fn (string $method, string $url) => [
+        'status' => 200,
+        'body' => $icsPayload,
+        'error' => '',
+    ]);
+
+    $secretUrl = 'https://calendar.google.com/calendar/ical/founder%40example.com/private-deadbeef12345678/basic.ics';
+    expect($service->maskIcsUrl($secretUrl))
+        ->toContain('/private-••••••••/')
+        ->not->toContain('deadbeef12345678');
+
+    $testResult = $service->testIcsFeed($secretUrl);
+    expect($testResult['ok'])->toBeTrue()
+        ->and($testResult['calendar_name'])->toBe('Founder Google Calendar')
+        ->and($testResult['event_count'])->toBe(1);
+
+    $service->saveTeamFeeds([[
+        'label' => 'Founder Google Calendar',
+        'url' => $secretUrl,
+        'enabled' => true,
+    ]]);
+
+    // Verify encrypted at rest in crm_settings
+    $rawRow = Setting::where('name', CalendarSyncService::STORED_FEEDS_SETTING_KEY)->first();
+    expect($rawRow)->not->toBeNull()
+        ->and((string) $rawRow->value)->toStartWith('enc::')
+        ->and((string) $rawRow->value)->not->toContain('deadbeef12345678');
+
+    $stats = $service->sync(['days_back' => 1, 'days_ahead' => 30], $now);
+    expect($stats['ics_feeds_processed'])->toBe(1)
+        ->and($stats['created'])->toBe(1)
+        ->and($stats['errors'])->toBeEmpty();
+
+    $meeting = Meeting::where('ical_uid', 'team-ics-meeting-1')->first();
+    expect($meeting)->not->toBeNull()
+        ->and($meeting->name)->toBe('Portfolio Kickoff with Valle')
+        ->and($meeting->calendar_source)->toBe('google_ics')
+        ->and($meeting->meeting_url)->toBe('https://meet.google.com/abc-defg-hij');
+
+    $storedAfter = $service->storedTeamFeeds();
+    expect($storedAfter)->toHaveCount(1)
+        ->and($storedAfter[0]['last_synced_at'])->not->toBeNull()
+        ->and($storedAfter[0]['last_error'])->toBeNull();
+});
+
+test('CalendarSyncService gives helpful hint when Google Calendar public URL returns 404', function () {
+    $service = new CalendarSyncService;
+    $service->setHttpClient(fn () => [
+        'status' => 404,
+        'body' => 'Not Found',
+        'error' => '',
+    ]);
+
+    $result = $service->testIcsFeed('https://calendar.google.com/calendar/ical/user%40gmail.com/public/basic.ics');
+
+    expect($result['ok'])->toBeFalse()
+        ->and($result['status'])->toBe(404)
+        ->and($result['error'])->toContain('Secret address in iCal format');
+});
+
+test('CalendarConnect Livewire component adds, toggles, and removes encrypted ICS feeds', function () {
+    $user = User::create([
+        'name' => 'Muzi',
+        'email' => 'muzi-cal@example.com',
+        'password' => bcrypt('secret'),
+    ]);
+    Gate::before(fn () => true);
+    $this->actingAs($user);
+
+    $icsPayload = <<<'ICS'
+BEGIN:VCALENDAR
+VERSION:2.0
+X-WR-CALNAME:Muzi Primary
+BEGIN:VEVENT
+UID:livewire-ics-ev-1
+SUMMARY:Livewire Calendar Sync Check
+DTSTART:20261221T090000Z
+DTEND:20261221T093000Z
+LOCATION:https://meet.google.com/xyz-uvwx-rst
+STATUS:CONFIRMED
+END:VEVENT
+END:VCALENDAR
+ICS;
+
+    $service = new CalendarSyncService;
+    $service->setHttpClient(fn () => [
+        'status' => 200,
+        'body' => $icsPayload,
+        'error' => '',
+    ]);
+    app()->instance(CalendarSyncService::class, $service);
+
+    $url = 'https://calendar.google.com/calendar/ical/muzi%40example.com/private-abcdef987654/basic.ics';
+
+    $component = Livewire::test(CalendarConnect::class)
+        ->assertStatus(200)
+        ->set('feed_label', 'My Google Calendar')
+        ->set('feed_url_input', $url)
+        ->call('addFeed')
+        ->assertSet('feed_url_input', '')
+        ->assertSee('My Google Calendar')
+        ->assertDontSee('abcdef987654');
+
+    $feeds = $component->get('feeds');
+    expect($feeds)->toHaveCount(1)
+        ->and($feeds[0]['enabled'])->toBeTrue();
+
+    $feedId = $feeds[0]['id'];
+
+    $component->call('toggleFeed', $feedId);
+    expect($component->get('feeds')[0]['enabled'])->toBeFalse();
+
+    $component->call('removeFeed', $feedId);
+    expect($component->get('feeds'))->toHaveCount(0);
+});
+
+test('CalendarIndex renders unified meetings, tasks, and unpaid invoices and supports creating meetings', function () {
+    Carbon::setTestNow(Carbon::parse('2026-12-20 10:00:00', 'UTC'));
+
+    try {
+        $user = User::create([
+            'name' => 'Muzi',
+            'email' => 'muzi-unified@example.com',
+            'password' => bcrypt('secret'),
+        ]);
+        Gate::before(fn () => true);
+        $this->actingAs($user);
+
+        Meeting::create([
+            'external_id' => 'ext-gcal-1',
+            'ical_uid' => 'uid-gcal-1',
+            'calendar_source' => 'google_ics',
+            'calendar_account' => 'Google Calendar',
+            'name' => 'Google Synced Strategy Call',
+            'start_at' => Carbon::parse('2026-12-21 10:00:00', 'UTC'),
+            'finish_at' => Carbon::parse('2026-12-21 10:30:00', 'UTC'),
+            'meeting_url' => 'https://meet.google.com/aaa-bbbb-ccc',
+        ]);
+
+        Task::create([
+            'external_id' => 'ext-task-1',
+            'name' => 'Send Month 2 Invoice Reminder',
+            'due_at' => Carbon::parse('2026-12-23 12:00:00', 'UTC'),
+        ]);
+
+        $invoice = Invoice::create([
+            'reference' => 'TFA-INV1006',
+            'due_date' => '2026-12-30',
+            'subtotal' => 550,
+            'tax' => 0,
+            'total' => 550,
+            'amount_due' => 550,
+            'currency' => 'USD',
+        ]);
+        $invoiceNumber = $invoice->fresh()->invoice_id;
+
+        Livewire::test(CalendarIndex::class)
+            ->assertStatus(200)
+            ->assertSee('Google Synced Strategy Call')
+            ->assertSee('Send Month 2 Invoice Reminder')
+            ->assertSee($invoiceNumber)
+            ->call('setViewMode', 'week')
+            ->assertSet('viewMode', 'week')
+            ->call('setViewMode', 'agenda')
+            ->assertSet('viewMode', 'agenda')
+            ->set('showInvoices', false)
+            ->assertDontSee($invoiceNumber)
+            ->call('openCreateModal', '2026-12-22')
+            ->set('newTitle', 'Manual CRM Follow-Up')
+            ->set('newStartTime', '14:00')
+            ->set('newEndTime', '14:45')
+            ->set('newLocation', 'https://meet.google.com/new-call-123')
+            ->call('createMeeting')
+            ->assertSee('Manual CRM Follow-Up');
+
+        expect(Meeting::where('name', 'Manual CRM Follow-Up')->exists())->toBeTrue();
+    } finally {
+        Carbon::setTestNow();
+    }
+});

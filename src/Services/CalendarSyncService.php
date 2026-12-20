@@ -4,16 +4,26 @@ namespace VentureDrake\LaravelCrm\Services;
 
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\Schema;
 use Ramsey\Uuid\Uuid;
 use VentureDrake\LaravelCrm\Models\Email;
 use VentureDrake\LaravelCrm\Models\EmailAccount;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\Meeting;
 use VentureDrake\LaravelCrm\Models\Person;
+use VentureDrake\LaravelCrm\Models\Setting;
+use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 
 class CalendarSyncService
 {
+    public const STORED_FEEDS_SETTING_KEY = 'calendar_ics_feeds';
+
+    public const TIMEZONE_SETTING_KEY = 'calendar_sync_timezone';
+
+    public const SKIP_ROUTINE_SETTING_KEY = 'calendar_sync_skip_routine';
     private const FREEMAIL_DOMAINS = [
         'gmail.com',
         'googlemail.com',
@@ -60,7 +70,9 @@ class CalendarSyncService
             : (bool) config('laravel-crm.calendar_sync.skip_routine_recurring', true);
         $dryRun = (bool) ($options['dry_run'] ?? false);
         $accountFilter = isset($options['account']) && $options['account'] !== '' ? trim((string) $options['account']) : null;
-        $defaultTimezone = (string) config('laravel-crm.calendar_sync.default_timezone', 'Africa/Johannesburg');
+        $teamFilter = isset($options['team_id']) && $options['team_id'] !== '' ? (int) $options['team_id'] : null;
+        $ownerFilter = isset($options['owner_id']) && $options['owner_id'] !== '' ? (int) $options['owner_id'] : null;
+        $defaultTimezone = (string) ($options['timezone'] ?? config('laravel-crm.calendar_sync.default_timezone', 'Africa/Johannesburg'));
 
         $windowStart = $nowUtc->copy()->subDays($daysBack)->startOfDay();
         $windowEnd = $nowUtc->copy()->addDays($daysAhead)->endOfDay();
@@ -80,7 +92,7 @@ class CalendarSyncService
         $contactIndex = $this->buildContactIndex();
 
         // 1. CalDAV sync across active EmailAccounts
-        $accounts = $this->resolveCalDavAccounts($accountFilter);
+        $accounts = $this->resolveCalDavAccounts($accountFilter, $teamFilter);
         foreach ($accounts as $account) {
             $caldavBase = $this->resolveCalDavBaseUrl($account);
             if ($caldavBase === null) {
@@ -103,8 +115,8 @@ class CalendarSyncService
                     events: $events,
                     source: 'caldav',
                     accountLabel: strtolower((string) $account->from_email),
-                    teamId: $account->team_id ? (int) $account->team_id : null,
-                    ownerId: $account->user_owner_id ? (int) $account->user_owner_id : null,
+                    teamId: $account->team_id ? (int) $account->team_id : $teamFilter,
+                    ownerId: $account->user_owner_id ? (int) $account->user_owner_id : $ownerFilter,
                     windowStart: $windowStart,
                     windowEnd: $windowEnd,
                     skipRoutine: $skipRoutine,
@@ -118,15 +130,24 @@ class CalendarSyncService
             }
         }
 
-        // 2. ICS feed sync (Google Calendar secret iCal URLs, Apple iCloud, etc.)
-        $icsFeeds = $this->resolveIcsFeeds($options['ics'] ?? null, $accountFilter);
+        // 2. ICS feed sync (per-tenant DB feeds + global .env feeds + CLI --ics feeds)
+        $icsFeeds = $this->resolveIcsFeeds($options['ics'] ?? null, $accountFilter, $teamFilter);
+        $feedStatuses = [];
+
         foreach ($icsFeeds as $feed) {
             $stats['ics_feeds_processed']++;
 
             try {
                 $res = $this->request('GET', $feed['url']);
                 if ($res['status'] < 200 || $res['status'] >= 300) {
-                    $stats['errors'][] = sprintf('[%s] ICS fetch failed (HTTP %d): %s', $feed['label'], $res['status'], $res['error'] ?: 'non-2xx response');
+                    $err = sprintf('HTTP %d: %s', $res['status'], $res['error'] ?: 'non-2xx response');
+                    $stats['errors'][] = sprintf('[%s] ICS fetch failed (%s)', $feed['label'], $err);
+                    if (! empty($feed['feed_id'])) {
+                        $feedStatuses[$feed['team_id'] ?? 0][$feed['feed_id']] = [
+                            'last_synced_at' => $nowUtc->toIso8601String(),
+                            'last_error' => $err,
+                        ];
+                    }
 
                     continue;
                 }
@@ -136,8 +157,8 @@ class CalendarSyncService
                     events: $events,
                     source: $feed['source'],
                     accountLabel: $feed['label'],
-                    teamId: null,
-                    ownerId: null,
+                    teamId: $feed['team_id'] ?? $teamFilter,
+                    ownerId: $ownerFilter,
                     windowStart: $windowStart,
                     windowEnd: $windowEnd,
                     skipRoutine: $skipRoutine,
@@ -146,9 +167,26 @@ class CalendarSyncService
                     stats: $stats,
                     nowUtc: $nowUtc
                 );
+
+                if (! empty($feed['feed_id'])) {
+                    $feedStatuses[$feed['team_id'] ?? 0][$feed['feed_id']] = [
+                        'last_synced_at' => $nowUtc->toIso8601String(),
+                        'last_error' => null,
+                    ];
+                }
             } catch (\Throwable $e) {
                 $stats['errors'][] = sprintf('[%s] ICS sync failed: %s', $feed['label'], $e->getMessage());
+                if (! empty($feed['feed_id'])) {
+                    $feedStatuses[$feed['team_id'] ?? 0][$feed['feed_id']] = [
+                        'last_synced_at' => $nowUtc->toIso8601String(),
+                        'last_error' => $e->getMessage(),
+                    ];
+                }
             }
+        }
+
+        if (! $dryRun && $feedStatuses !== []) {
+            $this->persistFeedSyncStatuses($feedStatuses);
         }
 
         return $stats;
@@ -447,9 +485,13 @@ class CalendarSyncService
     /**
      * @return Collection<int, EmailAccount>
      */
-    protected function resolveCalDavAccounts(?string $accountFilter)
+    protected function resolveCalDavAccounts(?string $accountFilter, ?int $teamFilter = null)
     {
         $query = EmailAccount::withoutGlobalScopes()->where('is_active', true);
+
+        if ($teamFilter !== null) {
+            $query->where('team_id', $teamFilter);
+        }
 
         if ($accountFilter !== null) {
             $query->where(function ($q) use ($accountFilter) {
@@ -498,17 +540,294 @@ class CalendarSyncService
     }
 
     /**
-     * @return array<int, array{label: string, url: string, source: string}>
+     * Test connectivity and parseability of an ICS feed URL before saving.
+     *
+     * @return array{ok: bool, status: int, calendar_name: ?string, event_count: int, error: ?string}
      */
-    protected function resolveIcsFeeds(mixed $optionFeeds, ?string $accountFilter): array
+    public function testIcsFeed(string $url, string $defaultTimezone = 'Africa/Johannesburg'): array
     {
+        $url = trim($url);
+        if ($url === '' || ! preg_match('#^https?://#i', $url)) {
+            return [
+                'ok' => false,
+                'status' => 0,
+                'calendar_name' => null,
+                'event_count' => 0,
+                'error' => 'Please enter a valid http:// or https:// iCal (.ics) URL.',
+            ];
+        }
+
+        $res = $this->request('GET', $url);
+        if ($res['status'] < 200 || $res['status'] >= 300) {
+            $hint = '';
+            if ($res['status'] === 404 && str_contains(strtolower($url), 'calendar.google.com') && str_contains($url, '/public/')) {
+                $hint = ' Use Google Calendar\'s "Secret address in iCal format" (/private-.../basic.ics) instead of the public URL.';
+            }
+
+            return [
+                'ok' => false,
+                'status' => $res['status'],
+                'calendar_name' => null,
+                'event_count' => 0,
+                'error' => sprintf('Feed returned HTTP %d.%s', $res['status'], $hint ?: ($res['error'] ? ' '.$res['error'] : '')),
+            ];
+        }
+
+        if (! str_contains($res['body'], 'BEGIN:VCALENDAR')) {
+            return [
+                'ok' => false,
+                'status' => $res['status'],
+                'calendar_name' => null,
+                'event_count' => 0,
+                'error' => 'The URL did not return a valid iCalendar (VCALENDAR) feed.',
+            ];
+        }
+
+        $calendarName = null;
+        if (preg_match('/^X-WR-CALNAME(?:;[^:]+)?:(.+)$/mi', $res['body'], $m)) {
+            $calendarName = trim($m[1]);
+        }
+
+        $events = $this->parseIcsEvents($res['body'], $defaultTimezone);
+
+        return [
+            'ok' => true,
+            'status' => $res['status'],
+            'calendar_name' => $calendarName,
+            'event_count' => count($events),
+            'error' => null,
+        ];
+    }
+
+    /**
+     * Read encrypted per-team ICS feeds stored in crm_settings.
+     *
+     * @return array<int, array{id: string, label: string, url: string, source: string, enabled: bool, team_id: ?int, last_synced_at: ?string, last_error: ?string}>
+     */
+    public function storedTeamFeeds(?int $teamId = null): array
+    {
+        $table = (new Setting)->getTable();
+        if (! Schema::hasTable($table)) {
+            return [];
+        }
+
+        $query = Setting::query()
+            ->withoutGlobalScope(BelongsToTeamsScope::class)
+            ->where('name', self::STORED_FEEDS_SETTING_KEY);
+
+        if ($teamId !== null) {
+            $query->where('team_id', $teamId);
+        }
+
+        $feeds = [];
+        foreach ($query->get() as $row) {
+            $raw = $this->decryptSettingValue($row->value);
+            if ($raw === null || trim($raw) === '') {
+                continue;
+            }
+
+            $decoded = json_decode($raw, true);
+            if (! is_array($decoded)) {
+                continue;
+            }
+
+            $rowTeamId = $row->team_id ? (int) $row->team_id : null;
+
+            foreach ($decoded as $item) {
+                if (! is_array($item)) {
+                    continue;
+                }
+
+                $url = trim((string) ($item['url'] ?? ''));
+                if ($url === '' || ! str_starts_with($url, 'http')) {
+                    continue;
+                }
+
+                $label = trim((string) ($item['label'] ?? ''));
+                if ($label === '') {
+                    $label = $this->deriveIcsLabel($url);
+                }
+
+                $feeds[] = [
+                    'id' => (string) ($item['id'] ?? Uuid::uuid4()->toString()),
+                    'label' => $label,
+                    'url' => $url,
+                    'source' => (string) ($item['source'] ?? $this->detectIcsSource($url)),
+                    'enabled' => (bool) ($item['enabled'] ?? true),
+                    'team_id' => $rowTeamId,
+                    'last_synced_at' => isset($item['last_synced_at']) ? (string) $item['last_synced_at'] : null,
+                    'last_error' => isset($item['last_error']) ? (string) $item['last_error'] : null,
+                ];
+            }
+        }
+
+        return $feeds;
+    }
+
+    /**
+     * Save encrypted ICS feeds for a team (or current tenant when null).
+     *
+     * @param  array<int, array<string, mixed>>  $feeds
+     */
+    public function saveTeamFeeds(array $feeds, ?int $teamId = null): void
+    {
+        $normalized = [];
+        foreach ($feeds as $item) {
+            $url = trim((string) ($item['url'] ?? ''));
+            if ($url === '' || ! str_starts_with($url, 'http')) {
+                continue;
+            }
+
+            $label = trim((string) ($item['label'] ?? ''));
+            if ($label === '') {
+                $label = $this->deriveIcsLabel($url);
+            }
+
+            $normalized[] = [
+                'id' => (string) ($item['id'] ?? Uuid::uuid4()->toString()),
+                'label' => $label,
+                'url' => $url,
+                'source' => $this->detectIcsSource($url),
+                'enabled' => (bool) ($item['enabled'] ?? true),
+                'last_synced_at' => $item['last_synced_at'] ?? null,
+                'last_error' => $item['last_error'] ?? null,
+            ];
+        }
+
+        $encrypted = SettingService::ENCRYPTED_PREFIX.Crypt::encryptString(json_encode($normalized));
+
+        if ($teamId !== null) {
+            Setting::query()
+                ->withoutGlobalScope(BelongsToTeamsScope::class)
+                ->updateOrCreate(
+                    ['name' => self::STORED_FEEDS_SETTING_KEY, 'team_id' => $teamId],
+                    ['value' => $encrypted, 'label' => 'Calendar ICS Feeds']
+                );
+        } else {
+            app(SettingService::class)->set(self::STORED_FEEDS_SETTING_KEY, $encrypted, 'Calendar ICS Feeds');
+        }
+    }
+
+    public function detectIcsSource(string $url): string
+    {
+        $lower = strtolower($url);
+        if (str_contains($lower, 'calendar.google.com')) {
+            return 'google_ics';
+        }
+        if (str_contains($lower, 'icloud.com')) {
+            return 'icloud_ics';
+        }
+        if (str_contains($lower, 'outlook.live.com') || str_contains($lower, 'outlook.office365.com')) {
+            return 'outlook_ics';
+        }
+
+        return 'ics';
+    }
+
+    public function maskIcsUrl(string $url): string
+    {
+        $masked = preg_replace('#/private-[^/]+/#i', '/private-••••••••/', $url) ?? $url;
+        if ($masked !== $url) {
+            return $masked;
+        }
+
+        $parts = parse_url($url);
+        if (! is_array($parts) || empty($parts['host'])) {
+            return '••••••••';
+        }
+
+        $path = (string) ($parts['path'] ?? '');
+        $suffix = mb_strlen($path) > 12 ? '…'.mb_substr($path, -12) : $path;
+
+        return ($parts['scheme'] ?? 'https').'://'.$parts['host'].'/'.$suffix;
+    }
+
+    protected function decryptSettingValue(mixed $value): ?string
+    {
+        if (! is_string($value) || $value === '') {
+            return null;
+        }
+
+        if (str_starts_with($value, SettingService::ENCRYPTED_PREFIX)) {
+            try {
+                return Crypt::decryptString(substr($value, strlen(SettingService::ENCRYPTED_PREFIX)));
+            } catch (DecryptException) {
+                return null;
+            }
+        }
+
+        return $value;
+    }
+
+    /**
+     * @param  array<int, array<string, array{last_synced_at: string, last_error: ?string}>>  $statusesByTeam
+     */
+    protected function persistFeedSyncStatuses(array $statusesByTeam): void
+    {
+        foreach ($statusesByTeam as $teamKey => $byId) {
+            $teamId = $teamKey > 0 ? (int) $teamKey : null;
+            $feeds = $this->storedTeamFeeds($teamId);
+            if ($feeds === []) {
+                continue;
+            }
+
+            $changed = false;
+            foreach ($feeds as &$feed) {
+                $fid = $feed['id'];
+                if (isset($byId[$fid])) {
+                    $feed['last_synced_at'] = $byId[$fid]['last_synced_at'];
+                    $feed['last_error'] = $byId[$fid]['last_error'];
+                    $changed = true;
+                }
+            }
+            unset($feed);
+
+            if ($changed) {
+                $this->saveTeamFeeds($feeds, $teamId);
+            }
+        }
+    }
+
+    /**
+     * @return array<int, array{label: string, url: string, source: string, team_id: ?int, feed_id: ?string}>
+     */
+    protected function resolveIcsFeeds(mixed $optionFeeds, ?string $accountFilter, ?int $teamFilter = null): array
+    {
+        $feeds = [];
+        $seen = [];
+
+        // 1. Per-tenant stored ICS feeds from crm_settings
+        foreach ($this->storedTeamFeeds($teamFilter) as $stored) {
+            if (! $stored['enabled']) {
+                continue;
+            }
+
+            if ($accountFilter !== null && strcasecmp($stored['label'], $accountFilter) !== 0) {
+                continue;
+            }
+
+            $dedupeKey = ($stored['team_id'] ?? 0).'|'.$stored['url'];
+            $seen[$dedupeKey] = true;
+
+            $feeds[] = [
+                'label' => $stored['label'],
+                'url' => $stored['url'],
+                'source' => $stored['source'],
+                'team_id' => $stored['team_id'],
+                'feed_id' => $stored['id'],
+            ];
+        }
+
+        // 2. Global .env feeds + CLI --ics feeds
         $rawItems = [];
 
-        $configured = config('laravel-crm.calendar_sync.ics_feeds', '');
-        if (is_array($configured)) {
-            $rawItems = array_merge($rawItems, $configured);
-        } elseif (is_string($configured) && trim($configured) !== '') {
-            $rawItems = array_merge($rawItems, preg_split('/\s*,\s*/', trim($configured)) ?: []);
+        if ($teamFilter === null) {
+            $configured = config('laravel-crm.calendar_sync.ics_feeds', '');
+            if (is_array($configured)) {
+                $rawItems = array_merge($rawItems, $configured);
+            } elseif (is_string($configured) && trim($configured) !== '') {
+                $rawItems = array_merge($rawItems, preg_split('/\s*,\s*/', trim($configured)) ?: []);
+            }
         }
 
         if (is_array($optionFeeds)) {
@@ -517,7 +836,6 @@ class CalendarSyncService
             $rawItems[] = trim($optionFeeds);
         }
 
-        $feeds = [];
         foreach ($rawItems as $item) {
             $item = trim((string) $item);
             if ($item === '') {
@@ -541,11 +859,18 @@ class CalendarSyncService
                 continue;
             }
 
-            $source = str_contains(strtolower($url), 'calendar.google.com') ? 'google_ics' : 'ics';
+            $dedupeKey = ($teamFilter ?? 0).'|'.$url;
+            if (isset($seen[$dedupeKey])) {
+                continue;
+            }
+            $seen[$dedupeKey] = true;
+
             $feeds[] = [
                 'label' => $label,
                 'url' => $url,
-                'source' => $source,
+                'source' => $this->detectIcsSource($url),
+                'team_id' => $teamFilter,
+                'feed_id' => null,
             ];
         }
 

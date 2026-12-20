@@ -4,6 +4,8 @@ use Dcblogdev\Xero\Facades\Xero;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\View;
 use VentureDrake\LaravelCrm\Http\Middleware\HasCrmAccess;
+use VentureDrake\LaravelCrm\Livewire\Calendar\CalendarIndex;
+use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\Calendar\CalendarConnect;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\PayPal\PayPalConnect;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\Sms\SmsProviderConnect;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\Xero\XeroConnect;
@@ -1702,6 +1704,10 @@ Route::group(['prefix' => 'integrations', 'middleware' => 'auth.laravel-crm'], f
         Route::get('', PayPalConnect::class)->name('laravel-crm.integrations.paypal');
     });
 
+    Route::group(['prefix' => 'calendar'], function () {
+        Route::get('', CalendarConnect::class)->name('laravel-crm.integrations.calendar');
+    });
+
     Route::group(['prefix' => 'sms'], function () {
         Route::get('', SmsProviderConnect::class)->name('laravel-crm.integrations.sms');
     });
@@ -1716,6 +1722,12 @@ Route::group(['prefix' => 'integrations', 'middleware' => 'auth.laravel-crm'], f
 Route::get('integrations', function () {
     return redirect(route('laravel-crm.integrations.xero'));
 })->name('laravel-crm.integrations');
+
+/* Unified Internal Calendar */
+
+Route::group(['prefix' => 'calendar', 'middleware' => 'auth.laravel-crm'], function () {
+    Route::get('', CalendarIndex::class)->name('laravel-crm.calendar.index');
+});
 
 /* Monitors */
 

@@ -168,6 +168,7 @@
                     <x-mary-menu-item title="Opportunities" icon="o-bolt" link="{{ url(route('laravel-crm.opportunities.index')) }}" />
                 </div>
                 <x-mary-menu-item title="Onboarding" icon="o-rocket-launch" link="{{ url(route('laravel-crm.onboarding.index')) }}" />
+                <x-mary-menu-item title="Calendar" icon="o-calendar" link="{{ url(route('laravel-crm.calendar.index')) }}" />
                 @can('view crm tasks')
                     <x-mary-menu-item title="Tasks" icon="fas.tasks" link="{{ url(route('laravel-crm.tasks.index')) }}" />
                 @endcan

@@ -5,7 +5,9 @@
      panel with `active-tab + .tab-content`, so the panel has to be emitted immediately
      after the active tab, inside the tablist — hence the slot. --}}
 @php
-    if (request()->routeIs('laravel-crm.integrations.paypal*')) {
+    if (request()->routeIs('laravel-crm.integrations.calendar*')) {
+        $activeIntegrationTab = 'calendar';
+    } elseif (request()->routeIs('laravel-crm.integrations.paypal*')) {
         $activeIntegrationTab = 'paypal';
     } elseif (request()->routeIs('laravel-crm.integrations.sms*') || request()->routeIs('laravel-crm.integrations.clicksend*')) {
         $activeIntegrationTab = 'sms';
@@ -16,6 +18,7 @@
     $integrationTabs = [
         ['key' => 'xero', 'label' => 'Xero', 'url' => route('laravel-crm.integrations.xero')],
         ['key' => 'paypal', 'label' => 'PayPal', 'url' => route('laravel-crm.integrations.paypal')],
+        ['key' => 'calendar', 'label' => 'Calendar', 'url' => route('laravel-crm.integrations.calendar')],
     ];
 
     if (\VentureDrake\LaravelCrm\Support\Modules::enabled('sms-marketing')) {

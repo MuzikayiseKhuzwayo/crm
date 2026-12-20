@@ -1,0 +1,343 @@
+<div class="crm-content">
+    <x-mary-header title="Calendar" subtitle="Unified schedule across connected Google/ICS calendars, email mailboxes, bookings, tasks, and invoices" class="mb-4" progress-indicator>
+        <x-slot:actions>
+            <x-mary-button
+                label="Connect Calendar"
+                icon="o-link"
+                link="{{ route('laravel-crm.integrations.calendar') }}"
+                class="btn-outline btn-sm"
+            />
+            <x-mary-button
+                label="Sync Now"
+                icon="o-arrow-path"
+                wire:click="syncCalendars"
+                spinner="syncCalendars"
+                class="btn-outline btn-sm"
+            />
+            <x-mary-button
+                label="New Meeting"
+                icon="o-plus"
+                wire:click="openCreateModal"
+                class="btn-primary text-white btn-sm"
+            />
+        </x-slot:actions>
+    </x-mary-header>
+
+    {{-- Pinned Controls Bar --}}
+    <div data-slot="controls" class="rounded-xl border border-base-300 bg-base-100 p-3 mb-4 grid gap-3">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-2">
+                <div class="join">
+                    <button type="button" wire:click="prevPeriod" aria-label="Previous period" class="btn btn-sm btn-outline join-item">
+                        <x-mary-icon name="o-chevron-left" class="w-4 h-4" />
+                    </button>
+                    <button type="button" wire:click="goToday" class="btn btn-sm btn-outline join-item">Today</button>
+                    <button type="button" wire:click="nextPeriod" aria-label="Next period" class="btn btn-sm btn-outline join-item">
+                        <x-mary-icon name="o-chevron-right" class="w-4 h-4" />
+                    </button>
+                </div>
+                <h2 class="text-base font-semibold tabular-nums ml-1">{{ $rangeLabel }}</h2>
+                <span class="badge badge-ghost badge-sm tabular-nums">{{ count($events) }} items</span>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+                <input
+                    type="search"
+                    wire:model.live.debounce.250ms="search"
+                    placeholder="Filter events..."
+                    aria-label="Filter calendar events"
+                    class="input input-bordered input-sm w-44"
+                />
+
+                <div role="group" aria-label="Calendar view mode" class="join">
+                    <button
+                        type="button"
+                        wire:click="setViewMode('month')"
+                        class="btn btn-sm join-item {{ $viewMode === 'month' ? 'btn-primary text-white' : 'btn-outline' }}"
+                    >Month</button>
+                    <button
+                        type="button"
+                        wire:click="setViewMode('week')"
+                        class="btn btn-sm join-item {{ $viewMode === 'week' ? 'btn-primary text-white' : 'btn-outline' }}"
+                    >Week</button>
+                    <button
+                        type="button"
+                        wire:click="setViewMode('agenda')"
+                        class="btn btn-sm join-item {{ $viewMode === 'agenda' ? 'btn-primary text-white' : 'btn-outline' }}"
+                    >Agenda</button>
+                </div>
+            </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-2 pt-2 border-t border-base-300 text-xs">
+            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input type="checkbox" wire:model.live="showIcs" class="checkbox checkbox-xs checkbox-info" />
+                <span>Google &amp; ICS</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input type="checkbox" wire:model.live="showCaldav" class="checkbox checkbox-xs checkbox-secondary" />
+                <span>Email CalDAV</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input type="checkbox" wire:model.live="showManualMeetings" class="checkbox checkbox-xs checkbox-primary" />
+                <span>CRM Meetings</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input type="checkbox" wire:model.live="showBookings" class="checkbox checkbox-xs checkbox-accent" />
+                <span>Pre-Call Bookings</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input type="checkbox" wire:model.live="showTasks" class="checkbox checkbox-xs checkbox-warning" />
+                <span>Tasks</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input type="checkbox" wire:model.live="showInvoices" class="checkbox checkbox-xs checkbox-error" />
+                <span>Invoices Due</span>
+            </label>
+            <span class="ml-auto opacity-65 tabular-nums">Timezone: {{ $timezone }}</span>
+        </div>
+    </div>
+
+    {{-- Month View --}}
+    @if($viewMode === 'month')
+        <div class="rounded-xl border border-base-300 bg-base-100 overflow-hidden">
+            <div class="grid grid-cols-7 border-b border-base-300 bg-base-200/50 text-xs font-medium text-base-content/75">
+                @foreach(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as $weekdayHeader)
+                    <div class="px-2.5 py-2 border-r last:border-r-0 border-base-300">{{ $weekdayHeader }}</div>
+                @endforeach
+            </div>
+            <div class="grid grid-cols-7">
+                @foreach($days as $day)
+                    <div class="min-h-32 p-2 border-r border-b border-base-300 flex flex-col gap-1 {{ $day['is_current_month'] ? 'bg-base-100' : 'bg-base-200/35 opacity-70' }}">
+                        <div class="flex items-center justify-between gap-1">
+                            <button
+                                type="button"
+                                wire:click="focusDay('{{ $day['date'] }}')"
+                                aria-label="View agenda for {{ $day['date'] }}"
+                                class="text-xs font-medium tabular-nums px-1.5 py-0.5 rounded-md {{ $day['is_today'] ? 'bg-primary text-primary-content' : 'hover:bg-base-200' }}"
+                            >
+                                {{ $day['day_number'] }}
+                            </button>
+                            <button
+                                type="button"
+                                wire:click="openCreateModal('{{ $day['date'] }}')"
+                                aria-label="Add meeting on {{ $day['date'] }}"
+                                class="btn btn-ghost btn-xs px-1 opacity-40 hover:opacity-100"
+                                title="Add meeting"
+                            >+</button>
+                        </div>
+
+                        <div class="flex flex-col gap-1">
+                            @foreach(array_slice($day['events'], 0, 4) as $event)
+                                <button
+                                    type="button"
+                                    wire:click="openEvent('{{ $event['kind'] }}', {{ $event['record_id'] }})"
+                                    aria-label="Inspect {{ $event['source_label'] }} {{ $event['title'] }} at {{ $event['time_label'] }}"
+                                    class="w-full text-left px-1.5 py-1 rounded-md border border-base-300 bg-base-200/60 hover:bg-base-200 text-xs leading-tight flex items-center gap-1.5 transition-colors"
+                                >
+                                    <span class="w-2 h-2 rounded-full shrink-0 {{ str_replace('badge-', 'bg-', $event['badge_class']) }}"></span>
+                                    <span class="tabular-nums opacity-70 shrink-0">{{ substr($event['time_label'], 0, 5) }}</span>
+                                    <span class="truncate font-medium">{{ $event['title'] }}</span>
+                                </button>
+                            @endforeach
+
+                            @if(count($day['events']) > 4)
+                                <button
+                                    type="button"
+                                    wire:click="focusDay('{{ $day['date'] }}')"
+                                    class="text-[11px] font-medium text-primary hover:underline text-left px-1 tabular-nums"
+                                >
+                                    +{{ count($day['events']) - 4 }} more
+                                </button>
+                            @endif
+                        </div>
+                    </div>
+                @endforeach
+            </div>
+        </div>
+    @elseif($viewMode === 'week')
+        {{-- Week View --}}
+        <div class="grid grid-cols-1 md:grid-cols-7 gap-3">
+            @foreach($days as $day)
+                <div class="rounded-xl border border-base-300 bg-base-100 p-3 flex flex-col gap-2 min-h-72">
+                    <div class="flex items-center justify-between pb-2 border-b border-base-300">
+                        <div>
+                            <div class="text-xs opacity-70">{{ $day['weekday'] }}</div>
+                            <div class="text-sm font-semibold tabular-nums {{ $day['is_today'] ? 'text-primary' : '' }}">
+                                {{ $day['month_short'] }} {{ $day['day_number'] }}
+                            </div>
+                        </div>
+                        <button
+                            type="button"
+                            wire:click="openCreateModal('{{ $day['date'] }}')"
+                            aria-label="Add meeting on {{ $day['date'] }}"
+                            class="btn btn-ghost btn-xs"
+                        >+</button>
+                    </div>
+
+                    @if(empty($day['events']))
+                        <div class="text-xs opacity-50 py-4 text-center">No events</div>
+                    @else
+                        <div class="flex flex-col gap-2">
+                            @foreach($day['events'] as $event)
+                                <button
+                                    type="button"
+                                    wire:click="openEvent('{{ $event['kind'] }}', {{ $event['record_id'] }})"
+                                    aria-label="Inspect {{ $event['source_label'] }} {{ $event['title'] }} at {{ $event['time_label'] }}"
+                                    class="w-full text-left p-2 rounded-lg border border-base-300 bg-base-200/50 hover:bg-base-200 grid gap-1 transition-colors"
+                                >
+                                    <div class="flex items-center justify-between gap-1 text-[11px]">
+                                        <span class="tabular-nums opacity-75">{{ $event['time_label'] }}</span>
+                                        <span class="badge badge-xs {{ $event['badge_class'] }}">{{ $event['source_label'] }}</span>
+                                    </div>
+                                    <div class="text-xs font-medium leading-snug">{{ $event['title'] }}</div>
+                                    @if($event['meeting_url'])
+                                        <div class="text-[11px] text-primary truncate">Video link attached</div>
+                                    @endif
+                                </button>
+                            @endforeach
+                        </div>
+                    @endif
+                </div>
+            @endforeach
+        </div>
+    @else
+        {{-- Agenda View --}}
+        <div class="rounded-xl border border-base-300 bg-base-100 divide-y divide-base-300">
+            @php $groupedDays = array_filter($days, fn ($d) => ! empty($d['events'])); @endphp
+            @if(empty($groupedDays))
+                <div class="p-8 text-center text-sm opacity-75">
+                    No events scheduled in this 30-day window.
+                </div>
+            @else
+                @foreach($groupedDays as $day)
+                    <div class="p-4 grid grid-cols-1 md:grid-cols-12 gap-3">
+                        <div class="md:col-span-3">
+                            <div class="text-sm font-semibold tabular-nums {{ $day['is_today'] ? 'text-primary' : '' }}">
+                                {{ $day['weekday'] }}, {{ $day['month_short'] }} {{ $day['day_number'] }}
+                                @if($day['is_today'])
+                                    <span class="badge badge-primary badge-xs ml-1 text-white">Today</span>
+                                @endif
+                            </div>
+                            <div class="text-xs opacity-65 tabular-nums">{{ count($day['events']) }} item(s)</div>
+                        </div>
+                        <div class="md:col-span-9 grid gap-2">
+                            @foreach($day['events'] as $event)
+                                <div class="p-3 rounded-lg border border-base-300 bg-base-200/40 flex flex-wrap items-center justify-between gap-3">
+                                    <button
+                                        type="button"
+                                        wire:click="openEvent('{{ $event['kind'] }}', {{ $event['record_id'] }})"
+                                        aria-label="Inspect {{ $event['source_label'] }} {{ $event['title'] }} at {{ $event['time_label'] }}"
+                                        class="text-left min-w-0 flex-1 grid gap-1"
+                                    >
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <span class="text-xs font-mono tabular-nums opacity-80">{{ $event['time_label'] }}</span>
+                                            <span class="badge badge-xs {{ $event['badge_class'] }}">{{ $event['source_label'] }}</span>
+                                            @if($event['account_label'])
+                                                <span class="text-xs opacity-65">{{ $event['account_label'] }}</span>
+                                            @endif
+                                        </div>
+                                        <div class="text-sm font-medium">{{ $event['title'] }}</div>
+                                        @if($event['linked_label'])
+                                            <div class="text-xs opacity-75">{{ $event['linked_label'] }}</div>
+                                        @endif
+                                    </button>
+                                    <div class="flex items-center gap-2 shrink-0">
+                                        @if($event['meeting_url'])
+                                            <a
+                                                href="{{ $event['meeting_url'] }}"
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                class="btn btn-primary btn-xs text-white"
+                                            >Join</a>
+                                        @endif
+                                        @if($event['linked_url'])
+                                            <a href="{{ $event['linked_url'] }}" class="btn btn-outline btn-xs">Open Record</a>
+                                        @endif
+                                    </div>
+                                </div>
+                            @endforeach
+                        </div>
+                    </div>
+                @endforeach
+            @endif
+        </div>
+    @endif
+
+    {{-- Event Detail Modal --}}
+    <x-mary-modal wire:model="showEventModal" title="{{ $selectedEvent['title'] ?? 'Event Details' }}" class="backdrop-blur-xs">
+        @if($selectedEvent)
+            <div class="grid gap-3 text-sm">
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="badge badge-sm {{ $selectedEvent['badge_class'] }}">{{ $selectedEvent['source_label'] }}</span>
+                    @if($selectedEvent['account_label'])
+                        <span class="badge badge-sm badge-outline">{{ $selectedEvent['account_label'] }}</span>
+                    @endif
+                    <span class="text-xs opacity-75 tabular-nums">{{ $selectedEvent['date'] }} &middot; {{ $selectedEvent['time_label'] }} ({{ $timezone }})</span>
+                </div>
+
+                @if($selectedEvent['location'])
+                    <div>
+                        <div class="text-xs opacity-65">Location</div>
+                        <div class="font-medium break-all">{{ $selectedEvent['location'] }}</div>
+                    </div>
+                @endif
+
+                @if($selectedEvent['linked_label'] && $selectedEvent['linked_url'])
+                    <div>
+                        <div class="text-xs opacity-65">Linked CRM Record</div>
+                        <a href="{{ $selectedEvent['linked_url'] }}" class="link link-primary font-medium">{{ $selectedEvent['linked_label'] }}</a>
+                    </div>
+                @endif
+
+                @if(! empty($selectedEvent['attendees']))
+                    <div>
+                        <div class="text-xs opacity-65 mb-1">Attendees</div>
+                        <div class="flex flex-wrap gap-1.5">
+                            @foreach($selectedEvent['attendees'] as $attendee)
+                                <span class="badge badge-outline badge-sm">
+                                    {{ is_array($attendee) ? ($attendee['email'] ?? $attendee['name'] ?? json_encode($attendee)) : $attendee }}
+                                </span>
+                            @endforeach
+                        </div>
+                    </div>
+                @endif
+
+                @if($selectedEvent['description'])
+                    <div>
+                        <div class="text-xs opacity-65 mb-1">Notes / Description</div>
+                        <div class="rounded-lg border border-base-300 bg-base-200/40 p-3 text-xs whitespace-pre-line max-h-48 overflow-y-auto">{{ $selectedEvent['description'] }}</div>
+                    </div>
+                @endif
+            </div>
+
+            <x-slot:actions>
+                @if($selectedEvent['meeting_url'])
+                    <a href="{{ $selectedEvent['meeting_url'] }}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm text-white">Join Meeting</a>
+                @endif
+                @if($selectedEvent['kind'] === 'task')
+                    <x-mary-button label="Mark Complete" wire:click="completeSelected" class="btn-success btn-sm text-white" spinner="completeSelected" />
+                @endif
+                <x-mary-button label="Close" wire:click="closeEventModal" class="btn-outline btn-sm" />
+            </x-slot:actions>
+        @endif
+    </x-mary-modal>
+
+    {{-- Quick Create Meeting Modal --}}
+    <x-mary-modal wire:model="showCreateModal" title="Schedule CRM Meeting" class="backdrop-blur-xs">
+        <form wire:submit="createMeeting" class="grid gap-4">
+            <x-mary-input wire:model="newTitle" label="Meeting Title" placeholder="e.g. Discovery call with Valle" required />
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <x-mary-input wire:model="newDate" type="date" label="Date" required />
+                <x-mary-input wire:model="newStartTime" type="time" label="Start" required />
+                <x-mary-input wire:model="newEndTime" type="time" label="End" required />
+            </div>
+            <x-mary-input wire:model="newLocation" label="Location or Video Link" placeholder="https://meet.google.com/..." />
+            <x-mary-textarea wire:model="newDescription" label="Notes" rows="3" placeholder="Agenda or meeting notes..." />
+            <div class="flex justify-end gap-2 pt-2">
+                <x-mary-button label="Cancel" wire:click="$set('showCreateModal', false)" class="btn-outline btn-sm" />
+                <x-mary-button label="Save Meeting" type="submit" spinner="createMeeting" class="btn-primary text-white btn-sm" />
+            </div>
+        </form>
+    </x-mary-modal>
+</div>

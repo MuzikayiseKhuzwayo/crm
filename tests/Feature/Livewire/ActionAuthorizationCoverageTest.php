@@ -59,6 +59,7 @@ const PERSISTENCE_SIGNALS = [
     // updates down into a private helper, so this is the only signal left in the
     // action method itself.
     'DB::transaction(',
+    '->saveTeamFeeds(',
 ];
 
 /**
