@@ -888,6 +888,30 @@ class OutreachIngestController extends ApiController
             ];
         }
 
+        if ($platform === LinkedinCampaign::PLATFORM_FACEBOOK) {
+            return [
+                [
+                    'step' => 1,
+                    'action' => 'comment',
+                    'delay_hours' => 0,
+                    'tone' => 'authority',
+                    'body' => '',
+                ],
+                [
+                    'step' => 2,
+                    'action' => 'dm',
+                    'delay_hours' => 24,
+                    'body' => 'Hey {{first_name}}, just left a quick note on your recent post — {{personalized_opener}} Happy to share the short breakdown we put together for {{company}} if useful.',
+                ],
+                [
+                    'step' => 3,
+                    'action' => 'follow_up',
+                    'delay_hours' => 72,
+                    'body' => 'Floating this back up, {{first_name}} — let me know if you want the 2-minute summary.',
+                ],
+            ];
+        }
+
         return [
             [
                 'step' => 1,

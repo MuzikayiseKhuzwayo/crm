@@ -927,6 +927,16 @@ class LinkedinOutreachService
                 );
             }
 
+            if (is_array($result['discovered_contacts'] ?? null)) {
+                $this->applyDiscoveredContactsAndWaterfall(
+                    $recipient,
+                    $campaign,
+                    $result,
+                    $now,
+                    false
+                );
+            }
+
             if ($isConnect) {
                 $campaign->increment('connects_sent_count');
             } elseif (! $isEngagement) {
@@ -1660,6 +1670,20 @@ class LinkedinOutreachService
                     'payload' => ['error_code' => $code, 'message' => $errorMessage],
                     'occurred_at' => $now,
                 ]);
+
+                if (
+                    $code === 'cannot_message'
+                    && $campaign->effectivePlatform() === LinkedinCampaign::PLATFORM_FACEBOOK
+                ) {
+                    $this->applyDiscoveredContactsAndWaterfall(
+                        $recipient,
+                        $campaign,
+                        $metadata,
+                        $now,
+                        true,
+                        $errorMessage
+                    );
+                }
 
                 return;
             }
@@ -3800,6 +3824,169 @@ class LinkedinOutreachService
         }
 
         return $targetStage->name;
+    }
+
+    /**
+     * Safely enrich a Lead's Person/Organization with passively scraped social Page contact
+     * channels (Email, Instagram, WhatsApp/Phone, Website) without overwriting existing values,
+     * and optionally waterfall unmessageable Facebook Pages into an active Instagram or Email campaign.
+     *
+     * @param  array<string, mixed>  $metadata
+     */
+    protected function applyDiscoveredContactsAndWaterfall(
+        LinkedinCampaignRecipient $recipient,
+        LinkedinCampaign $campaign,
+        array $metadata,
+        Carbon $now,
+        bool $triggerWaterfall,
+        ?string $failureReason = null
+    ): void {
+        try {
+            $lead = $this->resolveLead($recipient);
+            if (! $lead) {
+                return;
+            }
+            $lead->loadMissing(['person.emails', 'person.phones', 'organization']);
+            $person = $lead->person;
+
+            $contacts = is_array($metadata['discovered_contacts'] ?? null)
+                ? $metadata['discovered_contacts']
+                : [];
+
+            $discoveredEmail = strtolower(trim((string) ($contacts['email'] ?? '')));
+            $discoveredInstagram = trim((string) ($contacts['instagram'] ?? ''));
+            $discoveredPhone = trim((string) ($contacts['phone'] ?? ''));
+            $discoveredWebsite = trim((string) ($contacts['website'] ?? ''));
+
+            if ($person) {
+                if (
+                    $discoveredEmail !== ''
+                    && filter_var($discoveredEmail, FILTER_VALIDATE_EMAIL) !== false
+                    && Schema::hasTable(config('laravel-crm.db_table_prefix', 'crm_').'emails')
+                ) {
+                    $hasEmail = $person->emails()->get()->contains(
+                        fn ($row): bool => strtolower(trim((string) ($row->address ?? ''))) === $discoveredEmail
+                    );
+                    if (! $hasEmail) {
+                        $person->emails()->create([
+                            'external_id' => (string) \Ramsey\Uuid\Uuid::uuid4(),
+                            'address' => $discoveredEmail,
+                            'type' => 'work',
+                            'primary' => $person->emails()->count() === 0,
+                            'team_id' => $lead->team_id,
+                        ]);
+                    }
+                }
+
+                if (
+                    $discoveredInstagram !== ''
+                    && Schema::hasColumn($person->getTable(), 'instagram')
+                    && trim((string) ($person->instagram ?? '')) === ''
+                ) {
+                    $person->forceFill(['instagram' => $discoveredInstagram])->saveQuietly();
+                }
+
+                if (
+                    $discoveredPhone !== ''
+                    && Schema::hasTable(config('laravel-crm.db_table_prefix', 'crm_').'phones')
+                    && $person->phones()->count() === 0
+                ) {
+                    $person->phones()->create([
+                        'external_id' => (string) \Ramsey\Uuid\Uuid::uuid4(),
+                        'number' => $discoveredPhone,
+                        'type' => 'work',
+                        'primary' => true,
+                        'team_id' => $lead->team_id,
+                    ]);
+                }
+            }
+
+            if (
+                $discoveredWebsite !== ''
+                && $lead->organization
+                && Schema::hasColumn($lead->organization->getTable(), 'website')
+                && trim((string) ($lead->organization->website ?? '')) === ''
+            ) {
+                $lead->organization->forceFill(['website' => $discoveredWebsite])->saveQuietly();
+            }
+
+            if (! $triggerWaterfall) {
+                return;
+            }
+
+            $lead->refresh();
+            $lead->loadMissing(['person.emails']);
+
+            $igUrl = trim((string) ($lead->person?->instagram ?? $discoveredInstagram));
+            $emailAddr = $discoveredEmail !== ''
+                ? $discoveredEmail
+                : strtolower(trim((string) ($lead->person?->emails?->first()?->address ?? '')));
+
+            $candidates = [];
+            if ($igUrl !== '') {
+                $candidates[] = [LinkedinCampaign::PLATFORM_INSTAGRAM, $igUrl];
+            }
+            if ($emailAddr !== '' && filter_var($emailAddr, FILTER_VALIDATE_EMAIL) !== false) {
+                $candidates[] = [LinkedinCampaign::PLATFORM_EMAIL, $emailAddr];
+            }
+
+            foreach ($candidates as [$targetPlatform, $targetProfile]) {
+                $normalized = LinkedinCampaignRecipient::normalizeProfileUrl($targetPlatform, $targetProfile);
+                if (! $normalized) {
+                    continue;
+                }
+
+                $fallbackCampaign = $this->teamCampaignsQuery($campaign->team_id)
+                    ->where('platform', $targetPlatform)
+                    ->where('status', LinkedinCampaign::STATUS_ACTIVE)
+                    ->orderByDesc('priority')
+                    ->orderBy('id')
+                    ->first();
+
+                if (! $fallbackCampaign) {
+                    continue;
+                }
+
+                $alreadyEnrolled = LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
+                    ->where('linkedin_campaign_id', $fallbackCampaign->id)
+                    ->where(function ($q) use ($lead, $normalized) {
+                        $q->where('lead_id', $lead->id)
+                            ->orWhere('normalized_handle', $normalized);
+                    })
+                    ->exists();
+
+                if (! $alreadyEnrolled) {
+                    LinkedinCampaignRecipient::create([
+                        'external_id' => (string) \Ramsey\Uuid\Uuid::uuid4(),
+                        'team_id' => $fallbackCampaign->team_id,
+                        'linkedin_campaign_id' => $fallbackCampaign->id,
+                        'lead_id' => $lead->id,
+                        'person_id' => $lead->person_id,
+                        'platform' => $targetPlatform,
+                        'profile_url' => $targetProfile,
+                        'normalized_handle' => $normalized,
+                        'personalized_opener' => $recipient->personalized_opener,
+                        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+                        'current_step' => 0,
+                        'next_action_at' => $now,
+                        'metadata' => [
+                            'waterfalled_from_campaign_id' => $campaign->id,
+                            'waterfalled_from_platform' => LinkedinCampaign::PLATFORM_FACEBOOK,
+                            'waterfalled_reason' => $failureReason ?: 'cannot_message',
+                            'waterfalled_at' => $now->toIso8601String(),
+                        ],
+                    ]);
+                    $fallbackCampaign->increment('total_recipients');
+
+                    $noteContent = "[{$campaign->name}] Facebook Messenger unavailable ({$failureReason}). Auto-waterfalled lead to {$targetPlatform} campaign \"{$fallbackCampaign->name}\" ({$targetProfile}).";
+                    $this->logCrmNoteAndActivity($recipient, $campaign, $noteContent, $now);
+                }
+
+                break;
+            }
+        } catch (Throwable) {
+            // Non-fatal in minimal test schemas.
+        }
     }
 
     /**

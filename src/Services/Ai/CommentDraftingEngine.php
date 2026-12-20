@@ -261,7 +261,11 @@ class CommentDraftingEngine
             count($topComments) > 0
                 ? "EXISTING TOP COMMENTS (do not repeat what others already said):\n- ".implode("\n- ", array_slice($topComments, 0, 4))
                 : null,
-            $customInstruction !== '' ? "SPECIFIC ANGLE / USER DIRECTION:\n".$customInstruction : null,
+            $customInstruction !== ''
+                ? "SPECIFIC ANGLE / USER DIRECTION:\n".$customInstruction
+                : ($platform === 'facebook'
+                    ? "SPECIFIC ANGLE:\nAnchor your comment directly to the concrete business outcome or result highlighted in their post with one sharp observation or practical question. Zero generic praise ('Great post!', 'Love this!') and zero sales pitch."
+                    : null),
             'Write ONLY the final comment text now. Speak directly in first person, never summarize the post in third person.',
         ];
         $userText = implode("\n\n", array_filter($userParts));
