@@ -270,7 +270,7 @@ class CalendarIndex extends Component
 
     public function armWarmupFromCalendar(PreCallSequenceService $preCall): void
     {
-        $this->authorize('create', PreCallBooking::class);
+        $this->authorize('create', Lead::class);
 
         $this->validate([
             'warmupMeetingId' => 'required|integer',
