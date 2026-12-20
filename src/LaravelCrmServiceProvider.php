@@ -25,6 +25,7 @@ use VentureDrake\LaravelCrm\Console\AnalyzeConversations;
 use VentureDrake\LaravelCrm\Console\BackfillEmailHistory;
 use VentureDrake\LaravelCrm\Console\ChannelWarmupTickCommand;
 use VentureDrake\LaravelCrm\Console\DiscoverOpportunitiesCommand;
+use VentureDrake\LaravelCrm\Console\SendEmailDigestsCommand;
 use VentureDrake\LaravelCrm\Console\Commands\IssueApiToken;
 use VentureDrake\LaravelCrm\Console\DispatchPreCallTouchpoints;
 use VentureDrake\LaravelCrm\Console\EmailCrossWarmupCommand;
@@ -1025,6 +1026,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
                 EmailCrossWarmupCommand::class,
                 ChannelWarmupTickCommand::class,
                 DiscoverOpportunitiesCommand::class,
+                SendEmailDigestsCommand::class,
                 EmailWarmupTick::class,
                 LaravelCrmSmsCampaignsDispatch::class,
                 LaravelCrmMonitorCheck::class,
@@ -1345,6 +1347,11 @@ class LaravelCrmServiceProvider extends ServiceProvider
                 $schedule->command('laravelcrm:reminders')
                     ->name('laravelCrmReminders')
                     ->everyMinute()
+                    ->withoutOverlapping();
+
+                $schedule->command('laravelcrm:send-email-digests')
+                    ->name('laravelCrmSendEmailDigests')
+                    ->everyFifteenMinutes()
                     ->withoutOverlapping();
 
                 $schedule->command('laravelcrm:email-campaigns-dispatch')

@@ -208,11 +208,19 @@ class CloserReplyDraftService
             return ['lead' => null, 'person' => $person, 'lead_created' => false];
         }
 
+        $isEncodedLinkedinUrn = $rawHandle !== '' && (bool) preg_match('/^ac[ow]aa[a-z0-9_-]{8,}$/i', $rawHandle);
+        if ($participantName === '' && $profileUrl === '' && $isEncodedLinkedinUrn) {
+            return ['lead' => null, 'person' => $person, 'lead_created' => false];
+        }
+
         $socialColumn = $this->socialColumnForPlatform($platform);
-        $socialValue = $profileUrl !== '' ? $profileUrl : ($rawHandle !== '' ? $rawHandle : null);
+        $socialValue = $profileUrl !== ''
+            ? $profileUrl
+            : (($rawHandle !== '' && ! $isEncodedLinkedinUrn) ? $rawHandle : null);
 
         if (! $person) {
-            $displayName = $participantName !== '' ? $participantName : ($rawHandle !== '' ? $rawHandle : 'Inbound Prospect');
+            $fallbackName = ($rawHandle !== '' && ! $isEncodedLinkedinUrn) ? $rawHandle : 'Inbound Prospect';
+            $displayName = $participantName !== '' ? $participantName : $fallbackName;
             $nameParts = preg_split('/\s+/', trim($displayName), 2) ?: [$displayName];
 
             $personData = [

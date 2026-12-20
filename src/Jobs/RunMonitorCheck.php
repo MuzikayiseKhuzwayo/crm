@@ -11,6 +11,7 @@ use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Notification;
 use Throwable;
+use VentureDrake\LaravelCrm\Models\AlertDigestItem;
 use VentureDrake\LaravelCrm\Models\Monitor;
 use VentureDrake\LaravelCrm\Models\MonitorCheck;
 use VentureDrake\LaravelCrm\Notifications\MonitorDownNotification;
@@ -18,6 +19,7 @@ use VentureDrake\LaravelCrm\Notifications\MonitorPerformanceNotification;
 use VentureDrake\LaravelCrm\Notifications\MonitorRecoveredNotification;
 use VentureDrake\LaravelCrm\Notifications\MonitorSslExpiringNotification;
 use VentureDrake\LaravelCrm\Notifications\MonitorSslInvalidNotification;
+use VentureDrake\LaravelCrm\Services\AlertDigestService;
 use VentureDrake\LaravelCrm\Services\MonitorCheckService;
 
 class RunMonitorCheck implements ShouldQueue
@@ -154,7 +156,15 @@ class RunMonitorCheck implements ShouldQueue
                 // retry after a downstream failure cannot re-send the alert.
                 $monitor->notified_at = $now;
                 $monitor->save();
-                $this->notifyRecipients($monitor, fn ($owner) => new MonitorDownNotification($monitor, $owner, $result));
+                $this->notifyRecipients(
+                    $monitor,
+                    fn ($owner) => new MonitorDownNotification($monitor, $owner, $result),
+                    alertType: 'down',
+                    severity: AlertDigestItem::SEVERITY_CRITICAL,
+                    title: 'Monitor DOWN: '.$monitor->displayName(),
+                    summary: $this->formatMonitorSummary($monitor, $result, 'is reporting DOWN.'),
+                    now: $now
+                );
             }
 
             return;
@@ -166,7 +176,15 @@ class RunMonitorCheck implements ShouldQueue
             if ($monitor->perf_notified_at === null || $monitor->perf_notified_at->lte($now->copy()->subMinutes($rateLimitMinutes))) {
                 $monitor->perf_notified_at = $now;
                 $monitor->save();
-                $this->notifyRecipients($monitor, fn ($owner) => new MonitorPerformanceNotification($monitor, $owner, $result));
+                $this->notifyRecipients(
+                    $monitor,
+                    fn ($owner) => new MonitorPerformanceNotification($monitor, $owner, $result),
+                    alertType: 'slow',
+                    severity: AlertDigestItem::SEVERITY_WARNING,
+                    title: 'Slow response: '.$monitor->displayName(),
+                    summary: $this->formatMonitorSummary($monitor, $result, 'exceeded response time threshold.'),
+                    now: $now
+                );
             }
 
             return;
@@ -189,7 +207,15 @@ class RunMonitorCheck implements ShouldQueue
             if ($shouldNotifyRecovery) {
                 $monitor->recovered_notified_at = $now;
                 $monitor->save();
-                $this->notifyRecipients($monitor, fn ($owner) => new MonitorRecoveredNotification($monitor, $owner, $result));
+                $this->notifyRecipients(
+                    $monitor,
+                    fn ($owner) => new MonitorRecoveredNotification($monitor, $owner, $result),
+                    alertType: 'recovered',
+                    severity: AlertDigestItem::SEVERITY_SUCCESS,
+                    title: 'Monitor recovered: '.$monitor->displayName(),
+                    summary: $this->formatMonitorSummary($monitor, $result, 'is back UP.'),
+                    now: $now
+                );
             }
         }
     }
@@ -221,26 +247,95 @@ class RunMonitorCheck implements ShouldQueue
         $monitor->save();
 
         if (! $result['valid']) {
-            $this->notifyRecipients($monitor, fn ($owner) => new MonitorSslInvalidNotification($monitor, $owner, $result));
+            $this->notifyRecipients(
+                $monitor,
+                fn ($owner) => new MonitorSslInvalidNotification($monitor, $owner, $result),
+                alertType: 'ssl_invalid',
+                severity: AlertDigestItem::SEVERITY_CRITICAL,
+                title: 'SSL invalid: '.$monitor->displayName(),
+                summary: $this->formatMonitorSummary($monitor, $result, 'has an invalid SSL certificate.'),
+                now: $now
+            );
         } else {
-            $this->notifyRecipients($monitor, fn ($owner) => new MonitorSslExpiringNotification($monitor, $owner, $result));
+            $expiryLabel = $result['expires_at'] instanceof Carbon ? $result['expires_at']->toDateString() : 'soon';
+            $this->notifyRecipients(
+                $monitor,
+                fn ($owner) => new MonitorSslExpiringNotification($monitor, $owner, $result),
+                alertType: 'ssl_expiring',
+                severity: AlertDigestItem::SEVERITY_WARNING,
+                title: 'SSL expiring soon: '.$monitor->displayName(),
+                summary: $monitor->url.' SSL certificate expires on '.$expiryLabel.'.',
+                now: $now
+            );
         }
     }
 
-    private function notifyRecipients(Monitor $monitor, callable $factory): void
-    {
+    private function notifyRecipients(
+        Monitor $monitor,
+        callable $factory,
+        string $alertType,
+        string $severity,
+        string $title,
+        string $summary,
+        Carbon $now
+    ): void {
         $userId = $monitor->user_assigned_id ?: $monitor->user_owner_id;
 
         if (! $userId) {
             return;
         }
 
-        $user = User::find($userId);
+        $userModel = config('auth.providers.users.model', User::class);
+        $user = $userModel::find($userId);
 
         if (! $user) {
             return;
         }
 
+        $digestService = app(AlertDigestService::class);
+        if ($digestService->shouldAggregateMonitors()) {
+            $baseUrl = rtrim((string) config('app.url', ''), '/');
+            $prefix = trim((string) config('laravel-crm.route_prefix', 'crm'), '/');
+            $monitorUrl = $baseUrl.($prefix !== '' ? '/'.$prefix : '').'/monitors/'.$monitor->id;
+
+            $digestService->recordAlert(
+                userId: (int) $user->id,
+                category: AlertDigestItem::CATEGORY_MONITOR,
+                severity: $severity,
+                title: $title,
+                summary: $summary,
+                actionUrl: $monitorUrl,
+                actionLabel: 'Inspect monitor',
+                teamId: $monitor->team_id ?? ($user->current_team_id ?? null),
+                dedupeKey: 'monitor:'.$monitor->id.':'.$alertType,
+                metadata: [
+                    'monitor_id' => $monitor->id,
+                    'url' => $monitor->url,
+                    'alert_type' => $alertType,
+                ],
+                occurredAt: $now
+            );
+
+            return;
+        }
+
         Notification::send($user, $factory($user));
+    }
+
+    private function formatMonitorSummary(Monitor $monitor, array $result, string $headline): string
+    {
+        $parts = [$monitor->url.' '.$headline];
+
+        if (! empty($result['status_code'])) {
+            $parts[] = 'HTTP '.$result['status_code'];
+        }
+        if (! empty($result['response_time_ms'])) {
+            $parts[] = $result['response_time_ms'].'ms';
+        }
+        if (! empty($result['error'])) {
+            $parts[] = 'Error: '.$result['error'];
+        }
+
+        return implode(' · ', $parts);
     }
 }

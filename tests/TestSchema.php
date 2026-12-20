@@ -547,6 +547,8 @@ class TestSchema
             $table->datetime('start_at')->nullable();
             $table->datetime('due_at')->nullable();
             $table->datetime('completed_at')->nullable();
+            $table->boolean('reminder_email')->default(false);
+            $table->boolean('reminder_sms')->default(false);
             $table->nullableMorphs('taskable');
             $table->unsignedBigInteger('user_created_id')->nullable();
             $table->unsignedBigInteger('user_updated_id')->nullable();
@@ -2311,6 +2313,26 @@ class TestSchema
                     ['team_id', 'platform', 'account_key', 'email'],
                     'crm_occ_team_plat_acct_email_idx'
                 );
+            });
+        }
+
+        if (! Schema::hasTable($prefix.'alert_digest_items')) {
+            Schema::create($prefix.'alert_digest_items', function (Blueprint $table) {
+                $table->bigIncrements('id');
+                $table->unsignedBigInteger('team_id')->nullable()->index();
+                $table->unsignedBigInteger('user_id')->index();
+                $table->string('category', 32)->default('general')->index();
+                $table->string('severity', 16)->default('info')->index();
+                $table->string('title', 255);
+                $table->text('summary')->nullable();
+                $table->string('action_url', 1000)->nullable();
+                $table->string('action_label', 120)->nullable();
+                $table->string('dedupe_key', 191)->nullable()->index();
+                $table->unsignedInteger('occurrences')->default(1);
+                $table->json('metadata_json')->nullable();
+                $table->timestamp('occurred_at')->nullable()->index();
+                $table->timestamp('digested_at')->nullable()->index();
+                $table->timestamps();
             });
         }
     }

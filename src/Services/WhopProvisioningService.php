@@ -12,6 +12,7 @@ use Illuminate\Support\Str;
 use VentureDrake\LaravelCrm\Mail\WelcomeImportedUser;
 use VentureDrake\LaravelCrm\Models\Team;
 use VentureDrake\LaravelCrm\Models\TeamSubscription;
+use VentureDrake\LaravelCrm\Observers\TeamObserver;
 
 class WhopProvisioningService
 {
@@ -85,7 +86,13 @@ class WhopProvisioningService
         $data = is_array($payload['data'] ?? null) ? $payload['data'] : $payload;
 
         $email = $this->extractEmail($data, $payload);
-        $membershipId = $this->extractString($data, ['id', 'membership_id']) ?? $this->extractString($payload, ['membership_id']);
+        $isPaymentEvent = str_starts_with($action, 'payment.');
+        $membershipId = $this->extractString(
+            $data,
+            $isPaymentEvent
+                ? ['membership_id', 'membership.id']
+                : ['membership_id', 'membership.id', 'id']
+        ) ?? $this->extractString($payload, ['membership_id', 'membership.id']);
         $whopUserId = $this->extractString($data, ['user_id', 'user.id']);
         $planId = $this->extractString($data, ['plan_id', 'plan.id']) ?? $this->extractString($payload, ['plan_id']);
         $name = $this->extractString($data, ['user.name', 'user.username', 'name']) ?? $this->deriveNameFromEmail($email);
@@ -242,10 +249,19 @@ class WhopProvisioningService
                     );
                 }
 
+                if (Schema::hasTable('team_user')) {
+                    DB::table('team_user')->updateOrInsert(
+                        ['team_id' => $teamId, 'user_id' => $user->id],
+                        ['role' => 'owner', 'created_at' => now(), 'updated_at' => now()]
+                    );
+                }
+
                 if (Schema::hasColumn($user->getTable(), 'current_team_id') && empty($user->current_team_id)) {
                     $user->forceFill(['current_team_id' => $teamId])->save();
                 }
             }
+
+            $workspaceSeeded = $this->initializeWorkspaceForTeam((int) $teamId, $user);
 
             if ($existingSubscription) {
                 $existingSubscription->forceFill([
@@ -306,6 +322,7 @@ class WhopProvisioningService
                 'team_id' => $teamId,
                 'subscription' => $subscription,
                 'is_new_user' => $isNewUser,
+                'workspace_seeded' => $workspaceSeeded,
             ];
         });
 
@@ -322,8 +339,40 @@ class WhopProvisioningService
             'subscription_id' => $result['subscription']->id,
             'tier' => $result['subscription']->tier,
             'is_test' => $result['subscription']->is_test,
+            'workspace_seeded' => $result['workspace_seeded'],
             'confirmation_email_sent' => $emailSent,
         ];
+    }
+
+    /**
+     * Idempotently initialize team-scoped Spatie roles, Owner assignment,
+     * and CRM lookup data (pipelines, stages, labels, types, tax rates).
+     */
+    protected function initializeWorkspaceForTeam(int $teamId, object $user): bool
+    {
+        TeamObserver::provisionTeamRolesForOwner($teamId, $user);
+
+        $prefix = config('laravel-crm.db_table_prefix', 'crm_');
+        $requiredTables = [
+            $prefix.'labels',
+            $prefix.'organization_types',
+            $prefix.'address_types',
+            $prefix.'contact_types',
+            $prefix.'industries',
+            $prefix.'tax_rates',
+            $prefix.'pipelines',
+            $prefix.'pipeline_stages',
+        ];
+
+        foreach ($requiredTables as $table) {
+            if (! Schema::hasTable($table)) {
+                return false;
+            }
+        }
+
+        TeamObserver::seedCrmDataForTeam($teamId);
+
+        return true;
     }
 
     /**

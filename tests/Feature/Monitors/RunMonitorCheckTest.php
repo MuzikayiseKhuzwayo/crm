@@ -6,6 +6,7 @@ use GuzzleHttp\Psr7\Response as Psr7Response;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Notification;
 use VentureDrake\LaravelCrm\Jobs\RunMonitorCheck;
+use VentureDrake\LaravelCrm\Models\AlertDigestItem;
 use VentureDrake\LaravelCrm\Models\Monitor;
 use VentureDrake\LaravelCrm\Models\MonitorCheck;
 use VentureDrake\LaravelCrm\Notifications\MonitorDownNotification;
@@ -13,6 +14,12 @@ use VentureDrake\LaravelCrm\Notifications\MonitorPerformanceNotification;
 use VentureDrake\LaravelCrm\Notifications\MonitorRecoveredNotification;
 use VentureDrake\LaravelCrm\Services\MonitorCheckService;
 use VentureDrake\LaravelCrm\Tests\Stubs\User;
+
+beforeEach(function () {
+    // Existing monitor tests verify immediate per-event notification rules;
+    // digest aggregation is verified explicitly below and in EmailDigestsTest.
+    config()->set('laravel-crm.digests.aggregate_monitors', false);
+});
 
 function makeMonitorOwner(): User
 {
@@ -324,4 +331,36 @@ test('SSL check is skipped when ssl_last_checked_at is within ssl_recheck_hours'
     $sslChecks = MonitorCheck::where('monitor_id', $monitor->id)->where('type', 'ssl')->count();
 
     expect($sslChecks)->toBe(0);
+});
+
+test('when monitor digest aggregation is enabled, down alerts are queued into AlertDigestItem instead of emailing immediately', function () {
+    config()->set('laravel-crm.digests.alerts_enabled', true);
+    config()->set('laravel-crm.digests.aggregate_monitors', true);
+
+    Notification::fake();
+    Http::fake([
+        '*' => Http::response(null, 503),
+    ]);
+
+    $owner = makeMonitorOwner();
+    $monitor = makeMonitor([
+        'owner' => $owner,
+        'downtime_minutes_before_alert' => 2,
+        'last_status' => 'down',
+        'down_since_at' => Carbon::now()->subMinutes(10),
+    ]);
+
+    (new RunMonitorCheck($monitor->id))->handle(app(MonitorCheckService::class));
+
+    Notification::assertNothingSent();
+
+    $item = AlertDigestItem::withoutGlobalScopes()
+        ->where('user_id', $owner->id)
+        ->where('dedupe_key', 'monitor:'.$monitor->id.':down')
+        ->first();
+
+    expect($item)->not->toBeNull();
+    expect($item->category)->toBe(AlertDigestItem::CATEGORY_MONITOR);
+    expect($item->severity)->toBe(AlertDigestItem::SEVERITY_CRITICAL);
+    expect($item->title)->toContain('Monitor DOWN: Acme Site');
 });

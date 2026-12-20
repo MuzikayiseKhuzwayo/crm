@@ -36,61 +36,92 @@ class TeamObserver
      */
     public function created(Team $team)
     {
+        if (config('laravel-crm.teams')) {
+            $owner = auth()->user();
+            if (! $owner && ! empty($team->user_id)) {
+                $userModel = config('auth.providers.users.model', \App\Models\User::class);
+                if (class_exists($userModel)) {
+                    $owner = $userModel::find($team->user_id);
+                }
+            }
+
+            static::provisionTeamRolesForOwner((int) $team->id, $owner);
+            static::seedCrmDataForTeam((int) $team->id);
+        }
+    }
+
+    /**
+     * Idempotently clone global CRM roles + permissions for a team and assign
+     * the team-scoped Owner role to the given owner user.
+     */
+    public static function provisionTeamRolesForOwner(int $teamId, ?object $owner = null): void
+    {
         app()[PermissionRegistrar::class]->forgetCachedPermissions();
 
         $tableNames = config('permission.table_names');
+        $rolesTable = $tableNames['roles'] ?? 'roles';
+        $permissionsTable = $tableNames['permissions'] ?? 'permissions';
+        $roleHasPermissionsTable = $tableNames['role_has_permissions'] ?? 'role_has_permissions';
+        $modelHasRolesTable = $tableNames['model_has_roles'] ?? 'model_has_roles';
 
-        if (config('laravel-crm.teams')) {
-            // Get the roles
-            foreach (DB::table($tableNames['roles'])
-                ->where('crm_role', 1)
-                ->whereNull('team_id')
-                ->get() as $role) {
-                DB::table($tableNames['roles'])->updateOrInsert([
+        if (! Schema::hasTable($rolesTable)) {
+            return;
+        }
+
+        foreach (DB::table($rolesTable)
+            ->where('crm_role', 1)
+            ->whereNull('team_id')
+            ->get() as $role) {
+            DB::table($rolesTable)->updateOrInsert([
+                'name' => $role->name,
+                'guard_name' => $role->guard_name,
+                'description' => $role->description,
+                'crm_role' => $role->crm_role,
+                'team_id' => $teamId,
+            ], [
+                'created_at' => Carbon::now(),
+                'updated_at' => Carbon::now(),
+            ]);
+
+            if (Schema::hasTable($permissionsTable) && Schema::hasTable($roleHasPermissionsTable)) {
+                if ($newRole = DB::table($rolesTable)->where([
                     'name' => $role->name,
                     'guard_name' => $role->guard_name,
                     'description' => $role->description,
                     'crm_role' => $role->crm_role,
-                    'team_id' => $team->id,
-                ], [
-                    'created_at' => Carbon::now(),
-                    'updated_at' => Carbon::now(),
-                ]);
-
-                if ($newRole = DB::table($tableNames['roles'])->where([
-                    'name' => $role->name,
-                    'guard_name' => $role->guard_name,
-                    'description' => $role->description,
-                    'crm_role' => $role->crm_role,
-                    'team_id' => $team->id,
+                    'team_id' => $teamId,
                 ])->first()) {
-                    foreach (DB::table($tableNames['permissions'])
-                        ->leftJoin($tableNames['role_has_permissions'], $tableNames['permissions'].'.id', '=', $tableNames['role_has_permissions'].'.permission_id')
-                        ->where($tableNames['role_has_permissions'].'.role_id', $role->id)
+                    foreach (DB::table($permissionsTable)
+                        ->leftJoin($roleHasPermissionsTable, $permissionsTable.'.id', '=', $roleHasPermissionsTable.'.permission_id')
+                        ->where($roleHasPermissionsTable.'.role_id', $role->id)
                         ->get() as $permission) {
-                        DB::table($tableNames['role_has_permissions'])->updateOrInsert([
+                        DB::table($roleHasPermissionsTable)->updateOrInsert([
                             'permission_id' => $permission->id,
                             'role_id' => $newRole->id,
                         ]);
                     }
                 }
             }
-
-            if ($role = Role::where([
-                'name' => 'Owner',
-                'team_id' => $team->id,
-                'crm_role' => 1,
-            ])->first()) {
-                DB::table($tableNames['model_has_roles'])->insert([
-                    'role_id' => $role->id,
-                    'model_type' => auth()->user()->getMorphClass(),
-                    'model_id' => auth()->user()->id,
-                    'team_id' => $team->id,
-                ]);
-            }
-
-            static::seedCrmDataForTeam($team->id);
         }
+
+        if ($owner && Schema::hasTable($modelHasRolesTable)) {
+            $ownerRole = Role::where([
+                'name' => 'Owner',
+                'team_id' => $teamId,
+                'crm_role' => 1,
+            ])->first();
+
+            if ($ownerRole) {
+                DB::table($modelHasRolesTable)->updateOrInsert([
+                    'role_id' => $ownerRole->id,
+                    'model_type' => $owner->getMorphClass(),
+                    'model_id' => $owner->id,
+                    'team_id' => $teamId,
+                ], []);
+            }
+        }
+
+        app()[PermissionRegistrar::class]->forgetCachedPermissions();
     }
 
     /**

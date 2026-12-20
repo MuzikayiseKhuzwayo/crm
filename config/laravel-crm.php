@@ -552,6 +552,20 @@ return [
         ],
     ],
 
+    'digests' => [
+        'alerts_enabled' => (bool) env('LARAVEL_CRM_ALERT_DIGEST_ENABLED', true),
+        'alerts_send_hour' => (int) env('LARAVEL_CRM_ALERT_DIGEST_HOUR', 8),
+        'alerts_window_hours' => (int) env('LARAVEL_CRM_ALERT_DIGEST_WINDOW_HOURS', 6),
+        'alerts_max_items' => (int) env('LARAVEL_CRM_ALERT_DIGEST_MAX_ITEMS', 50),
+        'aggregate_reminders' => (bool) env('LARAVEL_CRM_ALERT_DIGEST_REMINDERS', true),
+        'aggregate_monitors' => (bool) env('LARAVEL_CRM_ALERT_DIGEST_MONITORS', true),
+        'opportunities_enabled' => (bool) env('LARAVEL_CRM_OPPORTUNITY_DIGEST_ENABLED', true),
+        'opportunities_send_hour' => (int) env('LARAVEL_CRM_OPPORTUNITY_DIGEST_HOUR', 8),
+        'opportunities_window_hours' => (int) env('LARAVEL_CRM_OPPORTUNITY_DIGEST_WINDOW_HOURS', 4),
+        'opportunities_max_items' => (int) env('LARAVEL_CRM_OPPORTUNITY_DIGEST_MAX_ITEMS', 10),
+        'opportunities_min_intent' => (int) env('LARAVEL_CRM_OPPORTUNITY_DIGEST_MIN_INTENT', 55),
+    ],
+
     'whop' => [
         'provision_secret' => env('LARAVEL_CRM_WHOP_PROVISION_SECRET', ''),
         'checkout_urls' => [

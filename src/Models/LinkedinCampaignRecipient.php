@@ -295,6 +295,14 @@ class LinkedinCampaignRecipient extends Model
                 : null;
         }
 
+        if ($first === 'people') {
+            $profileId = trim((string) ($segments[2] ?? $segments[1] ?? ''));
+
+            return ($profileId !== '' && ctype_digit($profileId) && self::isValidNormalizedHandle($profileId))
+                ? 'id:'.strtolower($profileId)
+                : null;
+        }
+
         $reserved = [
             'sharer',
             'share',
@@ -330,6 +338,7 @@ class LinkedinCampaignRecipient extends Model
             'business',
             'gaming',
             'hashtag',
+            'app_id',
         ];
         $handle = strtolower(trim(rawurldecode(ltrim($first, '@'))));
 

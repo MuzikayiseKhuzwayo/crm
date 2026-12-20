@@ -217,3 +217,46 @@ test('multi-tenant isolation keeps leads strictly scoped to each provisioned tea
     expect($visibleToA)->toContain('Secret Alpha Enterprise Deal');
     expect($visibleToA)->not->toContain('Beta Prospect Lead');
 });
+
+test('payment.succeeded uses membership.id instead of payment id so later cancellation matches', function () {
+    Mail::fake();
+
+    $this->withToken('test-whop-provision-secret-123')
+        ->postJson('/crm/api/v2/internal/whop/provision', [
+            'source' => 'whop',
+            'action' => 'payment.succeeded',
+            'data' => [
+                'id' => 'pay_999888777',
+                'membership' => ['id' => 'mem_pay_match_001'],
+                'plan' => ['id' => 'plan_gc19aGxaIXqGL'],
+                'user' => ['id' => 'user_pay_001', 'email' => 'paybuyer@acme.io', 'name' => 'Pay Buyer'],
+            ],
+        ])
+        ->assertOk()
+        ->assertJson([
+            'status' => 'provisioned',
+            'tier' => 'velocity',
+        ]);
+
+    $sub = TeamSubscription::withoutGlobalScopes()
+        ->where('whop_membership_id', 'mem_pay_match_001')
+        ->first();
+
+    expect($sub)->not->toBeNull();
+    expect($sub->whop_membership_id)->toBe('mem_pay_match_001');
+
+    // Subsequent cancellation arrives with data.id = mem_pay_match_001
+    $this->withToken('test-whop-provision-secret-123')
+        ->postJson('/crm/api/v2/internal/whop/provision', [
+            'source' => 'whop',
+            'action' => 'membership.went_invalid',
+            'data' => [
+                'id' => 'mem_pay_match_001',
+            ],
+        ])
+        ->assertOk()
+        ->assertJson(['status' => 'deactivated']);
+
+    $sub->refresh();
+    expect($sub->status)->toBe('inactive');
+});
