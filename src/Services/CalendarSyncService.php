@@ -91,8 +91,10 @@ class CalendarSyncService
 
         $contactIndex = $this->buildContactIndex();
 
-        // 1. CalDAV sync across active EmailAccounts
+        // 1. CalDAV sync across active EmailAccounts (deduplicated per team + mailbox;
+        //    Resend/API accounts store Private Email mailbox creds under imap_username/imap_password)
         $accounts = $this->resolveCalDavAccounts($accountFilter, $teamFilter);
+        $accountsByMailbox = [];
         foreach ($accounts as $account) {
             $caldavBase = $this->resolveCalDavBaseUrl($account);
             if ($caldavBase === null) {
@@ -100,33 +102,65 @@ class CalendarSyncService
             }
 
             $creds = $this->decodeCredentials($account);
-            $username = (string) ($creds['username'] ?? $account->from_email);
-            $password = (string) ($creds['password'] ?? '');
+            $username = (string) ($creds['caldav_username'] ?? $creds['imap_username'] ?? $creds['username'] ?? $account->from_email);
+            $password = (string) ($creds['caldav_password'] ?? $creds['imap_password'] ?? $creds['password'] ?? '');
 
             if ($username === '' || $password === '') {
                 continue;
             }
 
-            $stats['accounts_processed']++;
+            $priority = ! empty($creds['caldav_password']) ? 0 : (! empty($creds['imap_password']) ? 1 : 2);
+            $mailboxKey = ($account->team_id ? (int) $account->team_id : 0).'|'.strtolower((string) $account->from_email);
+            $accountsByMailbox[$mailboxKey][] = [
+                'account' => $account,
+                'caldavBase' => $caldavBase,
+                'username' => $username,
+                'password' => $password,
+                'priority' => $priority,
+            ];
+        }
 
-            try {
-                $events = $this->fetchCalDavEvents($caldavBase, $username, $password, $windowStart, $windowEnd, $defaultTimezone);
-                $this->ingestEvents(
-                    events: $events,
-                    source: 'caldav',
-                    accountLabel: strtolower((string) $account->from_email),
-                    teamId: $account->team_id ? (int) $account->team_id : $teamFilter,
-                    ownerId: $account->user_owner_id ? (int) $account->user_owner_id : $ownerFilter,
-                    windowStart: $windowStart,
-                    windowEnd: $windowEnd,
-                    skipRoutine: $skipRoutine,
-                    dryRun: $dryRun,
-                    contactIndex: $contactIndex,
-                    stats: $stats,
-                    nowUtc: $nowUtc
-                );
-            } catch (\Throwable $e) {
-                $stats['errors'][] = sprintf('[%s] CalDAV sync failed: %s', $account->from_email, $e->getMessage());
+        foreach ($accountsByMailbox as $candidates) {
+            usort($candidates, fn (array $a, array $b) => $a['priority'] <=> $b['priority']);
+
+            $stats['accounts_processed']++;
+            $lastError = null;
+            $synced = false;
+
+            foreach ($candidates as $candidate) {
+                $account = $candidate['account'];
+                try {
+                    $events = $this->fetchCalDavEvents(
+                        $candidate['caldavBase'],
+                        $candidate['username'],
+                        $candidate['password'],
+                        $windowStart,
+                        $windowEnd,
+                        $defaultTimezone
+                    );
+                    $this->ingestEvents(
+                        events: $events,
+                        source: 'caldav',
+                        accountLabel: strtolower((string) $account->from_email),
+                        teamId: $account->team_id ? (int) $account->team_id : $teamFilter,
+                        ownerId: $account->user_owner_id ? (int) $account->user_owner_id : $ownerFilter,
+                        windowStart: $windowStart,
+                        windowEnd: $windowEnd,
+                        skipRoutine: $skipRoutine,
+                        dryRun: $dryRun,
+                        contactIndex: $contactIndex,
+                        stats: $stats,
+                        nowUtc: $nowUtc
+                    );
+                    $synced = true;
+                    break;
+                } catch (\Throwable $e) {
+                    $lastError = sprintf('[%s] CalDAV sync failed: %s', $account->from_email, $e->getMessage());
+                }
+            }
+
+            if (! $synced && $lastError !== null) {
+                $stats['errors'][] = $lastError;
             }
         }
 
