@@ -233,4 +233,9 @@ test('direct GET requests to current-team redirect to the dashboard instead of r
     $this->actingAs($user)
         ->get(route('current-team.show'))
         ->assertRedirect(route('laravel-crm.dashboard'));
+
+    auth()->logout();
+
+    $this->get(route('current-team.show'))
+        ->assertRedirect(route('laravel-crm.login'));
 });

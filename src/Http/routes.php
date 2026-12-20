@@ -1766,7 +1766,7 @@ Route::post('users/invitations/{code}/accept', 'VentureDrake\LaravelCrm\Http\Con
 /* Jetstream */
 Route::get('/current-team', 'VentureDrake\LaravelCrm\Http\Controllers\Jetstream\CurrentTeamController@show')
     ->name('current-team.show')
-    ->middleware(['auth']);
+    ->middleware(['auth.laravel-crm']);
 
 Route::put('/current-team', 'VentureDrake\LaravelCrm\Http\Controllers\Jetstream\CurrentTeamController@update')
     ->name('current-team.update')
