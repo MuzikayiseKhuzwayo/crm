@@ -70,7 +70,7 @@
 
                 <div>
                     <x-mary-button
-                        label="Add &amp; Test Calendar Feed"
+                        label="Add & Test Calendar Feed"
                         icon="o-plus"
                         type="submit"
                         spinner="addFeed"
@@ -193,7 +193,7 @@
                     <h4 class="text-sm font-semibold">Sync Preferences</h4>
                     <x-mary-select
                         wire:model="timezone"
-                        label="Default Display &amp; Sync Timezone"
+                        label="Default Display & Sync Timezone"
                         :options="$timezoneOptions"
                     />
                     <x-mary-checkbox

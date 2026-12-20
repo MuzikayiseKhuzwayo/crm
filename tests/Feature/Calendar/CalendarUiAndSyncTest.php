@@ -5,6 +5,7 @@ use Illuminate\Support\Facades\Gate;
 use Livewire\Livewire;
 use VentureDrake\LaravelCrm\Livewire\Calendar\CalendarIndex;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\Calendar\CalendarConnect;
+use VentureDrake\LaravelCrm\Models\EmailAccount;
 use VentureDrake\LaravelCrm\Models\Invoice;
 use VentureDrake\LaravelCrm\Models\Meeting;
 use VentureDrake\LaravelCrm\Models\Setting;
@@ -211,4 +212,100 @@ test('CalendarIndex renders unified meetings, tasks, and unpaid invoices and sup
     } finally {
         Carbon::setTestNow();
     }
+});
+
+test('CalendarSyncService syncs Resend+IMAP Private Email accounts using imap_username/imap_password and deduplicates stale duplicate rows', function () {
+    $now = Carbon::parse('2026-12-20 10:00:00', 'UTC');
+
+    // Stale SMTP duplicate for the same mailbox (returns 401)
+    EmailAccount::create([
+        'external_id' => 'acc-muzi-stale',
+        'name' => 'Muzi Stale SMTP',
+        'from_email' => 'muzi@techfusion-alchemy.xyz',
+        'driver' => 'smtp',
+        'credentials' => [
+            'host' => 'mail.privateemail.com',
+            'username' => 'muzi@techfusion-alchemy.xyz',
+            'password' => 'stale-wrong-pass',
+        ],
+        'is_active' => true,
+    ]);
+
+    // Active Resend + Private Email IMAP account (valid imap_password)
+    EmailAccount::create([
+        'external_id' => 'acc-muzi-resend',
+        'name' => 'Alchemy Founder (Muzi)',
+        'from_email' => 'muzi@techfusion-alchemy.xyz',
+        'driver' => 'resend',
+        'credentials' => [
+            'imap_host' => 'mail.privateemail.com',
+            'imap_username' => 'muzi@techfusion-alchemy.xyz',
+            'imap_password' => 'valid-imap-pass',
+            'api_key' => 're_test_key',
+        ],
+        'is_active' => true,
+    ]);
+
+    $caldavXml = <<<'XML'
+<?xml version="1.0" encoding="utf-8"?>
+<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+  <d:response>
+    <d:href>/caldav/1/ev1.ics</d:href>
+    <d:propstat>
+      <d:prop>
+        <c:calendar-data>BEGIN:VCALENDAR
+BEGIN:VEVENT
+UID:alchemy-founder-call-1
+SUMMARY:Alchemy Demo with Enterprise Lead
+DTSTART:20261221T140000Z
+DTEND:20261221T143000Z
+LOCATION:https://meet.google.com/alc-demo-123
+STATUS:CONFIRMED
+END:VEVENT
+END:VCALENDAR</c:calendar-data>
+      </d:prop>
+    </d:propstat>
+  </d:response>
+</d:multistatus>
+XML;
+
+    $service = new CalendarSyncService;
+    $service->setHttpClient(function (string $method, string $url, array $headers, string $body, ?string $user, ?string $pass) use ($caldavXml) {
+        if ($pass !== 'valid-imap-pass') {
+            return ['status' => 401, 'body' => 'Unauthorized', 'error' => ''];
+        }
+
+        if ($method === 'PROPFIND' && str_ends_with($url, '/caldav/')) {
+            return [
+                'status' => 207,
+                'body' => '<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:propstat><d:prop><c:calendar-home-set><d:href>/caldav/home/</d:href></c:calendar-home-set></d:prop></d:propstat></d:response></d:multistatus>',
+                'error' => '',
+            ];
+        }
+
+        if ($method === 'PROPFIND' && str_ends_with($url, '/caldav/home/')) {
+            return [
+                'status' => 207,
+                'body' => '<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/caldav/home/primary/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><c:calendar/></d:resourcetype></d:prop></d:propstat></d:response></d:multistatus>',
+                'error' => '',
+            ];
+        }
+
+        if ($method === 'REPORT' && str_ends_with($url, '/caldav/home/primary/')) {
+            return ['status' => 207, 'body' => $caldavXml, 'error' => ''];
+        }
+
+        return ['status' => 404, 'body' => '', 'error' => 'unexpected'];
+    });
+
+    $stats = $service->sync(['account' => 'muzi@techfusion-alchemy.xyz'], $now);
+
+    expect($stats['accounts_processed'])->toBe(1)
+        ->and($stats['created'])->toBe(1)
+        ->and($stats['errors'])->toBeEmpty();
+
+    $meeting = Meeting::where('ical_uid', 'alchemy-founder-call-1')->first();
+    expect($meeting)->not->toBeNull()
+        ->and($meeting->calendar_account)->toBe('muzi@techfusion-alchemy.xyz')
+        ->and($meeting->meeting_url)->toBe('https://meet.google.com/alc-demo-123');
 });
