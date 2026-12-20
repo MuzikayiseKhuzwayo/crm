@@ -12,6 +12,7 @@ class FailLinkedinTaskRequest extends FormRequest
         'pending_invite',
         'step_already_sent',
         'operator_skipped',
+        'set_stage',
         'closed_warm',
         'closed_cold',
         'operator_cancelled',

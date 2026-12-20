@@ -922,8 +922,8 @@ PROMPT;
 
         try {
             $currentStage = strtolower(trim((string) ($lead->pipelineStage?->name ?? '')));
-            // Never touch advanced pipeline stages or Closed Lost (manual-only).
-            foreach (['call', 'meeting', 'demo', 'proposal', 'closed won', 'closed lost', 'lost', 'disqualif'] as $protected) {
+            // Never touch advanced pipeline stages or manual terminal/nurture stages.
+            foreach (['call', 'meeting', 'demo', 'proposal', 'closed won', 'closed lost', 'lost', 'disqualif', 'not qualified', 'not interested', 'nurture'] as $protected) {
                 if ($currentStage !== '' && str_contains($currentStage, $protected)) {
                     return;
                 }
@@ -981,19 +981,32 @@ PROMPT;
                 $trajectory = strtolower(trim((string) ($normalized['sentiment_trajectory'] ?? '')));
                 $offerInterest = strtolower(trim((string) ($normalized['offer_interest'] ?? '')));
                 $affordability = strtolower(trim((string) ($normalized['affordability_fit'] ?? '')));
+                $summaryText = strtolower(trim((string) ($normalized['summary'] ?? '').' '.(string) ($normalized['next_best_action'] ?? '')));
+                $isTimingDeferral = in_array($sentiment, ['timing_deferral', 'deferral'], true)
+                    || in_array($offerInterest, ['timing', 'later', 'deferred'], true)
+                    || (bool) preg_match(
+                        '/\b(?:not\s+right\s+now|next\s+quarter|few\s+(?:weeks|months)|reach\s+(?:back\s+)?out\s+(?:in|later|next)|circle\s+back|check\s+back\s+(?:in|later)|locked\s+into\s+a\s+contract|after\s+the\s+holidays|revisit\s+(?:in|later|next))\b/i',
+                        $summaryText
+                    );
 
                 if ($hasInboundReply && $affordability === 'low') {
                     $target = $findStage(['not qualified'])
-                        ?? ($isCurrentlyQualifiedStage ? $findStage(['connected / dm sent'], 'connected') : null);
+                        ?? ($isCurrentlyQualifiedStage ? $findStage(['replied / qualifying', 'connected / dm sent'], 'connected') : null);
+                } elseif ($hasInboundReply && $isTimingDeferral) {
+                    $target = $findStage(['nurture / timing'], 'nurture')
+                        ?? ($isCurrentlyQualifiedStage ? $findStage(['replied / qualifying', 'connected / dm sent'], 'connected') : null);
                 } elseif ($hasInboundReply && (
                     in_array($sentiment, ['polite_pass', 'negative'], true)
                     || $trajectory === 'cooling'
                     || in_array($offerInterest, ['polite_only', 'none'], true)
                 )) {
                     $target = $findStage(['not interested'])
+                        ?? ($isCurrentlyQualifiedStage ? $findStage(['replied / qualifying', 'connected / dm sent'], 'connected') : null);
+                } elseif ($hasInboundReply) {
+                    // Exploratory/warm inbound reply not yet meeting qualification threshold -> Replied / Qualifying.
+                    $target = $findStage(['replied / qualifying'], 'replied')
                         ?? ($isCurrentlyQualifiedStage ? $findStage(['connected / dm sent'], 'connected') : null);
                 } elseif ($isCurrentlyQualifiedStage) {
-                    // Active exploratory warm reply that hasn't crossed qualification threshold yet -> keep at Connected / DM Sent.
                     $target = $findStage(['connected / dm sent'], 'connected');
                 }
             }

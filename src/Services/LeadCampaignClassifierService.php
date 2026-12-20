@@ -15,6 +15,8 @@ class LeadCampaignClassifierService
 {
     /** @var array<int, string> */
     protected const NON_QUEUEABLE_STAGES = [
+        'replied',
+        'nurture',
         'engaged',
         'qualified',
         'call scheduled',

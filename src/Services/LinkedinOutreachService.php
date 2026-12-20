@@ -44,6 +44,7 @@ class LinkedinOutreachService
 
     public const STOP_OUTREACH_STAGE_KEYWORDS = [
         'replied',
+        'nurture',
         'meeting booked',
         'call scheduled',
         'proposal',
@@ -1104,7 +1105,7 @@ class LinkedinOutreachService
     ): void {
         $code = strtolower(trim($errorCode));
 
-        $canApplyUnleasedDisposition = in_array($code, ['operator_skipped', 'closed_warm', 'closed_cold'], true)
+        $canApplyUnleasedDisposition = in_array($code, ['operator_skipped', 'set_stage', 'closed_warm', 'closed_cold'], true)
             && $recipient->lease_token === null
             && in_array($recipient->status, [
                 LinkedinCampaignRecipient::STATUS_QUEUED,
@@ -1432,6 +1433,61 @@ class LinkedinOutreachService
                 ]));
 
                 $this->syncLeadStageForOutreachEvent($recipient, 'connect_sent');
+
+                return;
+            }
+
+            if ($code === 'set_stage') {
+                $requestedStage = trim((string) ($metadata['target_stage'] ?? ''));
+                $lowerStage = strtolower($requestedStage);
+                $isExitColdStage = str_contains($lowerStage, 'not interested')
+                    || str_contains($lowerStage, 'not qualified')
+                    || str_contains($lowerStage, 'closed lost')
+                    || str_contains($lowerStage, 'disqualif')
+                    || str_contains($lowerStage, 'lost');
+
+                $recipient->update(array_merge($clearLease, [
+                    'status' => $isExitColdStage
+                        ? LinkedinCampaignRecipient::STATUS_SKIPPED
+                        : LinkedinCampaignRecipient::STATUS_REPLIED,
+                    'replied_at' => $isExitColdStage ? $recipient->replied_at : ($recipient->replied_at ?? $now),
+                    'next_action_at' => null,
+                    'attempt_count' => 0,
+                    'last_error_code' => $code,
+                    'last_error_message' => $errorMessage,
+                ]));
+
+                if (! $isExitColdStage) {
+                    $campaign->increment('replied_count');
+                }
+
+                LinkedinOutreachEvent::create([
+                    'team_id' => $recipient->team_id ?? $campaign->team_id,
+                    'linkedin_campaign_id' => $campaign->id,
+                    'linkedin_campaign_recipient_id' => $recipient->id,
+                    'platform' => $campaign->effectivePlatform(),
+                    'account_key' => $campaign->effectiveAccountKey(),
+                    'action' => $isExitColdStage
+                        ? LinkedinOutreachEvent::ACTION_SKIPPED
+                        : LinkedinOutreachEvent::ACTION_REPLY_RECEIVED,
+                    'step' => (int) $recipient->current_step,
+                    'payload' => array_merge($metadata, [
+                        'error_code' => $code,
+                        'target_stage' => $requestedStage,
+                        'message' => $errorMessage,
+                    ]),
+                    'occurred_at' => $now,
+                ]);
+
+                $lead = $this->resolveLead($recipient);
+                if ($lead && ! $isExitColdStage) {
+                    $lead->update(['relay_status' => 'engaged']);
+                }
+
+                $appliedStage = $this->applyExplicitLeadStage($recipient, $requestedStage, $now);
+
+                $noteContent = "[{$campaign->name}] Stage updated to \"".($appliedStage ?: $requestedStage).'" from Co-Pilot (automated outreach stopped).';
+                $this->logCrmNoteAndActivity($recipient, $campaign, $noteContent, $now);
 
                 return;
             }
@@ -3627,9 +3683,9 @@ class LinkedinOutreachService
                 'dm sent',
             ]),
             'sequence_complete' => ['sequence complete', 'connected / dm sent', 'dm sent'],
-            'replied' => ['replied', 'connected / dm sent', 'connected'],
-            'closed_warm' => ['closed warm', 'warm', 'engaged / qualified', 'engaged', 'qualified'],
-            'closed_cold' => ['closed cold', 'closed lost', 'lost', 'disqualified', 'do not contact'],
+            'replied' => ['replied / qualifying', 'replied', 'connected / dm sent', 'connected'],
+            'closed_warm' => ['nurture / timing', 'closed warm', 'warm', 'engaged / qualified', 'engaged', 'qualified'],
+            'closed_cold' => ['not interested', 'closed cold', 'closed lost', 'lost', 'disqualified', 'do not contact'],
             default => [],
         };
 
@@ -3666,6 +3722,84 @@ class LinkedinOutreachService
         }
 
         return $lead->pipelineStage?->name;
+    }
+
+    /**
+     * Explicitly move a Lead to an operator-chosen pipeline stage (allowing forward, lateral, or
+     * backward transitions) and auto-schedule a 21-day follow-up Task when moved to Nurture / Timing.
+     */
+    protected function applyExplicitLeadStage(
+        LinkedinCampaignRecipient $recipient,
+        string $requestedStageName,
+        Carbon $now
+    ): ?string {
+        $lead = $this->resolveLead($recipient);
+        if (! $lead || trim($requestedStageName) === '') {
+            return $lead?->pipelineStage?->name;
+        }
+
+        $pipeline = $lead->pipeline_id
+            ? Pipeline::withoutGlobalScope(BelongsToTeamsScope::class)->find($lead->pipeline_id)
+            : Pipeline::withoutGlobalScope(BelongsToTeamsScope::class)->where('model', Lead::class)->first();
+
+        if (! $pipeline) {
+            return $lead->pipelineStage?->name;
+        }
+
+        $stages = PipelineStage::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->where('pipeline_id', $pipeline->id)
+            ->orderBy('order', 'asc')
+            ->orderBy('id', 'asc')
+            ->get();
+
+        $needle = strtolower(trim($requestedStageName));
+        $targetStage = $stages->last(
+            fn (PipelineStage $s): bool => strtolower(trim((string) $s->name)) === $needle
+        ) ?? $stages->last(
+            fn (PipelineStage $s): bool => str_contains(strtolower(trim((string) $s->name)), $needle)
+        );
+
+        if (! $targetStage) {
+            return $lead->pipelineStage?->name;
+        }
+
+        $lead->update([
+            'pipeline_id' => $targetStage->pipeline_id,
+            'pipeline_stage_id' => $targetStage->id,
+            'pipeline_stage_order' => $targetStage->order,
+        ]);
+
+        if (str_contains(strtolower((string) $targetStage->name), 'nurture')) {
+            try {
+                if (Schema::hasTable(config('laravel-crm.db_table_prefix', 'crm_').'tasks')) {
+                    $existingOpen = \VentureDrake\LaravelCrm\Models\Task::withoutGlobalScope(BelongsToTeamsScope::class)
+                        ->where('taskable_type', $lead->getMorphClass())
+                        ->where('taskable_id', $lead->id)
+                        ->whereNull('completed_at')
+                        ->where('name', 'like', '%Nurture / Timing%')
+                        ->exists();
+
+                    if (! $existingOpen) {
+                        \VentureDrake\LaravelCrm\Models\Task::create([
+                            'external_id' => (string) \Ramsey\Uuid\Uuid::uuid4(),
+                            'team_id' => $lead->team_id,
+                            'name' => 'Follow up with '.trim((string) ($lead->title ?: 'Lead')).' (Nurture / Timing check-in)',
+                            'description' => 'Scheduled automatically when lead was moved to Nurture / Timing. Draft a fresh check-in message.',
+                            'due_at' => $now->copy()->addDays(21),
+                            'taskable_type' => $lead->getMorphClass(),
+                            'taskable_id' => $lead->id,
+                            'user_owner_id' => $lead->user_owner_id ?? 1,
+                            'user_assigned_id' => $lead->user_owner_id ?? 1,
+                            'user_created_id' => $lead->user_owner_id ?? 1,
+                        ]);
+                    }
+                }
+            } catch (Throwable) {
+                // Non-fatal in minimal test schemas.
+            }
+        }
+
+        return $targetStage->name;
     }
 
     /**
