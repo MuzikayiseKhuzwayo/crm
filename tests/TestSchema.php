@@ -2263,7 +2263,12 @@ class TestSchema
                 $table->string('draft_size', 16)->default('medium');
                 $table->json('draft_history_json')->nullable();
                 $table->string('status', 32)->default('new')->index();
+                $table->string('stage_reason', 64)->nullable()->index();
+                $table->string('stage_note', 500)->nullable();
+                $table->timestamp('attempted_at')->nullable();
                 $table->timestamp('acted_at')->nullable();
+                $table->timestamp('verified_at')->nullable();
+                $table->timestamp('auto_promoted_at')->nullable();
                 $table->timestamp('discovered_at')->nullable();
                 $table->timestamps();
                 $table->softDeletes();

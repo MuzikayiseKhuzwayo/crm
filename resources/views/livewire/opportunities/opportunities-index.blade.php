@@ -11,6 +11,13 @@
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
+            <x-mary-button
+                label="Verify &amp; Sync"
+                icon="o-shield-check"
+                wire:click="reconcileOpportunities"
+                spinner="reconcileOpportunities"
+                class="btn-outline btn-sm"
+            />
             <button
                 type="button"
                 wire:click="$toggle('showTargetingPanel')"
@@ -243,6 +250,8 @@
         <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="tabs tabs-boxed bg-base-200/60 border border-base-content/10">
                 <button type="button" wire:click="$set('statusFilter', 'new')" class="tab {{ $statusFilter === 'new' ? 'tab-active' : '' }}">New ({{ $counts['new'] }})</button>
+                <button type="button" wire:click="$set('statusFilter', 'attempted')" class="tab {{ $statusFilter === 'attempted' ? 'tab-active' : '' }}">Attempted ({{ $counts['attempted'] }})</button>
+                <button type="button" wire:click="$set('statusFilter', 'pending_access')" class="tab {{ $statusFilter === 'pending_access' ? 'tab-active' : '' }}">Pending Access ({{ $counts['pending_access'] }})</button>
                 <button type="button" wire:click="$set('statusFilter', 'acted')" class="tab {{ $statusFilter === 'acted' ? 'tab-active' : '' }}">Engaged ({{ $counts['acted'] }})</button>
                 <button type="button" wire:click="$set('statusFilter', 'promoted')" class="tab {{ $statusFilter === 'promoted' ? 'tab-active' : '' }}">Promoted ({{ $counts['promoted'] }})</button>
                 <button type="button" wire:click="$set('statusFilter', 'all')" class="tab {{ $statusFilter === 'all' ? 'tab-active' : '' }}">All</button>
@@ -358,6 +367,19 @@
                                         (+{{ $boostDelta }} repeat)
                                     @endif
                                 </span>
+                                @if ($opp->status === 'attempted')
+                                    <span class="badge badge-info badge-soft badge-sm font-medium">
+                                        Attempted · Awaiting Confirmation
+                                    </span>
+                                @elseif ($opp->status === 'pending_access')
+                                    <span class="badge badge-warning badge-soft badge-sm font-medium">
+                                        Pending Access{{ $opp->stageReasonLabel() ? ' · '.$opp->stageReasonLabel() : '' }}
+                                    </span>
+                                @elseif ($opp->status === 'promoted' && $opp->auto_promoted_at)
+                                    <span class="badge badge-success badge-soft badge-sm font-medium">
+                                        {{ $opp->stageReasonLabel() ?: 'Auto-Promoted' }}
+                                    </span>
+                                @endif
                                 @if ($opp->author_touchpoint_count > 0)
                                     <span class="badge badge-secondary badge-soft badge-sm font-medium">
                                         Tracked Profile · {{ $opp->author_touchpoint_count }} prior {{ \Illuminate\Support\Str::plural('touch', $opp->author_touchpoint_count) }}
@@ -527,18 +549,19 @@
                         @endif
                     </div>
 
-                    {{-- Action Bar + Dismiss --}}
+                    {{-- Action Bar + Stage Transitions + Dismiss --}}
                     <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-base-content/10">
                         <div class="flex flex-wrap items-center gap-2">
                             <button
                                 type="button"
                                 class="btn btn-primary btn-sm"
+                                aria-label="Engage via Extension for opportunity {{ $opp->id }}"
                                 @click="
                                     const draftText = $wire.get('editableDrafts.{{ $opp->id }}') || '';
                                     navigator.clipboard?.writeText(draftText);
                                     window.dispatchEvent(new CustomEvent('alchemy-extension-engage', { detail: { id: {{ $opp->id }}, platform: {{ \Illuminate\Support\Js::from($opp->platform) }}, url: {{ \Illuminate\Support\Js::from($opp->source_url) }}, draft: draftText } }));
                                     window.open({{ \Illuminate\Support\Js::from($opp->source_url) }}, '_blank', 'noopener');
-                                    $wire.markActed({{ $opp->id }});
+                                    $wire.markAttempted({{ $opp->id }});
                                 "
                             >
                                 Engage via Extension
@@ -547,18 +570,52 @@
                             <button
                                 type="button"
                                 class="btn btn-outline btn-sm"
+                                aria-label="Copy draft and open opportunity {{ $opp->id }}"
                                 @click="
                                     const draftText = $wire.get('editableDrafts.{{ $opp->id }}') || '';
                                     navigator.clipboard?.writeText(draftText);
                                     copiedReply = true;
                                     setTimeout(() => copiedReply = false, 2000);
                                     window.open({{ \Illuminate\Support\Js::from($opp->source_url) }}, '_blank', 'noopener');
-                                    $wire.markActed({{ $opp->id }});
+                                    $wire.markAttempted({{ $opp->id }});
                                 "
                             >
                                 <span x-show="!copiedReply">Copy &amp; Open</span>
                                 <span x-show="copiedReply" class="text-success">Copied &amp; Opened!</span>
                             </button>
+
+                            @if (in_array($opp->status, ['new', 'attempted', 'pending_access', 'saved'], true))
+                                <button
+                                    type="button"
+                                    wire:click="markActed({{ $opp->id }})"
+                                    wire:loading.attr="disabled"
+                                    aria-label="Confirm engaged for opportunity {{ $opp->id }}"
+                                    class="btn btn-success btn-sm"
+                                >
+                                    Confirm Engaged
+                                </button>
+                            @endif
+
+                            @if (in_array($opp->status, ['new', 'attempted', 'acted', 'saved'], true))
+                                <details class="dropdown dropdown-top">
+                                    <summary class="btn btn-warning btn-outline btn-sm list-none">
+                                        Pending Access ▾
+                                    </summary>
+                                    <ul class="dropdown-content z-20 menu p-1.5 shadow bg-base-100 rounded-xl border border-base-content/15 w-52 text-xs">
+                                        @foreach ($pendingAccessReasons as $reasonKey => $reasonLabel)
+                                            <li>
+                                                <button
+                                                    type="button"
+                                                    wire:click="markPendingAccess({{ $opp->id }}, '{{ $reasonKey }}')"
+                                                    onclick="this.closest('details')?.removeAttribute('open')"
+                                                >
+                                                    {{ $reasonLabel }}
+                                                </button>
+                                            </li>
+                                        @endforeach
+                                    </ul>
+                                </details>
+                            @endif
 
                             @if ($opp->lead_id)
                                 <a href="{{ route('laravel-crm.leads.show', $opp->lead_id) }}" class="btn btn-success btn-soft btn-sm">
@@ -575,11 +632,23 @@
                         </div>
 
                         @if ($opp->status !== 'dismissed')
-                            <x-mary-button
-                                label="Dismiss"
-                                class="btn-ghost btn-xs text-base-content/50"
-                                wire:click="dismiss({{ $opp->id }})"
-                            />
+                            <div class="flex items-center gap-1">
+                                @if (in_array($opp->status, ['new', 'attempted', 'pending_access', 'saved'], true))
+                                    <button
+                                        type="button"
+                                        wire:click="dismiss({{ $opp->id }}, 'comments_locked')"
+                                        aria-label="Dismiss opportunity {{ $opp->id }} as comments locked"
+                                        class="btn btn-ghost btn-xs text-base-content/60"
+                                    >
+                                        Comments Locked
+                                    </button>
+                                @endif
+                                <x-mary-button
+                                    label="Dismiss"
+                                    class="btn-ghost btn-xs text-base-content/50"
+                                    wire:click="dismiss({{ $opp->id }})"
+                                />
+                            </div>
                         @endif
                     </div>
                 </article>

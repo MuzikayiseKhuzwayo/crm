@@ -250,6 +250,15 @@ class ExtensionContactController extends ApiController
             'occurred_at' => now(),
         ]);
 
+        if ($authorUrl !== '' || $authorName !== '') {
+            app(\VentureDrake\LaravelCrm\Services\Opportunities\OpportunityReconciliationService::class)->reconcileForAuthor(
+                $teamId !== null ? (int) $teamId : null,
+                $authorUrl,
+                null,
+                $authorName
+            );
+        }
+
         return response()->json([
             'data' => [
                 'activity_id' => $activity->id,

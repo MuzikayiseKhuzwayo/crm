@@ -11,6 +11,7 @@ use VentureDrake\LaravelCrm\Models\Opportunity;
 use VentureDrake\LaravelCrm\Models\WorkspaceProfile;
 use VentureDrake\LaravelCrm\Services\Ai\CommentDraftingEngine;
 use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityDiscoveryService;
+use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityReconciliationService;
 use VentureDrake\LaravelCrm\Services\PlanEntitlementService;
 
 class OpportunitiesIndex extends Component
@@ -287,15 +288,63 @@ class OpportunitiesIndex extends Component
         $this->info('Restored previous draft.');
     }
 
+    public function markAttempted(int $opportunityId): void
+    {
+        $this->authorize('viewAny', Lead::class);
+
+        $opp = Opportunity::findOrFail($opportunityId);
+        if (in_array($opp->status, [Opportunity::STATUS_ACTED, Opportunity::STATUS_PROMOTED], true)) {
+            return;
+        }
+
+        $opp->update([
+            'status' => Opportunity::STATUS_ATTEMPTED,
+            'stage_reason' => null,
+            'stage_note' => null,
+            'attempted_at' => now(),
+        ]);
+
+        $this->info('Moved to Attempted. Confirm Engaged once posted, or flag Pending Access if gated.');
+    }
+
+    public function markPendingAccess(int $opportunityId, string $reason = Opportunity::REASON_GROUP_JOIN_PENDING, ?string $note = null): void
+    {
+        $this->authorize('viewAny', Lead::class);
+
+        $opp = Opportunity::findOrFail($opportunityId);
+        $validReason = array_key_exists($reason, Opportunity::PENDING_ACCESS_REASONS)
+            ? $reason
+            : Opportunity::REASON_ACCESS_OTHER;
+
+        $cleanNote = $note !== null ? trim($note) : null;
+
+        $opp->update([
+            'status' => Opportunity::STATUS_PENDING_ACCESS,
+            'stage_reason' => $validReason,
+            'stage_note' => ($cleanNote !== null && $cleanNote !== '') ? mb_substr($cleanNote, 0, 500) : null,
+            'attempted_at' => $opp->attempted_at ?? now(),
+        ]);
+
+        $label = Opportunity::PENDING_ACCESS_REASONS[$validReason] ?? 'Pending Access';
+        $this->warning("Moved to Pending Access ({$label}). Re-engage once access is granted.");
+    }
+
     public function markActed(int $opportunityId): void
     {
         $this->authorize('viewAny', Lead::class);
 
         $opp = Opportunity::findOrFail($opportunityId);
-        $opp->update([
-            'status' => Opportunity::STATUS_ACTED,
-            'acted_at' => now(),
-        ]);
+        $wasPromoted = $opp->status === Opportunity::STATUS_PROMOTED && $opp->lead_id !== null;
+
+        if (! $wasPromoted) {
+            $opp->update([
+                'status' => Opportunity::STATUS_ACTED,
+                'stage_reason' => null,
+                'stage_note' => null,
+                'attempted_at' => $opp->attempted_at ?? now(),
+                'acted_at' => now(),
+            ]);
+        }
 
         $platform = \VentureDrake\LaravelCrm\Services\SocialWarmupService::normalizePlatform((string) ($opp->platform ?: 'linkedin'));
         $teamId = $opp->team_id !== null ? (int) $opp->team_id : null;
@@ -316,15 +365,55 @@ class OpportunitiesIndex extends Component
             ]
         );
 
+        $reconciled = app(OpportunityReconciliationService::class)->reconcileOpportunity($opp->fresh());
+        if (in_array($reconciled['action'], ['promoted_from_lead', 'promoted_from_conversation'], true) && $reconciled['lead_id']) {
+            $this->success("Marked as engaged & auto-promoted to Lead #{$reconciled['lead_id']}.");
+
+            return;
+        }
+
         $this->success('Marked as engaged & logged as proof-of-human warmup.');
     }
 
-    public function dismiss(int $opportunityId): void
+    public function reconcileOpportunities(): void
+    {
+        $this->authorize('viewAny', Lead::class);
+
+        $profile = WorkspaceProfile::forCurrentWorkspace();
+        $teamId = $profile->team_id !== null ? (int) $profile->team_id : null;
+
+        $summary = app(OpportunityReconciliationService::class)->reconcileForTeam($teamId, 200);
+        $promoted = $summary['promoted_from_lead'] + $summary['promoted_from_conversation'];
+
+        if ($promoted > 0) {
+            $this->success("Verified {$summary['checked']} opportunities: auto-promoted {$promoted} ({$summary['promoted_from_lead']} Lead, {$summary['promoted_from_conversation']} Conversation).");
+
+            return;
+        }
+
+        $this->info("Verified {$summary['checked']} opportunities — all synced, no new Lead or conversation matches yet.");
+    }
+
+    public function dismiss(int $opportunityId, ?string $reason = null): void
     {
         $this->authorize('viewAny', Lead::class);
 
         $opp = Opportunity::findOrFail($opportunityId);
-        $opp->update(['status' => Opportunity::STATUS_DISMISSED]);
+        $validReason = ($reason !== null && array_key_exists($reason, Opportunity::DISMISS_REASONS))
+            ? $reason
+            : null;
+
+        $opp->update([
+            'status' => Opportunity::STATUS_DISMISSED,
+            'stage_reason' => $validReason,
+        ]);
+
+        if ($validReason !== null) {
+            $label = Opportunity::DISMISS_REASONS[$validReason];
+            $this->info("Opportunity dismissed ({$label}).");
+
+            return;
+        }
 
         $this->info('Opportunity dismissed.');
     }
@@ -464,6 +553,8 @@ class OpportunitiesIndex extends Component
 
         $counts = [
             'new' => Opportunity::query()->where('status', Opportunity::STATUS_NEW)->count(),
+            'attempted' => Opportunity::query()->where('status', Opportunity::STATUS_ATTEMPTED)->count(),
+            'pending_access' => Opportunity::query()->where('status', Opportunity::STATUS_PENDING_ACCESS)->count(),
             'acted' => Opportunity::query()->where('status', Opportunity::STATUS_ACTED)->count(),
             'promoted' => Opportunity::query()->where('status', Opportunity::STATUS_PROMOTED)->count(),
             'warming' => Opportunity::query()->where('status', '!=', Opportunity::STATUS_DISMISSED)->where('author_touchpoint_count', '>', 0)->count(),
@@ -502,6 +593,7 @@ class OpportunitiesIndex extends Component
             'previewOrder' => $previewProfile->resolvedPlatformOrder(),
             'weightPresets' => WorkspaceProfile::DISCOVERY_WEIGHT_PRESETS,
             'savedKeywords' => $savedProfile->resolvedSearchKeywords(),
+            'pendingAccessReasons' => Opportunity::PENDING_ACCESS_REASONS,
         ]);
     }
 }
