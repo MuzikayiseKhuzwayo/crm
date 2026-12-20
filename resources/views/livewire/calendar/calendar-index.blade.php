@@ -133,6 +133,28 @@
         </div>
     </div>
 
+    {{-- Pre-Call Warmup Queue Bar --}}
+    @if(! empty($warmupQueue))
+        <div class="rounded-xl border border-warning/40 bg-warning/10 p-3 mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div class="text-xs leading-relaxed">
+                <strong class="font-semibold">{{ count($warmupQueue) }} upcoming confirmed call{{ count($warmupQueue) === 1 ? '' : 's' }}</strong> ready for Pre-Call Warmups
+                <span class="opacity-75">· Review context &amp; arm in 1 click, or enable auto-arm in <a href="{{ route('laravel-crm.integrations.calendar') }}" class="link link-primary">Calendar Filter Settings</a>.</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+                @foreach(array_slice($warmupQueue, 0, 4) as $qEvent)
+                    <button
+                        type="button"
+                        wire:click="openWarmupModal({{ $qEvent['record_id'] }})"
+                        aria-label="Arm pre-call warmup for {{ $qEvent['title'] }}"
+                        class="btn btn-xs btn-outline"
+                    >
+                        {{ \Illuminate\Support\Str::limit($qEvent['title'], 28) }}
+                    </button>
+                @endforeach
+            </div>
+        </div>
+    @endif
+
     {{-- Month View --}}
     @if($viewMode === 'month')
         <div class="rounded-xl border border-base-300 bg-base-100 overflow-x-auto">
@@ -311,8 +333,26 @@
                     @if($selectedEvent['account_label'])
                         <span class="badge badge-sm badge-outline">{{ $selectedEvent['account_label'] }}</span>
                     @endif
+                    @if(! empty($selectedEvent['video_platform']))
+                        <span class="badge badge-sm badge-outline">{{ $selectedEvent['video_platform'] }}</span>
+                    @endif
+                    @if(($selectedEvent['kind'] ?? '') === 'meeting' && ! empty($selectedEvent['warmup_status']))
+                        @if($selectedEvent['warmup_status'] === 'warmup_armed')
+                            <span class="badge badge-sm badge-success text-white">Warmup Armed</span>
+                        @elseif($selectedEvent['warmup_status'] === 'warmup_eligible')
+                            <span class="badge badge-sm badge-warning">Warmup Ready</span>
+                        @else
+                            <span class="badge badge-sm badge-ghost">Non-Call Event</span>
+                        @endif
+                    @endif
                     <span class="text-xs opacity-75 tabular-nums">{{ $selectedEvent['date'] }} &middot; {{ $selectedEvent['time_label'] }} ({{ $timezone }})</span>
                 </div>
+
+                @if(! empty($selectedEvent['warmup_reason']))
+                    <div class="text-xs opacity-75">
+                        <strong>Pre-call filter:</strong> {{ $selectedEvent['warmup_reason'] }}
+                    </div>
+                @endif
 
                 @if($selectedEvent['location'])
                     <div>
@@ -350,6 +390,14 @@
             </div>
 
             <x-slot:actions>
+                @if(($selectedEvent['kind'] ?? '') === 'meeting' && ($selectedEvent['warmup_status'] ?? '') !== 'warmup_armed')
+                    <x-mary-button
+                        label="Arm Pre-Call Warmup"
+                        icon="o-paper-airplane"
+                        wire:click="openWarmupModal({{ $selectedEvent['record_id'] }})"
+                        class="btn-warning btn-sm"
+                    />
+                @endif
                 @if($selectedEvent['meeting_url'])
                     <a href="{{ $selectedEvent['meeting_url'] }}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm text-white">Join Meeting</a>
                 @endif
@@ -375,6 +423,43 @@
             <div class="flex justify-end gap-2 pt-2">
                 <x-mary-button label="Cancel" wire:click="$set('showCreateModal', false)" class="btn-outline btn-sm" />
                 <x-mary-button label="Save Meeting" type="submit" spinner="createMeeting" class="btn-primary text-white btn-sm" />
+            </div>
+        </form>
+    </x-mary-modal>
+
+    {{-- Arm Pre-Call Warmup Modal --}}
+    <x-mary-modal wire:model="showWarmupModal" title="Arm Pre-Call Warmup Sequence" box-class="max-w-3xl" class="backdrop-blur-xs">
+        <form wire:submit="armWarmupFromCalendar" class="grid gap-4">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <x-mary-input wire:model="warmupSubject" label="Email Subject" required />
+                <x-mary-input wire:model="warmupAttendeesText" label="External Attendee Email(s)" placeholder="name@company.com" required />
+            </div>
+            <x-mary-input wire:model="warmupMeetingUrl" label="Meeting Link or Location (Meet, Teams, Zoom, Phone, etc.)" placeholder="https://meet.google.com/... or https://teams.microsoft.com/..." />
+            <x-mary-textarea wire:model="warmupContext" label="Meeting Context (auto-filled from title, agenda & attendees)" rows="3" />
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <x-mary-checkbox wire:model="warmupUseLlm" label="Use AI to polish context line" />
+                <x-mary-button label="Refresh Draft Preview" type="button" wire:click="refreshWarmupPreview" spinner="refreshWarmupPreview" class="btn-outline btn-xs" />
+            </div>
+
+            @if(! empty($warmupPreviewTouchpoints))
+                <div class="grid gap-2 max-h-56 overflow-y-auto rounded-lg border border-base-300 bg-base-200/40 p-3">
+                    <div class="text-xs font-semibold opacity-75">4-Touchpoint Sequence Preview</div>
+                    @foreach($warmupPreviewTouchpoints as $tp)
+                        <div class="rounded-md border border-base-300 bg-base-100 p-2.5 text-xs grid gap-1">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="font-semibold uppercase">{{ $tp['touch_key'] }}</span>
+                                <span class="tabular-nums opacity-75">{{ $tp['scheduled_label'] }} ({{ $tp['status'] }})</span>
+                            </div>
+                            <div class="font-medium">{{ $tp['subject'] }}</div>
+                            <div class="opacity-75 whitespace-pre-line line-clamp-3">{{ $tp['body'] }}</div>
+                        </div>
+                    @endforeach
+                </div>
+            @endif
+
+            <div class="flex justify-end gap-2 pt-2">
+                <x-mary-button label="Cancel" type="button" wire:click="$set('showWarmupModal', false)" class="btn-outline btn-sm" />
+                <x-mary-button label="Confirm & Arm Warmup" type="submit" spinner="armWarmupFromCalendar" class="btn-primary text-white btn-sm" />
             </div>
         </form>
     </x-mary-modal>

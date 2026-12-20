@@ -210,6 +210,51 @@
                     </div>
                 </form>
             </div>
+
+            <hr class="border-base-300" />
+
+            <form wire:submit="saveFilterSettings" class="grid gap-y-4 rounded-lg border border-base-300 p-4 max-w-3xl">
+                <div>
+                    <h4 class="text-sm font-semibold">Pre-Call Warmup Filtering &amp; Calendar Notifications</h4>
+                    <p class="text-xs opacity-75 mt-1">
+                        Confirmed meetings with video links (Google Meet, Microsoft Teams, Zoom, Webex, Whereby, Jitsi, etc.) are never filtered out by exclusion keywords. Confirmed external meetings without a link can also be included via attendee list &amp; context.
+                    </p>
+                </div>
+
+                <div class="grid gap-3">
+                    <x-mary-checkbox
+                        wire:model="precall_auto_arm"
+                        label="Auto-arm 4-touchpoint Pre-Call Warmups for newly synced confirmed external calls (with attendee email & meeting link)"
+                    />
+                    <x-mary-checkbox
+                        wire:model="precall_require_link"
+                        label="Require a video meeting link for warmup eligibility (leave unchecked to include confirmed external meetings even without a video link)"
+                    />
+                    <x-mary-checkbox
+                        wire:model="precall_notify_non_calls"
+                        label="Send CRM alert notifications for non-call calendar events & incoming submissions too"
+                    />
+                    <x-mary-checkbox
+                        wire:model="precall_use_llm"
+                        label="Use AI to polish the pre-call meeting context line"
+                    />
+                </div>
+
+                <x-mary-textarea
+                    wire:model="precall_exclude_keywords"
+                    label="Non-Call Exclusion Keywords (comma-separated, applied only when no meeting link is present)"
+                    rows="2"
+                />
+
+                <div>
+                    <x-mary-button
+                        label="Save Filter & Notification Rules"
+                        type="submit"
+                        spinner="saveFilterSettings"
+                        class="btn-primary text-white btn-sm"
+                    />
+                </div>
+            </form>
         </div>
     </x-laravel-crm::integration-tabs>
 </div>

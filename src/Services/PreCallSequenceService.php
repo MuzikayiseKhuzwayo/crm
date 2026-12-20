@@ -6,9 +6,13 @@ use Carbon\Carbon;
 use Carbon\CarbonInterface;
 use Illuminate\Support\Facades\DB;
 use Ramsey\Uuid\Uuid;
+use VentureDrake\LaravelCrm\Models\Email;
+use VentureDrake\LaravelCrm\Models\EmailAccount;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
+use VentureDrake\LaravelCrm\Models\Meeting;
 use VentureDrake\LaravelCrm\Models\Note;
+use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\Pipeline;
 use VentureDrake\LaravelCrm\Models\PipelineStage;
 use VentureDrake\LaravelCrm\Models\PreCallBooking;
@@ -185,6 +189,160 @@ class PreCallSequenceService
 
             return $booking->fresh('touchpoints');
         });
+    }
+
+    /**
+     * Build pre-call form prefill from a synced or manual Meeting using its full context.
+     *
+     * @return array<string, mixed>
+     */
+    public function buildPrefillFromMeeting(Meeting $meeting, ?string $timezone = null): array
+    {
+        $classifier = app(CalendarMeetingClassifier::class);
+        $classification = $classifier->classify($meeting);
+        $tz = $this->resolveTimezone($timezone ?: (string) config('laravel-crm.pre_call.default_timezone', 'Africa/Johannesburg'));
+
+        $emailAccountId = null;
+        if (! empty($meeting->calendar_account) && filter_var($meeting->calendar_account, FILTER_VALIDATE_EMAIL)) {
+            $account = EmailAccount::withoutGlobalScopes()
+                ->where('from_email', strtolower((string) $meeting->calendar_account))
+                ->where('is_active', true)
+                ->first();
+            $emailAccountId = $account?->id;
+        }
+
+        $meetingUrl = $classification['meeting_url'];
+        if ($meetingUrl === '' && ! empty($meeting->location)) {
+            $meetingUrl = trim((string) $meeting->location);
+        }
+
+        return [
+            'subject' => trim((string) ($meeting->name ?: '')),
+            'attendee_emails' => array_map(fn ($a) => $a['email'], $classification['external_attendees']),
+            'meeting_at' => $meeting->start_at?->copy()->setTimezone($tz)->format('Y-m-d\TH:i') ?? now($tz)->addDay()->format('Y-m-d\TH:i'),
+            'prospect_timezone' => $tz,
+            'meeting_url' => $meetingUrl,
+            'briefing_url' => (string) config('laravel-crm.pre_call.default_briefing_url', PreCallBooking::DEFAULT_BRIEFING_URL),
+            'prospect_context' => $classifier->buildMeetingContext($meeting, $classification['external_attendees']),
+            'email_account_id' => $emailAccountId,
+            'classification' => $classification,
+        ];
+    }
+
+    /**
+     * Arm a 4-touchpoint pre-call warmup directly from a Calendar Meeting,
+     * auto-resolving or creating & linking a Lead if none is attached yet.
+     *
+     * @param  array<string, mixed>  $overrides
+     */
+    public function bookCallFromMeeting(Meeting $meeting, array $overrides = [], ?CarbonInterface $now = null): PreCallBooking
+    {
+        $prefill = $this->buildPrefillFromMeeting($meeting, $overrides['prospect_timezone'] ?? null);
+        $attendeeEmails = $this->normalizeEmails($overrides['attendee_emails'] ?? $prefill['attendee_emails']);
+
+        if ($attendeeEmails === []) {
+            throw new \InvalidArgumentException('At least one external attendee email is required to arm pre-call warmups.');
+        }
+
+        $userId = $overrides['user_id'] ?? auth()->id() ?? $meeting->user_owner_id;
+        $lead = $this->resolveOrCreateLeadForMeeting($meeting, $attendeeEmails, $userId ? (int) $userId : null);
+
+        $meetingUrl = trim((string) ($overrides['meeting_url'] ?? $prefill['meeting_url'] ?? ''));
+        if ($meetingUrl === '') {
+            $meetingUrl = trim((string) ($meeting->location ?: 'Confirmed Calendar Invite'));
+        }
+
+        $input = array_merge([
+            'subject' => $prefill['subject'],
+            'attendee_emails' => $attendeeEmails,
+            'meeting_at' => $prefill['meeting_at'],
+            'prospect_timezone' => $prefill['prospect_timezone'],
+            'meeting_url' => $meetingUrl,
+            'briefing_url' => $prefill['briefing_url'],
+            'prospect_context' => $prefill['prospect_context'],
+            'email_account_id' => $prefill['email_account_id'],
+            'team_id' => $meeting->team_id,
+            'user_id' => $userId,
+        ], $overrides, [
+            'attendee_emails' => $attendeeEmails,
+            'meeting_url' => $meetingUrl,
+        ]);
+
+        return $this->bookCall($lead, $input, $now);
+    }
+
+    /**
+     * @param  array<int, string>  $attendeeEmails
+     */
+    protected function resolveOrCreateLeadForMeeting(Meeting $meeting, array $attendeeEmails, ?int $userId = null): Lead
+    {
+        if ($meeting->meetingable instanceof Lead) {
+            return $meeting->meetingable;
+        }
+
+        $person = $meeting->meetingable instanceof Person ? $meeting->meetingable : null;
+
+        if (! $person) {
+            $emailRecord = Email::withoutGlobalScopes()
+                ->where('emailable_type', Person::class)
+                ->whereIn('address', $attendeeEmails)
+                ->first();
+
+            if ($emailRecord) {
+                $person = Person::withoutGlobalScopes()->find($emailRecord->emailable_id);
+            }
+        }
+
+        $primaryEmail = $attendeeEmails[0];
+
+        if (! $person) {
+            $localPart = ucfirst(preg_replace('/[^a-zA-Z0-9]+/', ' ', explode('@', $primaryEmail)[0]) ?: 'Prospect');
+            $parts = preg_split('/\s+/', trim($localPart)) ?: ['Prospect'];
+
+            $person = Person::create([
+                'external_id' => Uuid::uuid4()->toString(),
+                'team_id' => $meeting->team_id,
+                'first_name' => $parts[0] ?? 'Prospect',
+                'last_name' => count($parts) > 1 ? implode(' ', array_slice($parts, 1)) : '',
+                'user_owner_id' => $userId,
+                'user_created_id' => $userId,
+            ]);
+
+            Email::create([
+                'external_id' => Uuid::uuid4()->toString(),
+                'team_id' => $meeting->team_id,
+                'address' => $primaryEmail,
+                'primary' => 1,
+                'type' => 'work',
+                'emailable_type' => Person::class,
+                'emailable_id' => $person->id,
+            ]);
+        }
+
+        $lead = Lead::withoutGlobalScopes()
+            ->where('person_id', $person->id)
+            ->orderByDesc('id')
+            ->first();
+
+        if (! $lead) {
+            $lead = Lead::create([
+                'external_id' => Uuid::uuid4()->toString(),
+                'team_id' => $meeting->team_id,
+                'title' => mb_substr((string) ($meeting->name ?: 'Call with '.$person->name), 0, 255),
+                'description' => $meeting->description ? mb_substr((string) $meeting->description, 0, 2000) : null,
+                'person_id' => $person->id,
+                'user_owner_id' => $userId,
+                'user_assigned_id' => $userId,
+                'user_created_id' => $userId,
+            ]);
+        }
+
+        $meeting->update([
+            'meetingable_type' => Lead::class,
+            'meetingable_id' => $lead->id,
+        ]);
+
+        return $lead;
     }
 
     /**

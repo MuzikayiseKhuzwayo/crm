@@ -10,6 +10,7 @@ use Ramsey\Uuid\Uuid;
 use Throwable;
 use VentureDrake\LaravelCrm\Models\EmailAccount;
 use VentureDrake\LaravelCrm\Models\Setting;
+use VentureDrake\LaravelCrm\Services\CalendarMeetingClassifier;
 use VentureDrake\LaravelCrm\Services\CalendarSyncService;
 use VentureDrake\LaravelCrm\Services\SettingService;
 
@@ -30,6 +31,16 @@ class CalendarConnect extends Component
 
     public bool $skip_routine_recurring = true;
 
+    public bool $precall_auto_arm = false;
+
+    public bool $precall_require_link = false;
+
+    public bool $precall_notify_non_calls = true;
+
+    public bool $precall_use_llm = false;
+
+    public string $precall_exclude_keywords = '';
+
     /**
      * @var array<int, array{id: string, label: string, masked_url: string, source: string, enabled: bool, last_synced_at: ?string, last_error: ?string}>
      */
@@ -42,7 +53,7 @@ class CalendarConnect extends Component
     #[Locked]
     public ?string $errorMessage = null;
 
-    public function mount(CalendarSyncService $calendarSync, SettingService $settings): void
+    public function mount(CalendarSyncService $calendarSync, SettingService $settings, CalendarMeetingClassifier $classifier): void
     {
         $this->authorize('viewAny', Setting::class);
 
@@ -53,6 +64,13 @@ class CalendarConnect extends Component
         $this->skip_routine_recurring = $storedSkip !== null
             ? filter_var($storedSkip, FILTER_VALIDATE_BOOLEAN)
             : (bool) config('laravel-crm.calendar_sync.skip_routine_recurring', true);
+
+        $filterCfg = $classifier->filterConfig($this->currentTeamId());
+        $this->precall_auto_arm = $filterCfg['auto_arm'];
+        $this->precall_require_link = $filterCfg['require_meeting_link'];
+        $this->precall_notify_non_calls = $filterCfg['notify_non_calls'];
+        $this->precall_use_llm = $filterCfg['use_llm_polish'];
+        $this->precall_exclude_keywords = implode(', ', $filterCfg['exclude_keywords']);
 
         $this->loadFeeds($calendarSync);
     }
@@ -178,6 +196,29 @@ class CalendarConnect extends Component
         $settings->set(CalendarSyncService::SKIP_ROUTINE_SETTING_KEY, $this->skip_routine_recurring ? '1' : '0', 'Calendar Sync Skip Routine Recurring');
 
         $this->success('Calendar sync preferences saved.');
+    }
+
+    public function saveFilterSettings(CalendarMeetingClassifier $classifier): void
+    {
+        $this->authorize('update', Setting::class);
+
+        $this->validate([
+            'precall_auto_arm' => 'boolean',
+            'precall_require_link' => 'boolean',
+            'precall_notify_non_calls' => 'boolean',
+            'precall_use_llm' => 'boolean',
+            'precall_exclude_keywords' => 'nullable|string|max:2000',
+        ]);
+
+        $classifier->saveFilterConfig([
+            'auto_arm' => $this->precall_auto_arm,
+            'require_meeting_link' => $this->precall_require_link,
+            'notify_non_calls' => $this->precall_notify_non_calls,
+            'use_llm_polish' => $this->precall_use_llm,
+            'exclude_keywords' => $this->precall_exclude_keywords,
+        ], $this->currentTeamId());
+
+        $this->success('Pre-call warmup filter and notification rules saved.');
     }
 
     public function syncNow(CalendarSyncService $calendarSync): void

@@ -423,13 +423,37 @@ class CalendarSyncService
                 $stats['updated']++;
             } else {
                 if (! $dryRun) {
-                    Meeting::create(array_merge($payload, [
+                    $createdMeeting = Meeting::create(array_merge($payload, [
                         'external_id' => Uuid::uuid4()->toString(),
                         'team_id' => $teamId,
                         'user_owner_id' => $ownerId,
                         'user_assigned_id' => $ownerId,
                         'user_created_id' => $ownerId,
                     ]));
+
+                    if ($createdMeeting->start_at && $createdMeeting->start_at->greaterThan($nowUtc)) {
+                        try {
+                            $classifier = app(CalendarMeetingClassifier::class);
+                            $filterCfg = $classifier->filterConfig($teamId);
+                            $classification = $classifier->classify($createdMeeting, null, $filterCfg);
+
+                            if (
+                                $filterCfg['auto_arm']
+                                && $classification['status'] === 'warmup_eligible'
+                                && $classification['external_attendees'] !== []
+                                && $classification['meeting_url'] !== ''
+                            ) {
+                                app(PreCallSequenceService::class)->bookCallFromMeeting($createdMeeting, [
+                                    'use_llm_polish' => $filterCfg['use_llm_polish'],
+                                    'user_id' => $ownerId,
+                                ], $nowUtc);
+                            } else {
+                                $classifier->recordSyncNotification($createdMeeting, $classification, $ownerId);
+                            }
+                        } catch (\Throwable) {
+                            // Never fail calendar ingestion if notification or auto-arm encounters an edge case
+                        }
+                    }
                 }
                 $stats['created']++;
             }
@@ -1059,12 +1083,7 @@ class CalendarSyncService
 
     protected function extractMeetingUrl(string $haystack): ?string
     {
-        $pattern = '#https?://(?:meet\.google\.com|teams\.live\.com|teams\.microsoft\.com|[a-z0-9.-]*zoom\.us|calendly\.com|cal\.com|whereby\.com)/[^\s<>"\')]+#i';
-        if (preg_match($pattern, $haystack, $m)) {
-            return rtrim($m[0], '.,;');
-        }
-
-        return null;
+        return app(CalendarMeetingClassifier::class)->extractVideoUrl($haystack);
     }
 
     protected function extractXmlHref(string $xml, string $containerTag, string $baseUrl): ?string

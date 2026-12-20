@@ -5,11 +5,14 @@ use Illuminate\Support\Facades\Gate;
 use Livewire\Livewire;
 use VentureDrake\LaravelCrm\Livewire\Calendar\CalendarIndex;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\Calendar\CalendarConnect;
+use VentureDrake\LaravelCrm\Models\AlertDigestItem;
 use VentureDrake\LaravelCrm\Models\EmailAccount;
 use VentureDrake\LaravelCrm\Models\Invoice;
 use VentureDrake\LaravelCrm\Models\Meeting;
+use VentureDrake\LaravelCrm\Models\PreCallBooking;
 use VentureDrake\LaravelCrm\Models\Setting;
 use VentureDrake\LaravelCrm\Models\Task;
+use VentureDrake\LaravelCrm\Services\CalendarMeetingClassifier;
 use VentureDrake\LaravelCrm\Services\CalendarSyncService;
 use VentureDrake\LaravelCrm\Tests\Stubs\User;
 
@@ -308,4 +311,98 @@ XML;
     expect($meeting)->not->toBeNull()
         ->and($meeting->calendar_account)->toBe('muzi@techfusion-alchemy.xyz')
         ->and($meeting->meeting_url)->toBe('https://meet.google.com/alc-demo-123');
+});
+
+test('CalendarMeetingClassifier detects Teams/Zoom/Meet links, external attendees without links, and non-call events with notifications', function () {
+    $classifier = new CalendarMeetingClassifier;
+
+    // 1. Microsoft Teams meeting with external attendee
+    $teamsMeeting = Meeting::create([
+        'external_id' => 'ext-teams-1',
+        'name' => 'APMF Global Architecture Review',
+        'description' => 'Discuss lead-gen automation scope and timeline.',
+        'location' => 'https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc123',
+        'attendees' => ['pearl@apmfglobal.com'],
+        'start_at' => Carbon::parse('2026-12-23 10:00:00', 'UTC'),
+        'finish_at' => Carbon::parse('2026-12-23 10:30:00', 'UTC'),
+    ]);
+    $teamsResult = $classifier->classify($teamsMeeting);
+    expect($teamsResult['status'])->toBe('warmup_eligible')
+        ->and($teamsResult['platform'])->toBe('Microsoft Teams')
+        ->and($teamsResult['external_attendees'])->toHaveCount(1);
+
+    // 2. Confirmed external meeting without a video link
+    $phoneMeeting = Meeting::create([
+        'external_id' => 'ext-phone-1',
+        'name' => 'In-Person / Phone Scoping with John',
+        'attendees' => ['john@enterprise.io'],
+        'start_at' => Carbon::parse('2026-12-24 11:00:00', 'UTC'),
+        'finish_at' => Carbon::parse('2026-12-24 11:30:00', 'UTC'),
+    ]);
+    $phoneResult = $classifier->classify($phoneMeeting);
+    expect($phoneResult['status'])->toBe('warmup_eligible')
+        ->and($phoneResult['platform'])->toBeNull();
+
+    // 3. Non-call event (personal/deadline with no video link)
+    $nonCall = Meeting::create([
+        'external_id' => 'ext-rfp-1',
+        'name' => 'CLOSING DEADLINE: Postbank RFP',
+        'start_at' => Carbon::parse('2027-01-15 07:00:00', 'UTC'),
+        'finish_at' => Carbon::parse('2027-01-15 08:00:00', 'UTC'),
+    ]);
+    $nonCallResult = $classifier->classify($nonCall);
+    expect($nonCallResult['status'])->toBe('non_call_event');
+
+    // Notifications recorded for both confirmed call and non-call event
+    $callAlert = $classifier->recordSyncNotification($teamsMeeting, $teamsResult, 1);
+    $nonCallAlert = $classifier->recordSyncNotification($nonCall, $nonCallResult, 1);
+
+    expect($callAlert)->not->toBeNull()
+        ->and($callAlert->category)->toBe(AlertDigestItem::CATEGORY_MEETING)
+        ->and($nonCallAlert)->not->toBeNull()
+        ->and($nonCallAlert->category)->toBe(AlertDigestItem::CATEGORY_GENERAL);
+});
+
+test('CalendarIndex arms a 4-touchpoint PreCallBooking directly from a Teams meeting with meeting context', function () {
+    Carbon::setTestNow(Carbon::parse('2026-12-20 10:00:00', 'UTC'));
+
+    try {
+        $user = User::create([
+            'name' => 'Muzi',
+            'email' => 'muzi-precall@example.com',
+            'password' => bcrypt('secret'),
+        ]);
+        Gate::before(fn () => true);
+        $this->actingAs($user);
+
+        $meeting = Meeting::create([
+            'external_id' => 'ext-teams-arm-1',
+            'calendar_source' => 'caldav',
+            'calendar_account' => 'muzi@techfusion-alchemy.xyz',
+            'name' => 'Harsh x Muzi | Automation and Website Lead-Gen',
+            'description' => 'Review automated outbound funnel and website conversion plan.',
+            'meeting_url' => 'https://teams.live.com/meet/9375483468379',
+            'attendees' => ['harsh@leadgen.io'],
+            'start_at' => Carbon::parse('2026-12-23 14:00:00', 'UTC'),
+            'finish_at' => Carbon::parse('2026-12-23 14:30:00', 'UTC'),
+        ]);
+
+        Livewire::test(CalendarIndex::class)
+            ->assertSee('ready for Pre-Call Warmups')
+            ->call('openWarmupModal', $meeting->id)
+            ->assertSet('showWarmupModal', true)
+            ->assertSet('warmupAttendeesText', 'harsh@leadgen.io')
+            ->assertSet('warmupMeetingUrl', 'https://teams.live.com/meet/9375483468379')
+            ->call('armWarmupFromCalendar')
+            ->assertSet('showWarmupModal', false);
+
+        $booking = PreCallBooking::first();
+        expect($booking)->not->toBeNull()
+            ->and($booking->subject)->toContain('Harsh x Muzi')
+            ->and($booking->meeting_url)->toBe('https://teams.live.com/meet/9375483468379')
+            ->and($booking->prospect_context)->toContain('Review automated outbound funnel')
+            ->and($booking->touchpoints()->count())->toBe(4);
+    } finally {
+        Carbon::setTestNow();
+    }
 });

@@ -18,7 +18,9 @@ use VentureDrake\LaravelCrm\Models\Organization;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\PreCallBooking;
 use VentureDrake\LaravelCrm\Models\Task;
+use VentureDrake\LaravelCrm\Services\CalendarMeetingClassifier;
 use VentureDrake\LaravelCrm\Services\CalendarSyncService;
+use VentureDrake\LaravelCrm\Services\PreCallSequenceService;
 use VentureDrake\LaravelCrm\Services\SettingService;
 
 class CalendarIndex extends Component
@@ -67,6 +69,26 @@ class CalendarIndex extends Component
     public string $newLocation = '';
 
     public string $newDescription = '';
+
+    public bool $showWarmupModal = false;
+
+    public ?int $warmupMeetingId = null;
+
+    public string $warmupSubject = '';
+
+    public string $warmupAttendeesText = '';
+
+    public string $warmupMeetingUrl = '';
+
+    public string $warmupContext = '';
+
+    public bool $warmupUseLlm = false;
+
+    /**
+     * @var array<int, array{touch_key: string, scheduled_label: string, status: string, subject: string, body: string}>
+     */
+    #[Locked]
+    public array $warmupPreviewTouchpoints = [];
 
     public function mount(SettingService $settings): void
     {
@@ -186,6 +208,105 @@ class CalendarIndex extends Component
         $this->success('Meeting added to your calendar.');
     }
 
+    public function openWarmupModal(int $meetingId, PreCallSequenceService $preCall, CalendarMeetingClassifier $classifier): void
+    {
+        $meeting = Meeting::with('meetingable')->find($meetingId);
+        if (! $meeting) {
+            $this->error('Meeting not found.');
+
+            return;
+        }
+
+        $prefill = $preCall->buildPrefillFromMeeting($meeting, $this->timezone);
+        $filterCfg = $classifier->filterConfig($meeting->team_id ? (int) $meeting->team_id : null);
+
+        $this->warmupMeetingId = $meeting->id;
+        $this->warmupSubject = (string) ($prefill['subject'] ?? '');
+        $this->warmupAttendeesText = implode(', ', $prefill['attendee_emails'] ?? []);
+        $this->warmupMeetingUrl = (string) ($prefill['meeting_url'] ?? '');
+        $this->warmupContext = (string) ($prefill['prospect_context'] ?? '');
+        $this->warmupUseLlm = (bool) ($filterCfg['use_llm_polish'] ?? false);
+
+        $this->showEventModal = false;
+        $this->refreshWarmupPreview($preCall);
+        $this->showWarmupModal = true;
+    }
+
+    public function refreshWarmupPreview(PreCallSequenceService $preCall): void
+    {
+        if (! $this->warmupMeetingId) {
+            return;
+        }
+
+        $meeting = Meeting::with('meetingable')->find($this->warmupMeetingId);
+        if (! $meeting) {
+            return;
+        }
+
+        $previewLead = $meeting->meetingable instanceof Lead
+            ? $meeting->meetingable
+            : new Lead(['title' => $meeting->name ?: 'Meeting']);
+
+        $preview = $preCall->previewTouchpoints($previewLead, [
+            'subject' => $this->warmupSubject,
+            'attendee_emails' => $preCall->normalizeEmails($this->warmupAttendeesText),
+            'meeting_at' => $meeting->start_at?->copy()->setTimezone($this->timezone)->format('Y-m-d\TH:i') ?? now($this->timezone)->addDay()->format('Y-m-d\TH:i'),
+            'prospect_timezone' => $this->timezone,
+            'meeting_url' => $this->warmupMeetingUrl ?: ($meeting->location ?: 'Confirmed Calendar Invite'),
+            'prospect_context' => $this->warmupContext,
+            'use_llm_polish' => $this->warmupUseLlm,
+        ]);
+
+        $this->warmupPreviewTouchpoints = array_values(array_map(fn (array $tp) => [
+            'touch_key' => (string) $tp['touch_key'],
+            'scheduled_label' => $tp['scheduled_for']
+                ? $tp['scheduled_for']->copy()->setTimezone($this->timezone)->format('D M j, H:i')
+                : ($tp['skip_reason'] ?? 'Skipped'),
+            'status' => (string) $tp['status'],
+            'subject' => (string) $tp['subject'],
+            'body' => (string) $tp['body'],
+        ], $preview['touchpoints'] ?? []));
+    }
+
+    public function armWarmupFromCalendar(PreCallSequenceService $preCall): void
+    {
+        $this->authorize('create', PreCallBooking::class);
+
+        $this->validate([
+            'warmupMeetingId' => 'required|integer',
+            'warmupSubject' => 'required|string|max:255',
+            'warmupAttendeesText' => 'required|string|max:1000',
+            'warmupMeetingUrl' => 'nullable|string|max:2048',
+            'warmupContext' => 'nullable|string|max:4000',
+        ]);
+
+        $meeting = Meeting::with('meetingable')->find($this->warmupMeetingId);
+        if (! $meeting) {
+            $this->error('Meeting not found.');
+
+            return;
+        }
+
+        try {
+            $booking = $preCall->bookCallFromMeeting($meeting, [
+                'subject' => trim($this->warmupSubject),
+                'attendee_emails' => $preCall->normalizeEmails($this->warmupAttendeesText),
+                'meeting_url' => trim($this->warmupMeetingUrl),
+                'prospect_context' => trim($this->warmupContext),
+                'prospect_timezone' => $this->timezone,
+                'use_llm_polish' => $this->warmupUseLlm,
+                'user_id' => auth()->id(),
+            ]);
+
+            $this->showWarmupModal = false;
+            $this->warmupMeetingId = null;
+            $this->warmupPreviewTouchpoints = [];
+            $this->success(sprintf('Pre-call warmup armed (#%d) with meeting context.', $booking->id));
+        } catch (Throwable $e) {
+            $this->error('Could not arm pre-call warmup: '.$e->getMessage());
+        }
+    }
+
     public function completeSelected(): void
     {
         if (! $this->selectedEvent) {
@@ -273,6 +394,11 @@ class CalendarIndex extends Component
 
         // 1. Meetings (Google/ICS, Email CalDAV, Manual CRM)
         if ($this->showIcs || $this->showCaldav || $this->showManualMeetings) {
+            $classifier = app(CalendarMeetingClassifier::class);
+            $teamId = config('laravel-crm.teams') ? (auth()->user()?->currentTeam?->id ?: null) : null;
+            $ownEmails = $classifier->workspaceOwnEmails($teamId ? (int) $teamId : null);
+            $filterCfg = $classifier->filterConfig($teamId ? (int) $teamId : null);
+
             $meetings = Meeting::query()
                 ->with('meetingable')
                 ->whereNotNull('start_at')
@@ -299,6 +425,7 @@ class CalendarIndex extends Component
 
                 $startLocal = $meeting->start_at->copy()->timezone($this->timezone);
                 $endLocal = $meeting->finish_at?->copy()->timezone($this->timezone);
+                $classification = $classifier->classify($meeting, $ownEmails, $filterCfg);
 
                 $sourceLabel = match ($source) {
                     'google_ics' => 'Google Calendar',
@@ -328,11 +455,16 @@ class CalendarIndex extends Component
                         ? $startLocal->format('H:i').' – '.$endLocal->format('H:i')
                         : $startLocal->format('H:i'),
                     'sort_key' => $startLocal->format('Y-m-d H:i:s'),
+                    'is_upcoming' => $meeting->start_at->greaterThan(now()->utc()),
                     'source_label' => $sourceLabel,
                     'account_label' => (string) ($meeting->calendar_account ?: ''),
                     'badge_class' => $badgeClass,
                     'location' => (string) ($meeting->location ?: ''),
-                    'meeting_url' => (string) ($meeting->meeting_url ?: ''),
+                    'meeting_url' => (string) ($classification['meeting_url'] ?: $meeting->meeting_url ?: ''),
+                    'video_platform' => $classification['platform'],
+                    'warmup_status' => $classification['status'],
+                    'warmup_reason' => $classification['reason'],
+                    'warmup_booking_id' => $classification['booking_id'],
                     'attendees' => is_array($meeting->attendees) ? $meeting->attendees : [],
                     'description' => (string) ($meeting->description ?: ''),
                     'linked_label' => $linked['label'],
@@ -360,7 +492,7 @@ class CalendarIndex extends Component
                     'uid' => 'booking-'.$booking->id,
                     'kind' => 'booking',
                     'record_id' => (int) $booking->id,
-                    'title' => (string) ($booking->meeting_title ?: 'Booked Call'),
+                    'title' => (string) ($booking->subject ?: 'Booked Call'),
                     'date' => $startLocal->toDateString(),
                     'short_time' => $startLocal->format('H:i'),
                     'time_label' => $startLocal->format('H:i'),
@@ -369,7 +501,7 @@ class CalendarIndex extends Component
                     'account_label' => ucfirst((string) $booking->status),
                     'badge_class' => 'badge-accent',
                     'location' => '',
-                    'meeting_url' => (string) ($booking->meeting_link ?: $booking->briefing_url ?: ''),
+                    'meeting_url' => (string) ($booking->meeting_url ?: $booking->briefing_url ?: ''),
                     'attendees' => is_array($booking->attendee_emails) ? $booking->attendee_emails : [],
                     'description' => 'Booked call (status: '.ucfirst((string) $booking->status).')',
                     'linked_label' => $linked['label'],
@@ -538,12 +670,20 @@ class CalendarIndex extends Component
         $teamId = config('laravel-crm.teams') ? (auth()->user()?->currentTeam?->id ?: null) : null;
         $connectedFeedCount = count($calendarSync->storedTeamFeeds($teamId ? (int) $teamId : null));
 
+        $warmupQueue = array_values(array_filter(
+            $events,
+            fn (array $e) => ($e['kind'] ?? '') === 'meeting'
+                && ! empty($e['is_upcoming'])
+                && ($e['warmup_status'] ?? '') === 'warmup_eligible'
+        ));
+
         return view('laravel-crm::livewire.calendar.calendar-index', [
             'days' => $days,
             'events' => $events,
             'eventsByDate' => $eventsByDate,
             'rangeLabel' => $rangeLabel,
             'connectedFeedCount' => $connectedFeedCount,
+            'warmupQueue' => $warmupQueue,
         ])->layout('laravel-crm::layouts.app', ['title' => 'Calendar']);
     }
 }

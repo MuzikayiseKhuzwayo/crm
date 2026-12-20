@@ -60,6 +60,8 @@ const PERSISTENCE_SIGNALS = [
     // action method itself.
     'DB::transaction(',
     '->saveTeamFeeds(',
+    '->saveFilterConfig(',
+    '->bookCallFromMeeting(',
 ];
 
 /**
