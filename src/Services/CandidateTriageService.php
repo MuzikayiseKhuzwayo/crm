@@ -212,6 +212,85 @@ class CandidateTriageService
         ];
     }
 
+    /**
+     * Zero-touch auto-triage for classified candidates: promotes high-confidence
+     * leads (seeding Pass 2 backfill cursors) and suppresses high-confidence noise.
+     *
+     * @param  array<int, int>  $candidateIds
+     * @return array{promoted: int, ignored: int, kept_pending: int}
+     */
+    public function autoTriageClassified(?int $teamId = null, array $candidateIds = []): array
+    {
+        $autoPromote = (bool) config('laravel-crm.discovery.auto_promote_leads', true);
+        $autoIgnore = (bool) config('laravel-crm.discovery.auto_ignore_noise', true);
+
+        if (! $autoPromote && ! $autoIgnore) {
+            return ['promoted' => 0, 'ignored' => 0, 'kept_pending' => 0];
+        }
+
+        $promoteMinConfidence = (float) config('laravel-crm.discovery.auto_promote_min_confidence', 0.75);
+        $ignoreMinConfidence = (float) config('laravel-crm.discovery.auto_ignore_min_confidence', 0.85);
+
+        $ids = array_values(array_unique(array_filter(
+            array_map('intval', $candidateIds),
+            static fn (int $id): bool => $id > 0
+        )));
+
+        $candidates = OutreachContactCandidate::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->when(
+                $teamId === null,
+                fn (Builder $q) => $q->whereNull('team_id'),
+                fn (Builder $q) => $q->where('team_id', $teamId)
+            )
+            ->when($ids !== [], fn (Builder $q) => $q->whereIn('id', $ids))
+            ->where('status', OutreachContactCandidate::STATUS_PENDING_TRIAGE)
+            ->whereNotNull('classified_at')
+            ->get();
+
+        $promoted = 0;
+        $ignored = 0;
+        $keptPending = 0;
+
+        foreach ($candidates as $candidate) {
+            $confidence = (float) ($candidate->ai_confidence ?? 0.0);
+
+            if (
+                $autoPromote
+                && $candidate->suggested_disposition === OutreachContactCandidate::DISPOSITION_LEAD
+                && $confidence >= $promoteMinConfidence
+            ) {
+                $this->promoteToLead(
+                    $candidate,
+                    null,
+                    $candidate->suggested_channel_identity_id,
+                    'Auto-promoted by Zero-Touch Discovery'
+                );
+                $promoted++;
+
+                continue;
+            }
+
+            if (
+                $autoIgnore
+                && $candidate->suggested_disposition === OutreachContactCandidate::DISPOSITION_IGNORE
+                && $confidence >= $ignoreMinConfidence
+            ) {
+                $this->ignore($candidate, null);
+                $ignored++;
+
+                continue;
+            }
+
+            $keptPending++;
+        }
+
+        return [
+            'promoted' => $promoted,
+            'ignored' => $ignored,
+            'kept_pending' => $keptPending,
+        ];
+    }
+
     protected function findOrCreatePerson(OutreachContactCandidate $candidate, ?int $userId): Person
     {
         $teamId = $candidate->team_id;

@@ -552,6 +552,14 @@ return [
         ],
     ],
 
+    'discovery' => [
+        'auto_sweep_on_onboarding' => (bool) env('LARAVEL_CRM_DISCOVERY_AUTO_SWEEP_ON_ONBOARDING', true),
+        'auto_promote_leads' => (bool) env('LARAVEL_CRM_DISCOVERY_AUTO_PROMOTE_LEADS', true),
+        'auto_promote_min_confidence' => (float) env('LARAVEL_CRM_DISCOVERY_AUTO_PROMOTE_MIN_CONFIDENCE', 0.75),
+        'auto_ignore_noise' => (bool) env('LARAVEL_CRM_DISCOVERY_AUTO_IGNORE_NOISE', true),
+        'auto_ignore_min_confidence' => (float) env('LARAVEL_CRM_DISCOVERY_AUTO_IGNORE_MIN_CONFIDENCE', 0.85),
+    ],
+
     'digests' => [
         'alerts_enabled' => (bool) env('LARAVEL_CRM_ALERT_DIGEST_ENABLED', true),
         'alerts_send_hour' => (int) env('LARAVEL_CRM_ALERT_DIGEST_HOUR', 8),

@@ -171,6 +171,9 @@ class OnboardingWizard extends Component
                             'warmup_enabled' => true,
                             'warmup_stage' => 1,
                             'warmup_started_at' => now(),
+                            'discovery_sweep_requested_at' => config('laravel-crm.discovery.auto_sweep_on_onboarding', true)
+                                ? now()
+                                : null,
                             'checked_at' => now(),
                         ]
                     );

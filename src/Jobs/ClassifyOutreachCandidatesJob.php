@@ -11,6 +11,7 @@ use Illuminate\Queue\SerializesModels;
 use VentureDrake\LaravelCrm\Models\OutreachContactCandidate;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 use VentureDrake\LaravelCrm\Services\CandidateClassificationService;
+use VentureDrake\LaravelCrm\Services\CandidateTriageService;
 
 class ClassifyOutreachCandidatesJob implements ShouldQueue
 {
@@ -31,8 +32,12 @@ class ClassifyOutreachCandidatesJob implements ShouldQueue
         public array $candidateIds = []
     ) {}
 
-    public function handle(CandidateClassificationService $service): void
-    {
+    public function handle(
+        CandidateClassificationService $service,
+        ?CandidateTriageService $triageService = null
+    ): void {
+        $triage = $triageService ?? app(CandidateTriageService::class);
+
         $ids = array_values(array_unique(array_filter(
             array_map('intval', $this->candidateIds),
             static fn (int $id): bool => $id > 0
@@ -52,11 +57,29 @@ class ClassifyOutreachCandidatesJob implements ShouldQueue
 
             if ($candidates->isNotEmpty()) {
                 $service->classifyBatch($candidates, $this->teamId);
+                $triage->autoTriageClassified($this->teamId, $candidates->pluck('id')->all());
             }
 
             return;
         }
 
-        $service->classifyPendingForTeam($this->teamId);
+        $stats = $service->classifyPendingForTeam($this->teamId);
+        $triage->autoTriageClassified($this->teamId);
+
+        if (($stats['processed'] ?? 0) > 0) {
+            $hasRemaining = OutreachContactCandidate::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->when(
+                    $this->teamId === null,
+                    fn (Builder $q) => $q->whereNull('team_id'),
+                    fn (Builder $q) => $q->where('team_id', $this->teamId)
+                )
+                ->where('status', OutreachContactCandidate::STATUS_PENDING_TRIAGE)
+                ->whereNull('classified_at')
+                ->exists();
+
+            if ($hasRemaining) {
+                self::dispatch($this->teamId);
+            }
+        }
     }
 }

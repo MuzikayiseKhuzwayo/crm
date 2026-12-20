@@ -289,6 +289,9 @@ class SocialAccountHealthService
             $existing->save();
             $record = $existing->refresh();
         } else {
+            if (config('laravel-crm.discovery.auto_sweep_on_onboarding', true)) {
+                $attributes['discovery_sweep_requested_at'] = $now;
+            }
             $record = SocialAccountHealth::create($attributes);
         }
 
