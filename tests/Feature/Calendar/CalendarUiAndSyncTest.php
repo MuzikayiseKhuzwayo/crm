@@ -14,6 +14,7 @@ use VentureDrake\LaravelCrm\Models\Setting;
 use VentureDrake\LaravelCrm\Models\Task;
 use VentureDrake\LaravelCrm\Services\CalendarMeetingClassifier;
 use VentureDrake\LaravelCrm\Services\CalendarSyncService;
+use VentureDrake\LaravelCrm\Services\SalesPlaybookService;
 use VentureDrake\LaravelCrm\Tests\Stubs\User;
 
 test('CalendarSyncService stores encrypted per-team ICS feeds, masks secret URLs, and syncs stored feeds', function () {
@@ -402,6 +403,88 @@ test('CalendarIndex arms a 4-touchpoint PreCallBooking directly from a Teams mee
             ->and($booking->meeting_url)->toBe('https://teams.live.com/meet/9375483468379')
             ->and($booking->prospect_context)->toContain('Review automated outbound funnel')
             ->and($booking->touchpoints()->count())->toBe(4);
+    } finally {
+        Carbon::setTestNow();
+    }
+});
+
+test('CalendarIndex excludes outreach and playbook template tasks while keeping user-created tasks', function () {
+    Carbon::setTestNow(Carbon::parse('2026-12-20 10:00:00', 'UTC'));
+
+    try {
+        $user = User::create([
+            'name' => 'Muzi',
+            'email' => 'muzi-cal-filter@example.com',
+            'password' => bcrypt('secret'),
+        ]);
+        Gate::before(fn () => true);
+        $this->actingAs($user);
+
+        $dueAt = Carbon::parse('2026-12-21 12:00:00', 'UTC');
+
+        // User-created tasks that MUST appear on the calendar
+        Task::create([
+            'external_id' => 'ext-custom-task-1',
+            'name' => 'Prepare Q4 Board Deck',
+            'due_at' => $dueAt,
+        ]);
+        Task::create([
+            'external_id' => 'ext-custom-task-2',
+            'name' => 'Follow up with Valle on contract',
+            'due_at' => $dueAt,
+        ]);
+
+        // Outreach / playbook template tasks that MUST NOT appear on the calendar
+        $outreachTemplates = [
+            'LinkedIn Note: Angle A (Lead Velocity & Speed-to-Lead)',
+            'LinkedIn Note: Angle B (Systematic Macro)',
+            'Playbook Scenario 1: Accept in Silence (Audit Paper)',
+            'Playbook Call Transition: Propose 30-Min Architecture Whiteboard Session',
+            'Send a Connection Request and get accepted',
+            'Send an introductory DM',
+            'Send a DM to prospect',
+            'Send an Offer DM',
+            'Reach out to Jane Doe (Account Relay: John Smith was unresponsive)',
+            'Follow up with Acme Lead (Nurture / Timing check-in)',
+        ];
+
+        foreach ($outreachTemplates as $idx => $name) {
+            Task::create([
+                'external_id' => 'ext-outreach-tpl-'.$idx,
+                'name' => $name,
+                'due_at' => $dueAt,
+            ]);
+        }
+
+        // Verify in Month view and Agenda view (what "+more" opens via focusDay)
+        $component = Livewire::test(CalendarIndex::class)
+            ->assertStatus(200)
+            ->assertSee('Prepare Q4 Board Deck')
+            ->assertSee('Follow up with Valle on contract')
+            ->assertDontSee('LinkedIn Note: Angle A')
+            ->assertDontSee('Playbook Scenario 1')
+            ->assertDontSee('Send a Connection Request')
+            ->assertDontSee('Send an introductory DM')
+            ->assertDontSee('Account Relay:')
+            ->assertDontSee('Nurture / Timing check-in')
+            ->assertDontSee('more')
+            ->call('focusDay', '2026-12-21')
+            ->assertSet('viewMode', 'agenda')
+            ->assertSee('Prepare Q4 Board Deck')
+            ->assertSee('Follow up with Valle on contract')
+            ->assertDontSee('LinkedIn Note: Angle A')
+            ->assertDontSee('Playbook Scenario 1')
+            ->assertDontSee('Send a Connection Request')
+            ->assertDontSee('Account Relay:');
+
+        // Every SalesPlaybookService template name must be excluded by the scope & helper
+        $playbookTemplates = app(SalesPlaybookService::class)->getTemplates();
+        expect($playbookTemplates)->not->toBeEmpty();
+        foreach ($playbookTemplates as $template) {
+            $probe = new Task(['name' => $template['name']]);
+            expect($probe->isOutreachTemplateTask())
+                ->toBeTrue("Expected playbook template '{$template['name']}' to be excluded from calendar.");
+        }
     } finally {
         Carbon::setTestNow();
     }

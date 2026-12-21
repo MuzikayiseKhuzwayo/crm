@@ -218,6 +218,24 @@ class Task extends Model
     }
 
     /**
+     * Lowercase SQL LIKE patterns matching auto-generated outreach & playbook template tasks
+     * that should not clutter personal schedule views like the Calendar.
+     *
+     * @var array<int, string>
+     */
+    public const OUTREACH_TEMPLATE_NAME_PATTERNS = [
+        'linkedin note:%',
+        'playbook %',
+        'send a connection request%',
+        'connect with prospect%',
+        'send an introductory dm%',
+        'send a dm%',
+        'send an offer dm%',
+        '%(account relay:%',
+        '%(nurture / timing check-in)%',
+    ];
+
+    /**
      * Scope query to active outreach (excluding uncompleted tasks on standby leads).
      */
     public function scopeActiveOutreach($query)
@@ -230,5 +248,43 @@ class Task extends Model
                     $leadQuery->where('relay_status', 'standby');
                 });
         });
+    }
+
+    /**
+     * Exclude outreach / sales-playbook template tasks so personal schedule views
+     * (such as Calendar) only show user-created tasks.
+     */
+    public function scopeExcludingOutreachTemplates($query)
+    {
+        $column = $this->getTable().'.name';
+
+        return $query->where(function ($q) use ($column) {
+            $q->whereNull($column)
+                ->orWhere(function ($inner) use ($column) {
+                    foreach (self::OUTREACH_TEMPLATE_NAME_PATTERNS as $pattern) {
+                        $inner->whereRaw('LOWER('.$column.') NOT LIKE ?', [$pattern]);
+                    }
+                });
+        });
+    }
+
+    /**
+     * Determine whether this task matches an outreach / sales-playbook template pattern.
+     */
+    public function isOutreachTemplateTask(): bool
+    {
+        $name = mb_strtolower(trim((string) ($this->name ?? '')));
+        if ($name === '') {
+            return false;
+        }
+
+        foreach (self::OUTREACH_TEMPLATE_NAME_PATTERNS as $pattern) {
+            $regex = '/^'.str_replace('%', '.*', preg_quote($pattern, '/')).'$/u';
+            if (preg_match($regex, $name) === 1) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

@@ -510,10 +510,11 @@ class CalendarIndex extends Component
             }
         }
 
-        // 3. Open Tasks with Due Dates
+        // 3. Open User-Created Tasks with Due Dates (exclude outreach/playbook template tasks)
         if ($this->showTasks) {
             $tasks = Task::query()
                 ->with('taskable')
+                ->excludingOutreachTemplates()
                 ->whereNull('completed_at')
                 ->whereNotNull('due_at')
                 ->whereBetween('due_at', [$rangeStartUtc, $rangeEndUtc])
