@@ -7,6 +7,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Schema;
 use Ramsey\Uuid\Uuid;
 use VentureDrake\LaravelCrm\Models\Lead;
+use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\OutreachActivity;
 use VentureDrake\LaravelCrm\Models\Task;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
@@ -879,6 +880,17 @@ class SalesPlaybookService
                 ->exists();
 
             if ($alreadyContacted) {
+                return false;
+            }
+        }
+
+        $recipientTable = (new LinkedinCampaignRecipient)->getTable();
+        if (Schema::hasTable($recipientTable)) {
+            $alreadyEnrolled = LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->where('lead_id', $lead->id)
+                ->exists();
+
+            if ($alreadyEnrolled) {
                 return false;
             }
         }

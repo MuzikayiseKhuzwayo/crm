@@ -373,3 +373,157 @@ test('reconcile-outreach-tasks --cleanup-stale is registered on the daily schedu
     expect($event)->not->toBeNull()
         ->and($event->expression)->toBe('0 0 * * *');
 });
+
+test('sales playbook skips initial connection task when lead is already enrolled in an outreach campaign', function () {
+    $user = $this->actingAsUser();
+
+    $campaign = LinkedinCampaign::create([
+        'name' => 'Techfusion LinkedIn Outbound',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'sequence_steps' => [['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'body' => 'Hi']],
+        'user_owner_id' => $user->id,
+        'user_created_id' => $user->id,
+        'user_updated_id' => $user->id,
+    ]);
+
+    $enrolledLead = Lead::create([
+        'title' => 'Queued SaaS - CTO',
+        'user_owner_id' => $user->id,
+        'user_assigned_id' => $user->id,
+    ]);
+
+    LinkedinCampaignRecipient::create([
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $enrolledLead->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'profile_url' => 'https://www.linkedin.com/in/queued-saas-cto/',
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+        'current_step' => 0,
+    ]);
+
+    $playbook = app(SalesPlaybookService::class);
+
+    expect($playbook->isEligibleForInitialTask($enrolledLead))->toBeFalse()
+        ->and($playbook->ensureInitialTaskForLead($enrolledLead))->toBeNull()
+        ->and(Task::where('taskable_id', $enrolledLead->id)->count())->toBe(0);
+});
+
+test('reconcile-outreach-tasks archives overdue campaign-enrolled connection tasks and staggers non-campaign tasks', function () {
+    $user = $this->actingAsUser();
+
+    $campaign = LinkedinCampaign::create([
+        'name' => 'Techfusion LinkedIn Outbound',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'sequence_steps' => [['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'body' => 'Hi']],
+        'user_owner_id' => $user->id,
+        'user_created_id' => $user->id,
+        'user_updated_id' => $user->id,
+    ]);
+
+    $queuedLead = Lead::create([
+        'title' => 'Queued Lead - CTO',
+        'user_owner_id' => $user->id,
+        'user_assigned_id' => $user->id,
+    ]);
+
+    $uncappedLeadA = Lead::create([
+        'title' => 'Manual Lead A - COO',
+        'user_owner_id' => $user->id,
+        'user_assigned_id' => $user->id,
+    ]);
+
+    $uncappedLeadB = Lead::create([
+        'title' => 'Manual Lead B - COO',
+        'user_owner_id' => $user->id,
+        'user_assigned_id' => $user->id,
+    ]);
+
+    LinkedinCampaignRecipient::create([
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $queuedLead->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'profile_url' => 'https://www.linkedin.com/in/queued-lead-cto/',
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+        'current_step' => 0,
+    ]);
+
+    $overdueCampaignTask = Task::create([
+        'name' => 'LinkedIn Note: Angle C (Fault-Tolerant Pipelines & DLQ)',
+        'description' => 'Overdue queued connection task.',
+        'taskable_type' => Lead::class,
+        'taskable_id' => $queuedLead->id,
+        'due_at' => now()->subDays(5),
+        'user_owner_id' => $user->id,
+        'user_assigned_id' => $user->id,
+    ]);
+
+    $futureCampaignTask = Task::create([
+        'name' => 'LinkedIn Note: Angle A (Lead Velocity & Speed-to-Lead)',
+        'description' => 'Not overdue yet.',
+        'taskable_type' => Lead::class,
+        'taskable_id' => $queuedLead->id,
+        'due_at' => now()->addDays(2),
+        'user_owner_id' => $user->id,
+        'user_assigned_id' => $user->id,
+    ]);
+
+    $bespokeOverdueTask = Task::create([
+        'name' => 'Chase SOW signature & deposit',
+        'description' => 'Real deal follow-up.',
+        'taskable_type' => Lead::class,
+        'taskable_id' => $queuedLead->id,
+        'due_at' => now()->subDays(2),
+        'user_owner_id' => $user->id,
+        'user_assigned_id' => $user->id,
+    ]);
+
+    $uncappedTaskA = Task::create([
+        'name' => 'Send a Connection Request and get accepted',
+        'description' => 'Manual connection A.',
+        'taskable_type' => Lead::class,
+        'taskable_id' => $uncappedLeadA->id,
+        'due_at' => now()->subDays(4),
+        'user_owner_id' => $user->id,
+        'user_assigned_id' => $user->id,
+    ]);
+
+    $uncappedTaskB = Task::create([
+        'name' => 'Send a Connection Request and get accepted',
+        'description' => 'Manual connection B.',
+        'taskable_type' => Lead::class,
+        'taskable_id' => $uncappedLeadB->id,
+        'due_at' => now()->subDays(3),
+        'user_owner_id' => $user->id,
+        'user_assigned_id' => $user->id,
+    ]);
+
+    $this->artisan('laravelcrm:reconcile-outreach-tasks', [
+        '--archive-capped-connections' => true,
+        '--defer-uncapped-per-day' => 1,
+        '--dry-run' => true,
+    ])
+        ->expectsOutputToContain('Would complete 0 open outreach task(s) and would archive 1 connection-capped campaign task(s) and would defer 2 uncontacted connection task(s) across 3 lead(s).')
+        ->assertExitCode(0);
+
+    expect($overdueCampaignTask->fresh()->trashed())->toBeFalse()
+        ->and($uncappedTaskA->fresh()->due_at->isPast())->toBeTrue();
+
+    $this->artisan('laravelcrm:reconcile-outreach-tasks', [
+        '--archive-capped-connections' => true,
+        '--defer-uncapped-per-day' => 1,
+    ])
+        ->expectsOutputToContain('Completed 0 open outreach task(s) and archived 1 connection-capped campaign task(s) and deferred 2 uncontacted connection task(s) across 3 lead(s).')
+        ->assertExitCode(0);
+
+    $archived = Task::withTrashed()->find($overdueCampaignTask->id);
+    expect($archived->trashed())->toBeTrue()
+        ->and($archived->description)->toContain('[Bulk-archived: LinkedIn connection-capped campaign backlog (status=queued)')
+        ->and($futureCampaignTask->fresh()->trashed())->toBeFalse()
+        ->and($bespokeOverdueTask->fresh()->trashed())->toBeFalse()
+        ->and($bespokeOverdueTask->fresh()->due_at->isPast())->toBeTrue()
+        ->and($uncappedTaskA->fresh()->due_at->isFuture())->toBeTrue()
+        ->and($uncappedTaskB->fresh()->due_at->isFuture())->toBeTrue()
+        ->and($uncappedTaskB->fresh()->due_at->gt($uncappedTaskA->fresh()->due_at))->toBeTrue();
+});

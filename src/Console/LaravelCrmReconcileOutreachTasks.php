@@ -18,6 +18,8 @@ class LaravelCrmReconcileOutreachTasks extends Command
     protected $signature = 'laravelcrm:reconcile-outreach-tasks
                             {--campaign= : Restrict reconciliation to leads enrolled in a specific campaign ID}
                             {--cleanup-stale : Also soft-delete open tasks on fallen_off/disqualified leads and close initial outreach tasks on Closed Won/Lost leads}
+                            {--archive-capped-connections : Soft-delete overdue initial outreach tasks whose lead is already enrolled in an outreach campaign}
+                            {--defer-uncapped-per-day=0 : Stagger remaining overdue uncontacted initial outreach tasks (not in a campaign) across weekday buckets of N/day}
                             {--dry-run : Preview tasks that would be completed or cleaned up without persisting changes}';
 
     protected $description = 'Auto-complete open outreach playbook tasks already satisfied by OutreachActivity or contacted campaign recipients';
@@ -26,7 +28,10 @@ class LaravelCrmReconcileOutreachTasks extends Command
     {
         $dryRun = (bool) $this->option('dry-run');
         $cleanupStale = (bool) $this->option('cleanup-stale');
+        $archiveCappedConnections = (bool) $this->option('archive-capped-connections');
+        $deferUncappedPerDay = max(0, (int) $this->option('defer-uncapped-per-day'));
         $campaignId = $this->option('campaign') !== null ? (int) $this->option('campaign') : null;
+        $now = now();
 
         if ($dryRun) {
             $this->warn('DRY RUN MODE: No tasks will be modified.');
@@ -99,14 +104,17 @@ class LaravelCrmReconcileOutreachTasks extends Command
             LinkedinCampaignRecipient::STATUS_COMPLETED,
         ];
 
-        $contactedRecipientsByLead = empty($leadIds)
+        $allRecipientsByLead = empty($leadIds)
             ? collect()
             : LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
                 ->whereIn('lead_id', $leadIds)
-                ->whereIn('status', $contactedStatuses)
                 ->orderBy('id', 'asc')
                 ->get()
                 ->groupBy('lead_id');
+
+        $contactedRecipientsByLead = $allRecipientsByLead->map(
+            fn ($recs) => $recs->filter(fn (LinkedinCampaignRecipient $r): bool => in_array($r->status, $contactedStatuses, true))->values()
+        )->filter(fn ($recs) => $recs->isNotEmpty());
 
         $leadsById = empty($leadIds)
             ? collect()
@@ -118,6 +126,8 @@ class LaravelCrmReconcileOutreachTasks extends Command
 
         $completedTasks = 0;
         $softDeletedStaleTasks = 0;
+        $archivedCappedTasks = 0;
+        $deferredUncappedTasks = 0;
         $affectedLeads = [];
 
         foreach ($openTasks as $task) {
@@ -210,6 +220,48 @@ class LaravelCrmReconcileOutreachTasks extends Command
 
                         app(LeadStatusAutomationService::class)->handleTaskCompleted($task, autoCreateTasks: false);
                     }
+
+                    continue;
+                }
+
+                // 4. Optional hybrid backlog cleanup for overdue connection-capped initial outreach tasks
+                $isOverdue = $task->due_at !== null && $task->due_at->lt($now);
+                if ($isOverdue && ($archiveCappedConnections || $deferUncappedPerDay > 0)) {
+                    $leadRecipients = $allRecipientsByLead->get($task->taskable_id) ?? collect();
+
+                    if ($archiveCappedConnections && $leadRecipients->isNotEmpty()) {
+                        $archivedCappedTasks++;
+                        $affectedLeads[$task->taskable_id] = true;
+
+                        if (! $dryRun) {
+                            $statusLabel = (string) ($leadRecipients->first()->status ?: 'queued');
+                            $auditNote = "[Bulk-archived: LinkedIn connection-capped campaign backlog (status={$statusLabel}) on {$now->format('Y-m-d')}]";
+                            if (! str_contains((string) $task->description, '[Bulk-archived:')) {
+                                $task->description = trim(($task->description ?? '')."\n\n".$auditNote);
+                                $task->saveQuietly();
+                            }
+                            $task->delete();
+                        }
+
+                        continue;
+                    }
+
+                    if ($deferUncappedPerDay > 0 && $leadRecipients->isEmpty()) {
+                        $bucketIndex = intdiv($deferredUncappedTasks, $deferUncappedPerDay);
+                        $deferredUncappedTasks++;
+                        $affectedLeads[$task->taskable_id] = true;
+
+                        if (! $dryRun) {
+                            $targetDue = $now->copy()->addWeekdays($bucketIndex + 1)->setTime(9, 0, 0);
+                            $deferNote = "[Bulk-deferred: Capacity-paced connection queue to {$targetDue->format('Y-m-d')}]";
+                            if (! str_contains((string) $task->description, '[Bulk-deferred:')) {
+                                $task->description = trim(($task->description ?? '')."\n\n".$deferNote);
+                            }
+                            $task->start_at = $now->copy();
+                            $task->due_at = $targetDue;
+                            $task->saveQuietly();
+                        }
+                    }
                 }
             }
         }
@@ -219,6 +271,14 @@ class LaravelCrmReconcileOutreachTasks extends Command
         if ($cleanupStale) {
             $delVerb = $dryRun ? 'would soft-delete' : 'soft-deleted';
             $message .= " and {$delVerb} {$softDeletedStaleTasks} stale fallen_off/disqualified task(s)";
+        }
+        if ($archiveCappedConnections) {
+            $archVerb = $dryRun ? 'would archive' : 'archived';
+            $message .= " and {$archVerb} {$archivedCappedTasks} connection-capped campaign task(s)";
+        }
+        if ($deferUncappedPerDay > 0) {
+            $defVerb = $dryRun ? 'would defer' : 'deferred';
+            $message .= " and {$defVerb} {$deferredUncappedTasks} uncontacted connection task(s)";
         }
         $message .= ' across '.count($affectedLeads).' lead(s).';
 

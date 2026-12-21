@@ -530,20 +530,10 @@ class OutreachIngestController extends ApiController
                     }
                 }
 
-                // 6. Mandate / backfill initial playbook task for active non-suppressed leads
+                // 6. Multi-platform campaign enrollment (runs before initial task mandate so enrolled leads skip duplicate connection tasks)
                 $isSuppressed = (bool) ($item['suppress_outreach'] ?? false)
                     || ($suppressTerminal && $this->isTerminalStage($stage?->name));
 
-                $initialTask = null;
-                if (! $isSuppressed) {
-                    $playbookService = $this->playbookService ?? app(SalesPlaybookService::class);
-                    $initialTask = $playbookService->ensureInitialTaskForLead($lead);
-                    if ($initialTask) {
-                        $summary['tasks_created']++;
-                    }
-                }
-
-                // 7. Multi-platform campaign enrollment
                 $enrollments = [];
                 $campaignsMap = is_array($item['campaigns'] ?? null) ? $item['campaigns'] : [];
 
@@ -620,6 +610,16 @@ class OutreachIngestController extends ApiController
                                 'campaign_id' => $campaign->external_id,
                             ];
                         }
+                    }
+                }
+
+                // 7. Mandate / backfill initial playbook task for active non-suppressed, non-enrolled leads
+                $initialTask = null;
+                if (! $isSuppressed) {
+                    $playbookService = $this->playbookService ?? app(SalesPlaybookService::class);
+                    $initialTask = $playbookService->ensureInitialTaskForLead($lead);
+                    if ($initialTask) {
+                        $summary['tasks_created']++;
                     }
                 }
 
