@@ -397,3 +397,75 @@ it('reclaims expired leases when viewing a campaign or running scheduled reminde
     expect($cronStale->fresh()->status)->toBe(LinkedinCampaignRecipient::STATUS_QUEUED)
         ->and($cronStale->fresh()->lease_token)->toBeNull();
 });
+
+it('removes a lead from the campaign recipients list without deleting the CRM lead and updates total_recipients', function () {
+    $person = Person::create([
+        'external_id' => Str::uuid()->toString(),
+        'first_name' => 'Luke',
+        'last_name' => 'Macaulay',
+    ]);
+    $lead = Lead::create([
+        'external_id' => Str::uuid()->toString(),
+        'title' => 'Land & Wildlife - Founder',
+        'person_id' => $person->id,
+    ]);
+
+    $campaign = LinkedinCampaign::create([
+        'name' => 'Email Outreach Wave',
+        'platform' => LinkedinCampaign::PLATFORM_EMAIL,
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'total_recipients' => 2,
+    ]);
+
+    $otherCampaign = LinkedinCampaign::create([
+        'name' => 'Other Email Campaign',
+        'platform' => LinkedinCampaign::PLATFORM_EMAIL,
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'total_recipients' => 1,
+    ]);
+
+    $targetRecipient = LinkedinCampaignRecipient::create([
+        'linkedin_campaign_id' => $campaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_EMAIL,
+        'lead_id' => $lead->id,
+        'person_id' => $person->id,
+        'profile_url' => 'luke@landwildlife.com',
+        'normalized_handle' => 'luke@landwildlife.com',
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+        'current_step' => 0,
+    ]);
+
+    $remainingRecipient = LinkedinCampaignRecipient::create([
+        'linkedin_campaign_id' => $campaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_EMAIL,
+        'profile_url' => 'jane@example.com',
+        'normalized_handle' => 'jane@example.com',
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+        'current_step' => 0,
+    ]);
+
+    $foreignRecipient = LinkedinCampaignRecipient::create([
+        'linkedin_campaign_id' => $otherCampaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_EMAIL,
+        'profile_url' => 'foreign@example.com',
+        'normalized_handle' => 'foreign@example.com',
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+        'current_step' => 0,
+    ]);
+
+    Livewire::test(LinkedinCampaignShow::class, ['campaign' => $campaign])
+        ->assertSee('mailto:luke@landwildlife.com', false)
+        ->assertSee('Remove Luke Macaulay from campaign')
+        ->call('removeRecipient', $foreignRecipient->id)
+        ->call('startEditingOpener', $targetRecipient->id)
+        ->call('removeRecipient', $targetRecipient->id)
+        ->assertSet('editingRecipientId', null);
+
+    expect(LinkedinCampaignRecipient::find($targetRecipient->id))->toBeNull()
+        ->and(LinkedinCampaignRecipient::find($remainingRecipient->id))->not->toBeNull()
+        ->and(LinkedinCampaignRecipient::find($foreignRecipient->id))->not->toBeNull()
+        ->and(Lead::find($lead->id))->not->toBeNull()
+        ->and(Person::find($person->id))->not->toBeNull()
+        ->and($campaign->fresh()->total_recipients)->toBe(1)
+        ->and($otherCampaign->fresh()->total_recipients)->toBe(1);
+});

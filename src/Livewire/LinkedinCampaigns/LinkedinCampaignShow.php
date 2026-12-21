@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Livewire\Attributes\Url;
 use Livewire\Component;
 use Livewire\WithPagination;
@@ -375,6 +376,32 @@ class LinkedinCampaignShow extends Component
         ]);
 
         $this->success('Recipient re-queued for retry.');
+    }
+
+    public function removeRecipient(int $recipientId): void
+    {
+        $this->authorize('update', $this->campaign);
+
+        $recipient = $this->campaign->recipients()->find($recipientId);
+
+        if (! $recipient) {
+            return;
+        }
+
+        DB::transaction(function () use ($recipient): void {
+            if ($this->editingRecipientId === $recipient->id) {
+                $this->cancelEditingOpener();
+            }
+
+            $recipient->delete();
+
+            $this->campaign->forceFill([
+                'total_recipients' => $this->campaign->recipients()->count(),
+            ])->save();
+        });
+
+        $this->campaign->refresh();
+        $this->success('Lead removed from campaign.');
     }
 
     // --- Bulk Enroll Leads Modal ---

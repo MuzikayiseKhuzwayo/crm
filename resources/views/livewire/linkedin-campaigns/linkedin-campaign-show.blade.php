@@ -154,12 +154,21 @@
                                             <span>{{ $organization->name }}</span>
                                         @endif
                                         @php
+                                            $recipientPlatform = strtolower((string) ($recipient->platform ?: 'linkedin'));
                                             $recipientProfileUrl = $recipient->resolvedProfileUrl();
                                             $recipientHandle = $recipient->resolvedNormalizedHandle();
+                                            $recipientHref = $recipientPlatform === 'email'
+                                                ? 'mailto:'.($recipientHandle ?: $recipientProfileUrl)
+                                                : $recipientProfileUrl;
+                                            $recipientLabel = match ($recipientPlatform) {
+                                                'linkedin' => '/in/'.$recipientHandle,
+                                                'email' => $recipientHandle ?: $recipientProfileUrl,
+                                                default => '@'.$recipientHandle,
+                                            };
                                         @endphp
                                         @if($recipientProfileUrl)
-                                            <a href="{{ $recipientProfileUrl }}" target="_blank" rel="noopener noreferrer" class="link link-primary font-mono">
-                                                {{ ($recipient->platform ?: 'linkedin') === 'linkedin' ? '/in/'.$recipientHandle : '@'.$recipientHandle }}
+                                            <a href="{{ $recipientHref }}" @if($recipientPlatform !== 'email') target="_blank" rel="noopener noreferrer" @endif class="link link-primary font-mono">
+                                                {{ $recipientLabel }}
                                             </a>
                                         @endif
                                     </div>
@@ -242,6 +251,14 @@
                                                     tooltip="Skip Lead"
                                                 />
                                             @endif
+                                            <x-mary-button
+                                                icon="o-trash"
+                                                wire:click="removeRecipient({{ $recipient->id }})"
+                                                wire:confirm="Remove {{ $displayName }} from this campaign? The lead will remain in your CRM."
+                                                class="btn-xs btn-square btn-error text-white"
+                                                tooltip="Remove from Campaign"
+                                                aria-label="Remove {{ $displayName }} from campaign"
+                                            />
                                         @endcan
                                     </div>
                                 </td>
