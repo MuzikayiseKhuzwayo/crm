@@ -7,6 +7,7 @@ use VentureDrake\LaravelCrm\Models\LeadStatus;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachEvent;
+use VentureDrake\LaravelCrm\Models\Organization;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Services\LinkedinMessageRenderer;
 use VentureDrake\LaravelCrm\Services\LinkedinOutreachService;
@@ -449,4 +450,55 @@ test('failTask records platform and account_key on step_already_sent events and 
     expect($acceptedEvent)->not->toBeNull()
         ->and($acceptedEvent->platform)->toBe('facebook')
         ->and($acceptedEvent->account_key)->toBe('techfusion_automata');
+});
+
+it('handles facebook cannot_message with discovered_contacts without crashing on Schema facade lookup', function () {
+    $campaign = LinkedinCampaign::create([
+        'name' => 'Facebook Waterfall Guard',
+        'platform' => 'facebook',
+        'account_key' => 'techfusion_automata',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'daily_dm_limit' => 20,
+        'active_days' => [1, 2, 3, 4, 5, 6, 7],
+        'active_start_hour' => 0,
+        'active_end_hour' => 24,
+        'timezone' => 'UTC',
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'dm', 'delay_hours' => 0, 'body' => 'Hi {{first_name}}'],
+        ],
+    ]);
+
+    $person = Person::create([
+        'first_name' => 'Clinic',
+        'last_name' => 'Owner',
+    ]);
+    $org = Organization::create([
+        'name' => 'Bright Dental',
+    ]);
+    $lead = Lead::create([
+        'title' => 'Bright Dental',
+        'lead_status_id' => 1,
+        'person_id' => $person->id,
+        'organization_id' => $org->id,
+        'facebook' => 'https://www.facebook.com/brightdentalclinic',
+    ]);
+
+    $service = new LinkedinOutreachService;
+    $recipient = $service->enrollLeads($campaign, collect([$lead]))['recipients'][0];
+
+    $task = $service->claimNextTask(null, 'fb-worker', 300, null, 'techfusion_automata', ['facebook']);
+    expect($task)->not->toBeNull();
+
+    $service->failTask($recipient->fresh(), $task['lease_token'], 'cannot_message', 'Facebook profile does not expose an active Message button.', [
+        'discovered_contacts' => [
+            'email' => 'hello@brightdental.example',
+            'phone' => '+27821234567',
+            'website' => 'https://brightdental.example',
+        ],
+    ]);
+
+    expect($recipient->fresh()->status)->toBe(LinkedinCampaignRecipient::STATUS_SKIPPED)
+        ->and($recipient->fresh()->last_error_code)->toBe('cannot_message')
+        ->and($person->fresh()->emails()->where('address', 'hello@brightdental.example')->exists())->toBeTrue()
+        ->and($person->fresh()->phones()->where('number', '+27821234567')->exists())->toBeTrue();
 });

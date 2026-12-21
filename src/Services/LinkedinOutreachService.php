@@ -6,9 +6,11 @@ use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Ramsey\Uuid\Uuid;
 use RuntimeException;
+use Throwable;
 use VentureDrake\LaravelCrm\Jobs\ProcessInboundOutreachReplyJob;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
@@ -22,6 +24,7 @@ use VentureDrake\LaravelCrm\Models\OutreachReplyDraft;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\Pipeline;
 use VentureDrake\LaravelCrm\Models\PipelineStage;
+use VentureDrake\LaravelCrm\Models\Task;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 
 class LinkedinOutreachService
@@ -3252,7 +3255,7 @@ class LinkedinOutreachService
         if (! empty($last['occurred_at']) && is_string($last['occurred_at'])) {
             try {
                 $lastOccurredAt = Carbon::parse($last['occurred_at']);
-            } catch (\Throwable) {
+            } catch (Throwable) {
                 $lastOccurredAt = null;
             }
         }
@@ -3796,7 +3799,7 @@ class LinkedinOutreachService
         if (str_contains(strtolower((string) $targetStage->name), 'nurture')) {
             try {
                 if (Schema::hasTable(config('laravel-crm.db_table_prefix', 'crm_').'tasks')) {
-                    $existingOpen = \VentureDrake\LaravelCrm\Models\Task::withoutGlobalScope(BelongsToTeamsScope::class)
+                    $existingOpen = Task::withoutGlobalScope(BelongsToTeamsScope::class)
                         ->where('taskable_type', $lead->getMorphClass())
                         ->where('taskable_id', $lead->id)
                         ->whereNull('completed_at')
@@ -3804,8 +3807,8 @@ class LinkedinOutreachService
                         ->exists();
 
                     if (! $existingOpen) {
-                        \VentureDrake\LaravelCrm\Models\Task::create([
-                            'external_id' => (string) \Ramsey\Uuid\Uuid::uuid4(),
+                        Task::create([
+                            'external_id' => (string) Uuid::uuid4(),
                             'team_id' => $lead->team_id,
                             'name' => 'Follow up with '.trim((string) ($lead->title ?: 'Lead')).' (Nurture / Timing check-in)',
                             'description' => 'Scheduled automatically when lead was moved to Nurture / Timing. Draft a fresh check-in message.',
@@ -3869,7 +3872,7 @@ class LinkedinOutreachService
                     );
                     if (! $hasEmail) {
                         $person->emails()->create([
-                            'external_id' => (string) \Ramsey\Uuid\Uuid::uuid4(),
+                            'external_id' => (string) Uuid::uuid4(),
                             'address' => $discoveredEmail,
                             'type' => 'work',
                             'primary' => $person->emails()->count() === 0,
@@ -3892,7 +3895,7 @@ class LinkedinOutreachService
                     && $person->phones()->count() === 0
                 ) {
                     $person->phones()->create([
-                        'external_id' => (string) \Ramsey\Uuid\Uuid::uuid4(),
+                        'external_id' => (string) Uuid::uuid4(),
                         'number' => $discoveredPhone,
                         'type' => 'work',
                         'primary' => true,
@@ -3957,7 +3960,7 @@ class LinkedinOutreachService
 
                 if (! $alreadyEnrolled) {
                     LinkedinCampaignRecipient::create([
-                        'external_id' => (string) \Ramsey\Uuid\Uuid::uuid4(),
+                        'external_id' => (string) Uuid::uuid4(),
                         'team_id' => $fallbackCampaign->team_id,
                         'linkedin_campaign_id' => $fallbackCampaign->id,
                         'lead_id' => $lead->id,
