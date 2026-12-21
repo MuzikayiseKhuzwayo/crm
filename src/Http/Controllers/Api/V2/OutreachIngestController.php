@@ -21,6 +21,7 @@ use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 use VentureDrake\LaravelCrm\Services\LinkedinOutreachService;
 use VentureDrake\LaravelCrm\Services\NumberGeneratorService;
 use VentureDrake\LaravelCrm\Services\SalesPlaybookService;
+use VentureDrake\LaravelCrm\Support\ApiKeyScopes;
 
 class OutreachIngestController extends ApiController
 {
@@ -153,6 +154,22 @@ class OutreachIngestController extends ApiController
         $teamId = $this->resolveTeamId($request);
         $validated = $request->validated();
 
+        $requestsEnrollment = collect($validated['leads'] ?? [])->contains(function (array $item): bool {
+            if ((bool) ($item['suppress_outreach'] ?? false)) {
+                return false;
+            }
+
+            return ! empty($item['campaigns']) && is_array($item['campaigns']);
+        });
+
+        if ($requestsEnrollment && ! ApiKeyScopes::tokenAllows($request->user(), ApiKeyScopes::OUTREACH_ENROLL)) {
+            return response()->json([
+                'message' => 'Missing required API scope: '.ApiKeyScopes::OUTREACH_ENROLL.'. Remove campaign enrollments or mint a key with outreach:enroll enabled.',
+                'required_scope' => ApiKeyScopes::OUTREACH_ENROLL,
+                'granted_scopes' => ApiKeyScopes::grantedScopesForUser($request->user()),
+            ], 403);
+        }
+
         $platform = strtolower(trim((string) ($validated['platform'] ?? LinkedinCampaign::PLATFORM_LINKEDIN)));
         $accountKey = trim((string) ($validated['account_key'] ?? 'default')) ?: 'default';
         $name = trim((string) $validated['name']);
@@ -224,6 +241,22 @@ class OutreachIngestController extends ApiController
     {
         $teamId = $this->resolveTeamId($request);
         $validated = $request->validated();
+
+        $requestsEnrollment = collect($validated['leads'] ?? [])->contains(function (array $item): bool {
+            if ((bool) ($item['suppress_outreach'] ?? false)) {
+                return false;
+            }
+
+            return ! empty($item['campaigns']) && is_array($item['campaigns']);
+        });
+
+        if ($requestsEnrollment && ! ApiKeyScopes::tokenAllows($request->user(), ApiKeyScopes::OUTREACH_ENROLL)) {
+            return response()->json([
+                'message' => 'Missing required API scope: '.ApiKeyScopes::OUTREACH_ENROLL.'. Remove campaign enrollments or mint a key with outreach:enroll enabled.',
+                'required_scope' => ApiKeyScopes::OUTREACH_ENROLL,
+                'granted_scopes' => ApiKeyScopes::grantedScopesForUser($request->user()),
+            ], 403);
+        }
 
         $authUserId = (int) ($request->user()?->id ?? 1);
         $defaultOwnerId = $this->resolveOwnerId(

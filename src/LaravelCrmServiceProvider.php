@@ -126,6 +126,7 @@ use VentureDrake\LaravelCrm\Http\Middleware\HandleExtensionCors;
 use VentureDrake\LaravelCrm\Http\Middleware\HasCrmAccess;
 use VentureDrake\LaravelCrm\Http\Middleware\LastOnlineAt;
 use VentureDrake\LaravelCrm\Http\Middleware\LogUsage;
+use VentureDrake\LaravelCrm\Http\Middleware\RequireApiScope;
 use VentureDrake\LaravelCrm\Http\Middleware\RouteSubdomain;
 use VentureDrake\LaravelCrm\Http\Middleware\SetApiTeamContext;
 use VentureDrake\LaravelCrm\Http\Middleware\Settings;
@@ -169,6 +170,7 @@ use VentureDrake\LaravelCrm\Livewire\EmailTemplates\EmailTemplateCreate;
 use VentureDrake\LaravelCrm\Livewire\EmailTemplates\EmailTemplateEdit;
 use VentureDrake\LaravelCrm\Livewire\EmailTemplates\EmailTemplateIndex;
 use VentureDrake\LaravelCrm\Livewire\EmailTemplates\EmailTemplateShow;
+use VentureDrake\LaravelCrm\Livewire\Extension\ExtensionHub;
 use VentureDrake\LaravelCrm\Livewire\Features\FeatureBoard;
 use VentureDrake\LaravelCrm\Livewire\Features\FeatureCreate;
 use VentureDrake\LaravelCrm\Livewire\Features\FeatureEdit;
@@ -213,6 +215,8 @@ use VentureDrake\LaravelCrm\Livewire\Monitors\MonitorIndex;
 use VentureDrake\LaravelCrm\Livewire\Monitors\MonitorShow;
 use VentureDrake\LaravelCrm\Livewire\Notes\NoteItem;
 use VentureDrake\LaravelCrm\Livewire\Notes\NoteRelated;
+use VentureDrake\LaravelCrm\Livewire\Onboarding\OnboardingWizard;
+use VentureDrake\LaravelCrm\Livewire\Opportunities\OpportunitiesIndex;
 use VentureDrake\LaravelCrm\Livewire\Orders\OrderCreate;
 use VentureDrake\LaravelCrm\Livewire\Orders\OrderEdit;
 use VentureDrake\LaravelCrm\Livewire\Orders\OrderIndex;
@@ -525,6 +529,8 @@ use VentureDrake\LaravelCrm\Policies\TaxRatePolicy;
 use VentureDrake\LaravelCrm\Policies\TeamPolicy;
 use VentureDrake\LaravelCrm\Policies\UserPolicy;
 use VentureDrake\LaravelCrm\Services\AccountRelayService;
+use VentureDrake\LaravelCrm\Services\Ai\AiProviderInterface;
+use VentureDrake\LaravelCrm\Services\Ai\CloudflareWorkersAiProvider;
 use VentureDrake\LaravelCrm\Services\ClickSendService;
 use VentureDrake\LaravelCrm\Services\NativeDnsResolver;
 use VentureDrake\LaravelCrm\Services\OutreachCommentDrafter;
@@ -664,6 +670,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
         $router->aliasMiddleware('laravel-crm.api.json', ForceJsonResponse::class);
         $router->aliasMiddleware('laravel-crm.api.cors', HandleExtensionCors::class);
         $router->aliasMiddleware('laravel-crm.api.team', SetApiTeamContext::class);
+        $router->aliasMiddleware('laravel-crm.api.scope', RequireApiScope::class);
 
         $kernel = $this->app->make(Kernel::class);
         if (method_exists($kernel, 'prependToMiddlewarePriority')) {
@@ -1151,9 +1158,9 @@ class LaravelCrmServiceProvider extends ServiceProvider
         Livewire::component('crm-chat-show', ChatShow::class);
         Livewire::component('crm-settings-chat-widget-index', ChatWidgetIndex::class);
         Livewire::component('crm-alchemy-ai-chat', \VentureDrake\LaravelCrm\Livewire\AlchemyAi\ChatIndex::class);
-        Livewire::component('crm-onboarding-wizard', \VentureDrake\LaravelCrm\Livewire\Onboarding\OnboardingWizard::class);
-        Livewire::component('crm-opportunities-index', \VentureDrake\LaravelCrm\Livewire\Opportunities\OpportunitiesIndex::class);
-        Livewire::component('crm-extension-hub', \VentureDrake\LaravelCrm\Livewire\Extension\ExtensionHub::class);
+        Livewire::component('crm-onboarding-wizard', OnboardingWizard::class);
+        Livewire::component('crm-opportunities-index', OpportunitiesIndex::class);
+        Livewire::component('crm-extension-hub', ExtensionHub::class);
         Livewire::component('crm-settings-chat-widget-edit', ChatWidgetEdit::class);
         Livewire::component('crm-settings-chat-widget-show', ChatWidgetShow::class);
 
@@ -1511,8 +1518,8 @@ class LaravelCrmServiceProvider extends ServiceProvider
         $this->mergeConfigFrom(__DIR__.'/../config/laravel-crm.php', 'laravel-crm');
 
         $this->app->bind(
-            \VentureDrake\LaravelCrm\Services\Ai\AiProviderInterface::class,
-            \VentureDrake\LaravelCrm\Services\Ai\CloudflareWorkersAiProvider::class
+            AiProviderInterface::class,
+            CloudflareWorkersAiProvider::class
         );
 
         if ($dbConn = env('DB_CONNECTION')) {

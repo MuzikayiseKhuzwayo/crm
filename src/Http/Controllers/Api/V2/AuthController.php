@@ -9,7 +9,9 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use Laravel\Sanctum\PersonalAccessToken;
 use VentureDrake\LaravelCrm\Http\Requests\Api\V2\IssueTokenRequest;
+use VentureDrake\LaravelCrm\Support\ApiKeyScopes;
 
 class AuthController extends ApiController
 {
@@ -58,8 +60,32 @@ class AuthController extends ApiController
 
     public function me(Request $request): JsonResponse
     {
+        $user = $request->user();
+        $token = $user && method_exists($user, 'currentAccessToken') ? $user->currentAccessToken() : null;
+        $abilities = $token instanceof PersonalAccessToken
+            ? ($token->abilities ?? [])
+            : (is_object($token) && property_exists($token, 'abilities') && is_array($token->abilities) ? $token->abilities : ['*']);
+
+        $currentTeam = $user?->currentTeam;
+
         return response()->json([
-            'user' => $this->transformUser($request->user()),
+            'user' => $this->transformUser($user),
+            'team' => $currentTeam ? [
+                'id' => $currentTeam->id ?? (method_exists($currentTeam, 'getKey') ? $currentTeam->getKey() : null),
+                'name' => $currentTeam->name ?? null,
+            ] : null,
+            'token' => $token instanceof PersonalAccessToken ? [
+                'id' => $token->getKey(),
+                'name' => $token->name,
+                'scopes' => ApiKeyScopes::extractScopes($abilities),
+                'pinned_team_id' => ApiKeyScopes::extractTeamId($abilities),
+                'expires_at' => $token->expires_at?->toIso8601String(),
+                'last_used_at' => $token->last_used_at?->toIso8601String(),
+            ] : [
+                'scopes' => ApiKeyScopes::extractScopes($abilities),
+                'pinned_team_id' => ApiKeyScopes::extractTeamId($abilities),
+            ],
+            'api_version' => 'v2',
         ]);
     }
 

@@ -148,6 +148,9 @@ const SAFE_METHODS = [
 
     // Delegates to an already-guarded method on the same component.
     'ProductCreate::createProduct',
+
+    // Self-service revocation scoped strictly to auth()->user()->tokens() (guarded by crm_access).
+    'ExtensionHub::revokeToken',
 ];
 
 /**
@@ -155,7 +158,7 @@ const SAFE_METHODS = [
  * delegate to a guarded method, and so are exempt from the "stay free of persistence"
  * assertion.
  */
-const SAFE_METHOD_DELEGATES = ['ProductCreate::createProduct'];
+const SAFE_METHOD_DELEGATES = ['ProductCreate::createProduct', 'ExtensionHub::revokeToken'];
 
 /**
  * Guarded methods whose body contains no PERSISTENCE_SIGNALS entry.

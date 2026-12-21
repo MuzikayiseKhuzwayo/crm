@@ -6,11 +6,12 @@ use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\AutomationController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\CloserReplyDraftController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\DealController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\DeliveryController;
+use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\ExtensionContactController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\FeatureController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\InvoiceController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\LeadController;
-use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\ExtensionContactController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\LinkedinOutreachController;
+use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\McpController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\MonitorController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OrderController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OrganizationController;
@@ -28,6 +29,7 @@ use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\PurchaseOrderController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\QuoteController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\TaskController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\WhopProvisionController;
+use VentureDrake\LaravelCrm\Support\ApiKeyScopes;
 
 /*
  * Laravel CRM API routes (v2).
@@ -65,189 +67,184 @@ Route::middleware(['auth:sanctum', 'crm-api', 'laravel-crm.api.team'])->group(fu
     Route::delete('auth/token', [AuthController::class, 'revokeToken'])
         ->name('laravel-crm.api.v2.auth.token.revoke');
 
-    Route::apiResource('leads', LeadController::class)
-        ->names('laravel-crm.api.v2.leads')
-        ->scoped(['lead' => 'external_id']);
+    // Stateless Remote MCP endpoint (Streamable JSON-RPC 2.0, scope-filtered per API key)
+    Route::get('mcp', [McpController::class, 'info'])
+        ->name('laravel-crm.api.v2.mcp.info');
+    Route::post('mcp', [McpController::class, 'handle'])
+        ->name('laravel-crm.api.v2.mcp');
 
-    Route::apiResource('products', ProductController::class)
-        ->names('laravel-crm.api.v2.products')
-        ->scoped(['product' => 'external_id']);
+    $registerScopedResource = function (string $uri, string $controller, string $namePrefix, string $paramName): void {
+        Route::get($uri, [$controller, 'index'])
+            ->middleware('laravel-crm.api.scope:'.ApiKeyScopes::CRM_READ)
+            ->name("{$namePrefix}.index");
+        Route::post($uri, [$controller, 'store'])
+            ->middleware('laravel-crm.api.scope:'.ApiKeyScopes::CRM_WRITE)
+            ->name("{$namePrefix}.store");
+        Route::get("{$uri}/{{$paramName}:external_id}", [$controller, 'show'])
+            ->middleware('laravel-crm.api.scope:'.ApiKeyScopes::CRM_READ)
+            ->name("{$namePrefix}.show");
+        Route::match(['put', 'patch'], "{$uri}/{{$paramName}:external_id}", [$controller, 'update'])
+            ->middleware('laravel-crm.api.scope:'.ApiKeyScopes::CRM_WRITE)
+            ->name("{$namePrefix}.update");
+        Route::delete("{$uri}/{{$paramName}:external_id}", [$controller, 'destroy'])
+            ->middleware('laravel-crm.api.scope:'.ApiKeyScopes::CRM_DELETE)
+            ->name("{$namePrefix}.destroy");
+    };
 
-    Route::apiResource('organizations', OrganizationController::class)
-        ->names('laravel-crm.api.v2.organizations')
-        ->scoped(['organization' => 'external_id']);
-
-    Route::apiResource('people', PersonController::class)
-        ->parameters(['people' => 'person'])
-        ->names('laravel-crm.api.v2.people')
-        ->scoped(['person' => 'external_id']);
-
-    Route::apiResource('deals', DealController::class)
-        ->names('laravel-crm.api.v2.deals')
-        ->scoped(['deal' => 'external_id']);
-
-    Route::apiResource('quotes', QuoteController::class)
-        ->names('laravel-crm.api.v2.quotes')
-        ->scoped(['quote' => 'external_id']);
-
-    Route::apiResource('orders', OrderController::class)
-        ->names('laravel-crm.api.v2.orders')
-        ->scoped(['order' => 'external_id']);
-
-    Route::apiResource('invoices', InvoiceController::class)
-        ->names('laravel-crm.api.v2.invoices')
-        ->scoped(['invoice' => 'external_id']);
-
-    Route::apiResource('tasks', TaskController::class)
-        ->names('laravel-crm.api.v2.tasks')
-        ->scoped(['task' => 'external_id']);
-
-    Route::apiResource('deliveries', DeliveryController::class)
-        ->names('laravel-crm.api.v2.deliveries')
-        ->scoped(['delivery' => 'external_id']);
-
-    Route::apiResource('purchase-orders', PurchaseOrderController::class)
-        ->names('laravel-crm.api.v2.purchase-orders')
-        ->scoped(['purchase_order' => 'external_id']);
-
-    Route::apiResource('features', FeatureController::class)
-        ->names('laravel-crm.api.v2.features')
-        ->scoped(['feature' => 'external_id']);
-
-    Route::apiResource('monitors', MonitorController::class)
-        ->names('laravel-crm.api.v2.monitors')
-        ->scoped(['monitor' => 'external_id']);
+    $registerScopedResource('leads', LeadController::class, 'laravel-crm.api.v2.leads', 'lead');
+    $registerScopedResource('products', ProductController::class, 'laravel-crm.api.v2.products', 'product');
+    $registerScopedResource('organizations', OrganizationController::class, 'laravel-crm.api.v2.organizations', 'organization');
+    $registerScopedResource('people', PersonController::class, 'laravel-crm.api.v2.people', 'person');
+    $registerScopedResource('deals', DealController::class, 'laravel-crm.api.v2.deals', 'deal');
+    $registerScopedResource('quotes', QuoteController::class, 'laravel-crm.api.v2.quotes', 'quote');
+    $registerScopedResource('orders', OrderController::class, 'laravel-crm.api.v2.orders', 'order');
+    $registerScopedResource('invoices', InvoiceController::class, 'laravel-crm.api.v2.invoices', 'invoice');
+    $registerScopedResource('tasks', TaskController::class, 'laravel-crm.api.v2.tasks', 'task');
+    $registerScopedResource('deliveries', DeliveryController::class, 'laravel-crm.api.v2.deliveries', 'delivery');
+    $registerScopedResource('purchase-orders', PurchaseOrderController::class, 'laravel-crm.api.v2.purchase-orders', 'purchase_order');
+    $registerScopedResource('features', FeatureController::class, 'laravel-crm.api.v2.features', 'feature');
+    $registerScopedResource('monitors', MonitorController::class, 'laravel-crm.api.v2.monitors', 'monitor');
 
     // Automation & Operational Bridge APIs
     Route::post('automations/sync-lead-stages', [AutomationController::class, 'syncLeadStages'])
+        ->middleware('laravel-crm.api.scope:'.ApiKeyScopes::OPS_ADMIN)
         ->name('laravel-crm.api.v2.automations.sync-lead-stages');
     Route::post('automations/generate-playbook-tasks', [AutomationController::class, 'generatePlaybookTasks'])
+        ->middleware('laravel-crm.api.scope:'.ApiKeyScopes::OPS_ADMIN)
         ->name('laravel-crm.api.v2.automations.generate-playbook-tasks');
     Route::get('system/health', [AutomationController::class, 'health'])
         ->name('laravel-crm.api.v2.system.health');
     Route::post('system/ai-provider', [AutomationController::class, 'setAiProvider'])
+        ->middleware('laravel-crm.api.scope:'.ApiKeyScopes::OPS_ADMIN)
         ->name('laravel-crm.api.v2.system.ai-provider');
 
-    // LinkedIn Outreach Extension APIs (100% backward-compatible alias, defaults to platform=linkedin, account_key=default)
+    // Legacy LinkedIn Outreach Extension Alias (defaults to platform=linkedin, account_key=default; prefer /outreach/*)
     Route::get('linkedin/status', [LinkedinOutreachController::class, 'status'])
+        ->middleware('laravel-crm.api.scope:'.ApiKeyScopes::OUTREACH_READ)
         ->defaults('legacy_linkedin', true)
         ->name('laravel-crm.api.v2.linkedin.status');
-    Route::post('linkedin/tasks/claim', [LinkedinOutreachController::class, 'claim'])
-        ->defaults('legacy_linkedin', true)
-        ->name('laravel-crm.api.v2.linkedin.tasks.claim');
-    Route::post('linkedin/tasks/{recipient:external_id}/complete', [LinkedinOutreachController::class, 'complete'])
-        ->defaults('legacy_linkedin', true)
-        ->name('laravel-crm.api.v2.linkedin.tasks.complete');
-    Route::post('linkedin/tasks/{recipient:external_id}/fail', [LinkedinOutreachController::class, 'fail'])
-        ->defaults('legacy_linkedin', true)
-        ->name('laravel-crm.api.v2.linkedin.tasks.fail');
-    Route::post('linkedin/inbox/sync', [LinkedinOutreachController::class, 'syncInbox'])
-        ->defaults('legacy_linkedin', true)
-        ->name('laravel-crm.api.v2.linkedin.inbox.sync');
-    Route::post('linkedin/circuit-breaker/reset', [LinkedinOutreachController::class, 'resetCircuitBreaker'])
-        ->defaults('legacy_linkedin', true)
-        ->name('laravel-crm.api.v2.linkedin.circuit_breaker.reset');
-    Route::post('linkedin/limits', [LinkedinOutreachController::class, 'updateLimits'])
-        ->defaults('legacy_linkedin', true)
-        ->name('laravel-crm.api.v2.linkedin.limits.update');
+    Route::middleware('laravel-crm.api.scope:'.ApiKeyScopes::OUTREACH_WORKER)->group(function () {
+        Route::post('linkedin/tasks/claim', [LinkedinOutreachController::class, 'claim'])
+            ->defaults('legacy_linkedin', true)
+            ->name('laravel-crm.api.v2.linkedin.tasks.claim');
+        Route::post('linkedin/tasks/{recipient:external_id}/complete', [LinkedinOutreachController::class, 'complete'])
+            ->defaults('legacy_linkedin', true)
+            ->name('laravel-crm.api.v2.linkedin.tasks.complete');
+        Route::post('linkedin/tasks/{recipient:external_id}/fail', [LinkedinOutreachController::class, 'fail'])
+            ->defaults('legacy_linkedin', true)
+            ->name('laravel-crm.api.v2.linkedin.tasks.fail');
+        Route::post('linkedin/inbox/sync', [LinkedinOutreachController::class, 'syncInbox'])
+            ->defaults('legacy_linkedin', true)
+            ->name('laravel-crm.api.v2.linkedin.inbox.sync');
+        Route::post('linkedin/circuit-breaker/reset', [LinkedinOutreachController::class, 'resetCircuitBreaker'])
+            ->defaults('legacy_linkedin', true)
+            ->name('laravel-crm.api.v2.linkedin.circuit_breaker.reset');
+        Route::post('linkedin/limits', [LinkedinOutreachController::class, 'updateLimits'])
+            ->defaults('legacy_linkedin', true)
+            ->name('laravel-crm.api.v2.linkedin.limits.update');
+    });
 
-    // Multi-Platform Outreach Extension APIs (LinkedIn, Skool, X, Instagram, Facebook)
-    Route::get('outreach/analytics', [OutreachAnalyticsController::class, 'index'])
-        ->name('laravel-crm.api.v2.outreach.analytics');
-    Route::get('outreach/status', [LinkedinOutreachController::class, 'status'])
-        ->name('laravel-crm.api.v2.outreach.status');
-    Route::post('outreach/tasks/claim', [LinkedinOutreachController::class, 'claim'])
-        ->name('laravel-crm.api.v2.outreach.tasks.claim');
-    Route::post('outreach/tasks/{recipient:external_id}/complete', [LinkedinOutreachController::class, 'complete'])
-        ->name('laravel-crm.api.v2.outreach.tasks.complete');
-    Route::post('outreach/tasks/{recipient:external_id}/fail', [LinkedinOutreachController::class, 'fail'])
-        ->name('laravel-crm.api.v2.outreach.tasks.fail');
-    Route::post('outreach/inbox/sync', [LinkedinOutreachController::class, 'syncInbox'])
-        ->name('laravel-crm.api.v2.outreach.inbox.sync');
-    Route::post('outreach/activities/sync', [LinkedinOutreachController::class, 'syncActivities'])
-        ->name('laravel-crm.api.v2.outreach.activities.sync');
-    Route::get('outreach/activities', [LinkedinOutreachController::class, 'activities'])
-        ->name('laravel-crm.api.v2.outreach.activities.index');
+    // Canonical Multichannel Outreach APIs (LinkedIn, Skool, X, Instagram, Facebook, Email, SMS/WhatsApp)
+    Route::middleware('laravel-crm.api.scope:'.ApiKeyScopes::OUTREACH_READ)->group(function () {
+        Route::get('outreach/analytics', [OutreachAnalyticsController::class, 'index'])
+            ->name('laravel-crm.api.v2.outreach.analytics');
+        Route::get('outreach/status', [LinkedinOutreachController::class, 'status'])
+            ->name('laravel-crm.api.v2.outreach.status');
+        Route::get('outreach/activities', [LinkedinOutreachController::class, 'activities'])
+            ->name('laravel-crm.api.v2.outreach.activities.index');
+        Route::get('outreach/discovery/status', [OutreachDiscoveryController::class, 'status'])
+            ->name('laravel-crm.api.v2.outreach.discovery.status');
+        Route::get('outreach/reply-drafts', [OutreachReplyDraftController::class, 'index'])
+            ->name('laravel-crm.api.v2.outreach.reply_drafts.index');
+        Route::get('outreach/precall-bookings', [PreCallBookingController::class, 'index'])
+            ->name('laravel-crm.api.v2.outreach.precall_bookings.index');
+        Route::get('outreach/campaigns', [OutreachIngestController::class, 'listCampaigns'])
+            ->name('laravel-crm.api.v2.outreach.campaigns.index');
+        Route::get('outreach/assets/catalog', [OutreachAssetController::class, 'catalog'])
+            ->name('laravel-crm.api.v2.outreach.assets.catalog');
+        Route::get('outreach/assets', [OutreachAssetController::class, 'index'])
+            ->name('laravel-crm.api.v2.outreach.assets.index');
+    });
 
-    // Recursive Historical Activity Backfill Queue APIs
-    Route::get('outreach/backfill/next', [OutreachBackfillController::class, 'next'])
-        ->name('laravel-crm.api.v2.outreach.backfill.next');
-    Route::post('outreach/backfill/seed', [OutreachBackfillController::class, 'seed'])
-        ->name('laravel-crm.api.v2.outreach.backfill.seed');
-    Route::post('outreach/backfill/{cursor}/fail', [OutreachBackfillController::class, 'fail'])
-        ->name('laravel-crm.api.v2.outreach.backfill.fail');
+    // Extension & Background Worker Queue APIs
+    Route::middleware('laravel-crm.api.scope:'.ApiKeyScopes::OUTREACH_WORKER)->group(function () {
+        Route::post('outreach/tasks/claim', [LinkedinOutreachController::class, 'claim'])
+            ->name('laravel-crm.api.v2.outreach.tasks.claim');
+        Route::post('outreach/tasks/{recipient:external_id}/complete', [LinkedinOutreachController::class, 'complete'])
+            ->name('laravel-crm.api.v2.outreach.tasks.complete');
+        Route::post('outreach/tasks/{recipient:external_id}/fail', [LinkedinOutreachController::class, 'fail'])
+            ->name('laravel-crm.api.v2.outreach.tasks.fail');
+        Route::post('outreach/inbox/sync', [LinkedinOutreachController::class, 'syncInbox'])
+            ->name('laravel-crm.api.v2.outreach.inbox.sync');
+        Route::post('outreach/activities/sync', [LinkedinOutreachController::class, 'syncActivities'])
+            ->name('laravel-crm.api.v2.outreach.activities.sync');
+        Route::get('outreach/backfill/next', [OutreachBackfillController::class, 'next'])
+            ->name('laravel-crm.api.v2.outreach.backfill.next');
+        Route::post('outreach/backfill/seed', [OutreachBackfillController::class, 'seed'])
+            ->name('laravel-crm.api.v2.outreach.backfill.seed');
+        Route::post('outreach/backfill/{cursor}/fail', [OutreachBackfillController::class, 'fail'])
+            ->name('laravel-crm.api.v2.outreach.backfill.fail');
+        Route::post('outreach/discovery/ingest', [OutreachDiscoveryController::class, 'ingest'])
+            ->name('laravel-crm.api.v2.outreach.discovery.ingest');
+        Route::post('outreach/discovery/start-sweep', [OutreachDiscoveryController::class, 'startSweep'])
+            ->name('laravel-crm.api.v2.outreach.discovery.start_sweep');
+        Route::post('outreach/discovery/candidates/{candidate}/triage', [OutreachDiscoveryController::class, 'triage'])
+            ->name('laravel-crm.api.v2.outreach.discovery.candidates.triage');
+        Route::post('outreach/circuit-breaker/reset', [LinkedinOutreachController::class, 'resetCircuitBreaker'])
+            ->name('laravel-crm.api.v2.outreach.circuit_breaker.reset');
+        Route::post('outreach/limits', [LinkedinOutreachController::class, 'updateLimits'])
+            ->name('laravel-crm.api.v2.outreach.limits.update');
+    });
 
-    // Touchpoint Discovery & Candidate Triage APIs
-    Route::post('outreach/discovery/ingest', [OutreachDiscoveryController::class, 'ingest'])
-        ->name('laravel-crm.api.v2.outreach.discovery.ingest');
-    Route::post('outreach/discovery/start-sweep', [OutreachDiscoveryController::class, 'startSweep'])
-        ->name('laravel-crm.api.v2.outreach.discovery.start_sweep');
-    Route::get('outreach/discovery/status', [OutreachDiscoveryController::class, 'status'])
-        ->name('laravel-crm.api.v2.outreach.discovery.status');
-    Route::post('outreach/discovery/candidates/{candidate}/triage', [OutreachDiscoveryController::class, 'triage'])
-        ->name('laravel-crm.api.v2.outreach.discovery.candidates.triage');
-    Route::post('outreach/circuit-breaker/reset', [LinkedinOutreachController::class, 'resetCircuitBreaker'])
-        ->name('laravel-crm.api.v2.outreach.circuit_breaker.reset');
-    Route::post('outreach/limits', [LinkedinOutreachController::class, 'updateLimits'])
-        ->name('laravel-crm.api.v2.outreach.limits.update');
-    Route::post('outreach/draft-comment', [LinkedinOutreachController::class, 'draftComment'])
-        ->name('laravel-crm.api.v2.outreach.draft_comment');
-    Route::post('outreach/comments/draft', [LinkedinOutreachController::class, 'draftComment'])
-        ->name('laravel-crm.api.v2.outreach.comments.draft');
-    Route::post('outreach/copilot/draft', [ExtensionContactController::class, 'draftComment'])
-        ->name('laravel-crm.api.v2.outreach.copilot.draft');
-    Route::post('outreach/copilot/touchpoint', [ExtensionContactController::class, 'logTouchpoint'])
-        ->name('laravel-crm.api.v2.outreach.copilot.touchpoint');
-    Route::post('outreach/contacts/classify', [ExtensionContactController::class, 'classify'])
-        ->name('laravel-crm.api.v2.outreach.contacts.classify');
-
-    // Autonomous Inbound Reply Triage & Graduated Autonomy APIs
-    Route::get('outreach/reply-drafts', [OutreachReplyDraftController::class, 'index'])
-        ->name('laravel-crm.api.v2.outreach.reply_drafts.index');
-    Route::post('outreach/reply-drafts/{draft}/approve', [OutreachReplyDraftController::class, 'approve'])
-        ->name('laravel-crm.api.v2.outreach.reply_drafts.approve');
-    Route::post('outreach/reply-drafts/{draft}/escalate', [OutreachReplyDraftController::class, 'escalate'])
-        ->name('laravel-crm.api.v2.outreach.reply_drafts.escalate');
-    Route::post('outreach/reply-drafts/{draft}/discard', [OutreachReplyDraftController::class, 'discard'])
-        ->name('laravel-crm.api.v2.outreach.reply_drafts.discard');
-    Route::post('outreach/closer-reply-draft', [CloserReplyDraftController::class, 'draft'])
-        ->name('laravel-crm.api.v2.outreach.closer_reply_draft');
-
-    // Pre-Call Show-Up & Indoctrination Sequence APIs
-    Route::get('outreach/precall-bookings', [PreCallBookingController::class, 'index'])
-        ->name('laravel-crm.api.v2.outreach.precall_bookings.index');
-    Route::post('outreach/precall-bookings', [PreCallBookingController::class, 'store'])
-        ->name('laravel-crm.api.v2.outreach.precall_bookings.store');
-    Route::patch('outreach/precall-bookings/{booking}/reschedule', [PreCallBookingController::class, 'reschedule'])
-        ->name('laravel-crm.api.v2.outreach.precall_bookings.reschedule');
-    Route::post('outreach/precall-bookings/{booking}/cancel', [PreCallBookingController::class, 'cancel'])
-        ->name('laravel-crm.api.v2.outreach.precall_bookings.cancel');
+    // Drafting, Assets, Copilot & Pre-Call Bookings
+    Route::middleware('laravel-crm.api.scope:'.ApiKeyScopes::OUTREACH_DRAFT)->group(function () {
+        Route::post('outreach/draft-comment', [LinkedinOutreachController::class, 'draftComment'])
+            ->name('laravel-crm.api.v2.outreach.draft_comment');
+        Route::post('outreach/comments/draft', [LinkedinOutreachController::class, 'draftComment'])
+            ->name('laravel-crm.api.v2.outreach.comments.draft');
+        Route::post('outreach/copilot/draft', [ExtensionContactController::class, 'draftComment'])
+            ->name('laravel-crm.api.v2.outreach.copilot.draft');
+        Route::post('outreach/copilot/touchpoint', [ExtensionContactController::class, 'logTouchpoint'])
+            ->name('laravel-crm.api.v2.outreach.copilot.touchpoint');
+        Route::post('outreach/contacts/classify', [ExtensionContactController::class, 'classify'])
+            ->name('laravel-crm.api.v2.outreach.contacts.classify');
+        Route::post('outreach/reply-drafts/{draft}/escalate', [OutreachReplyDraftController::class, 'escalate'])
+            ->name('laravel-crm.api.v2.outreach.reply_drafts.escalate');
+        Route::post('outreach/reply-drafts/{draft}/discard', [OutreachReplyDraftController::class, 'discard'])
+            ->name('laravel-crm.api.v2.outreach.reply_drafts.discard');
+        Route::post('outreach/closer-reply-draft', [CloserReplyDraftController::class, 'draft'])
+            ->name('laravel-crm.api.v2.outreach.closer_reply_draft');
+        Route::post('outreach/precall-bookings', [PreCallBookingController::class, 'store'])
+            ->name('laravel-crm.api.v2.outreach.precall_bookings.store');
+        Route::patch('outreach/precall-bookings/{booking}/reschedule', [PreCallBookingController::class, 'reschedule'])
+            ->name('laravel-crm.api.v2.outreach.precall_bookings.reschedule');
+        Route::post('outreach/precall-bookings/{booking}/cancel', [PreCallBookingController::class, 'cancel'])
+            ->name('laravel-crm.api.v2.outreach.precall_bookings.cancel');
+        Route::post('outreach/assets/generate', [OutreachAssetController::class, 'generate'])
+            ->name('laravel-crm.api.v2.outreach.assets.generate');
+        Route::post('outreach/assets/upload', [OutreachAssetController::class, 'upload'])
+            ->name('laravel-crm.api.v2.outreach.assets.upload');
+    });
 
     // Multi-Platform Lead Ingest & Campaign Provisioning APIs
     Route::get('outreach/metadata', [OutreachIngestController::class, 'metadata'])
         ->name('laravel-crm.api.v2.outreach.metadata');
-    Route::get('outreach/campaigns', [OutreachIngestController::class, 'listCampaigns'])
-        ->name('laravel-crm.api.v2.outreach.campaigns.index');
     Route::post('outreach/campaigns', [OutreachIngestController::class, 'storeCampaign'])
+        ->middleware('laravel-crm.api.scope:'.ApiKeyScopes::OUTREACH_ENROLL)
         ->name('laravel-crm.api.v2.outreach.campaigns.store');
     Route::post('outreach/ingest', [OutreachIngestController::class, 'ingest'])
+        ->middleware('laravel-crm.api.scope:'.ApiKeyScopes::OUTREACH_INGEST)
         ->name('laravel-crm.api.v2.outreach.ingest');
 
-    // Multi-Phase Outreach & Pre-Meeting Asset Pipeline APIs
-    Route::get('outreach/assets/catalog', [OutreachAssetController::class, 'catalog'])
-        ->name('laravel-crm.api.v2.outreach.assets.catalog');
-    Route::get('outreach/assets', [OutreachAssetController::class, 'index'])
-        ->name('laravel-crm.api.v2.outreach.assets.index');
-    Route::post('outreach/assets/generate', [OutreachAssetController::class, 'generate'])
-        ->name('laravel-crm.api.v2.outreach.assets.generate');
-    Route::post('outreach/assets/upload', [OutreachAssetController::class, 'upload'])
-        ->name('laravel-crm.api.v2.outreach.assets.upload');
-
-    // Wave 2 Scheduled Auto-Nav & Native Posting APIs
-    Route::post('outreach/posts/claim', [OutreachPostController::class, 'claim'])
-        ->name('laravel-crm.api.v2.outreach.posts.claim');
-    Route::post('outreach/posts/{post}/complete', [OutreachPostController::class, 'complete'])
-        ->name('laravel-crm.api.v2.outreach.posts.complete');
-    Route::post('outreach/posts/{post}/fail', [OutreachPostController::class, 'fail'])
-        ->name('laravel-crm.api.v2.outreach.posts.fail');
+    // Live Send / Autonomous Approval & Native Posting (Opt-In Elevated Scope)
+    Route::middleware('laravel-crm.api.scope:'.ApiKeyScopes::OUTREACH_SEND)->group(function () {
+        Route::post('outreach/reply-drafts/{draft}/approve', [OutreachReplyDraftController::class, 'approve'])
+            ->name('laravel-crm.api.v2.outreach.reply_drafts.approve');
+        Route::post('outreach/posts/claim', [OutreachPostController::class, 'claim'])
+            ->name('laravel-crm.api.v2.outreach.posts.claim');
+        Route::post('outreach/posts/{post}/complete', [OutreachPostController::class, 'complete'])
+            ->name('laravel-crm.api.v2.outreach.posts.complete');
+        Route::post('outreach/posts/{post}/fail', [OutreachPostController::class, 'fail'])
+            ->name('laravel-crm.api.v2.outreach.posts.fail');
+    });
 });
