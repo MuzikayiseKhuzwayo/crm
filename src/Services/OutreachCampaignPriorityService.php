@@ -181,7 +181,44 @@ class OutreachCampaignPriorityService
     }
 
     /**
-     * Ranked list of campaigns that should be tackled next based on overdue task load and queue readiness.
+     * Subquery returning one row per campaign with due-now recipient queue metrics.
+     * Columns: linkedin_campaign_id, due_now_total_count, due_now_warm_count
+     */
+    public function campaignDueQueueSubquery(?int $teamId = null, ?CarbonInterface $now = null): QueryBuilder
+    {
+        $at = ($now ? Carbon::instance($now) : now())->toDateTimeString();
+        $resolvedTeamId = $this->resolveTeamId($teamId);
+        $prefix = config('laravel-crm.db_table_prefix', 'crm_');
+        $warmStatuses = [
+            LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+            LinkedinCampaignRecipient::STATUS_CONNECTED,
+        ];
+        $warmList = implode("','", $warmStatuses);
+
+        return DB::table($prefix.'linkedin_campaign_recipients')
+            ->selectRaw("
+                linkedin_campaign_id,
+                COUNT(*) AS due_now_total_count,
+                SUM(CASE WHEN status IN ('{$warmList}') THEN 1 ELSE 0 END) AS due_now_warm_count
+            ")
+            ->whereIn('status', LinkedinCampaignRecipient::ACTIONABLE_STATUSES)
+            ->whereNull('replied_at')
+            ->whereNull('completed_at')
+            ->where(function (QueryBuilder $q) use ($at) {
+                $q->whereNull('next_action_at')
+                    ->orWhere('next_action_at', '<=', $at);
+            })
+            ->where(function (QueryBuilder $q) use ($at) {
+                $q->whereNull('lease_expires_at')
+                    ->orWhere('lease_expires_at', '<=', $at);
+            })
+            ->when($resolvedTeamId !== null, fn (QueryBuilder $q) => $q->where('team_id', $resolvedTeamId))
+            ->groupBy('linkedin_campaign_id');
+    }
+
+    /**
+     * Ranked list of campaigns that should be tackled next based on overdue VIP tasks,
+     * manual priority, and queue-native due recipients (warm follow-ups ahead of cold queued).
      *
      * @return Collection<int, array{
      *     rank: int,
@@ -191,6 +228,7 @@ class OutreachCampaignPriorityService
      *     actionable_overdue_count: int,
      *     due_now_overdue_count: int,
      *     due_now_total_count: int,
+     *     due_now_warm_count: int,
      *     oldest_overdue_at: ?Carbon,
      *     recommended_action: string,
      *     urgency: string
@@ -204,22 +242,7 @@ class OutreachCampaignPriorityService
         $campaignsTable = $prefix.'linkedin_campaigns';
 
         $overdueSubquery = $this->campaignOverdueSubquery($resolvedTeamId, $at);
-
-        $dueTotalSubquery = DB::table($prefix.'linkedin_campaign_recipients')
-            ->selectRaw('linkedin_campaign_id, COUNT(*) AS due_now_total_count')
-            ->whereIn('status', LinkedinCampaignRecipient::ACTIONABLE_STATUSES)
-            ->whereNull('replied_at')
-            ->whereNull('completed_at')
-            ->where(function (QueryBuilder $q) use ($at) {
-                $q->whereNull('next_action_at')
-                    ->orWhere('next_action_at', '<=', $at->toDateTimeString());
-            })
-            ->where(function (QueryBuilder $q) use ($at) {
-                $q->whereNull('lease_expires_at')
-                    ->orWhere('lease_expires_at', '<=', $at->toDateTimeString());
-            })
-            ->when($resolvedTeamId !== null, fn (QueryBuilder $q) => $q->where('team_id', $resolvedTeamId))
-            ->groupBy('linkedin_campaign_id');
+        $dueTotalSubquery = $this->campaignDueQueueSubquery($resolvedTeamId, $at);
 
         $campaigns = LinkedinCampaign::query()
             ->leftJoinSub($overdueSubquery, 'overdue_stats', function ($join) use ($campaignsTable) {
@@ -234,18 +257,21 @@ class OutreachCampaignPriorityService
             ->selectRaw('COALESCE(overdue_stats.actionable_overdue_count, 0) AS actionable_overdue_count')
             ->selectRaw('COALESCE(overdue_stats.due_now_overdue_count, 0) AS due_now_overdue_count')
             ->selectRaw('COALESCE(due_stats.due_now_total_count, 0) AS due_now_total_count')
+            ->selectRaw('COALESCE(due_stats.due_now_warm_count, 0) AS due_now_warm_count')
             ->selectRaw('overdue_stats.oldest_overdue_at AS oldest_overdue_at')
             ->where($campaignsTable.'.status', '!=', LinkedinCampaign::STATUS_COMPLETED)
             ->when($platform, fn ($q) => $q->where($campaignsTable.'.platform', $platform))
             ->where(function ($q) use ($campaignsTable) {
                 $q->whereRaw('COALESCE(overdue_stats.overdue_tasks_count, 0) > 0')
-                    ->orWhere($campaignsTable.'.priority', '>', 0);
+                    ->orWhere($campaignsTable.'.priority', '>', 0)
+                    ->orWhereRaw('COALESCE(due_stats.due_now_total_count, 0) > 0');
             })
             ->orderByDesc('overdue_tasks_count')
             ->orderByDesc('actionable_overdue_count')
             ->orderByRaw('CASE WHEN overdue_stats.oldest_overdue_at IS NULL THEN 1 ELSE 0 END')
             ->orderBy('overdue_stats.oldest_overdue_at', 'asc')
             ->orderByDesc($campaignsTable.'.priority')
+            ->orderByDesc('due_now_warm_count')
             ->orderByDesc('due_now_total_count')
             ->limit($limit)
             ->get();
@@ -253,19 +279,21 @@ class OutreachCampaignPriorityService
         return $campaigns->values()->map(function (LinkedinCampaign $campaign, int $index) use ($at): array {
             $overdueTasks = (int) ($campaign->overdue_tasks_count ?? 0);
             $actionableOverdue = (int) ($campaign->actionable_overdue_count ?? 0);
+            $dueNowTotal = (int) ($campaign->due_now_total_count ?? 0);
+            $dueNowWarm = (int) ($campaign->due_now_warm_count ?? 0);
             $oldestAt = $campaign->oldest_overdue_at ? Carbon::parse((string) $campaign->oldest_overdue_at) : null;
 
             $recommendedAction = match (true) {
                 $campaign->isCircuitBroken() => 'reset_circuit_breaker',
                 ! $campaign->isActive() => 'activate',
-                (int) $campaign->priority < $overdueTasks || (int) $campaign->priority === 0 => 'boost',
+                ($overdueTasks > 0 && (int) $campaign->priority < $overdueTasks) || (int) $campaign->priority === 0 => 'boost',
                 default => 'running',
             };
 
             $oldestDays = $oldestAt ? $oldestAt->diffInDays($at) : 0;
             $urgency = match (true) {
-                $overdueTasks >= 25 || $oldestDays >= 14 => 'critical',
-                $overdueTasks >= 5 || $oldestDays >= 3 => 'high',
+                $overdueTasks >= 25 || $oldestDays >= 14 || $dueNowWarm >= 25 => 'critical',
+                $overdueTasks >= 5 || $oldestDays >= 3 || $dueNowWarm >= 5 => 'high',
                 default => 'queued',
             };
 
@@ -276,7 +304,8 @@ class OutreachCampaignPriorityService
                 'overdue_recipients_count' => (int) ($campaign->overdue_recipients_count ?? 0),
                 'actionable_overdue_count' => $actionableOverdue,
                 'due_now_overdue_count' => (int) ($campaign->due_now_overdue_count ?? 0),
-                'due_now_total_count' => (int) ($campaign->due_now_total_count ?? 0),
+                'due_now_total_count' => $dueNowTotal,
+                'due_now_warm_count' => $dueNowWarm,
                 'oldest_overdue_at' => $oldestAt,
                 'recommended_action' => $recommendedAction,
                 'urgency' => $urgency,
@@ -285,15 +314,17 @@ class OutreachCampaignPriorityService
     }
 
     /**
-     * Push campaigns up in execution priority proportional to their overdue CRM task count.
-     * Campaigns with 0 overdue tasks are reset to priority 0.
+     * Push campaigns up in execution priority using overdue CRM tasks when present,
+     * falling back to queue-native due-now recipients (weighted 5x for warm in_sequence/connected)
+     * so campaigns with active queues are never zeroed out.
      *
-     * @return array{updated_campaigns: int, prioritized_campaigns: int, total_overdue_tasks_covered: int}
+     * @return array{updated_campaigns: int, prioritized_campaigns: int, total_overdue_tasks_covered: int, total_due_recipients_covered: int}
      */
     public function pushUpByOverdueTasks(?int $teamId = null, ?string $platform = null, ?CarbonInterface $now = null): array
     {
         $resolvedTeamId = $this->resolveTeamId($teamId);
         $metrics = $this->campaignOverdueMetrics($resolvedTeamId, $now);
+        $dueRows = $this->campaignDueQueueSubquery($resolvedTeamId, $now)->get()->keyBy('linkedin_campaign_id');
 
         $campaigns = LinkedinCampaign::query()
             ->when($platform, fn ($q) => $q->where('platform', $platform))
@@ -303,17 +334,26 @@ class OutreachCampaignPriorityService
         $updated = 0;
         $prioritized = 0;
         $totalOverdueCovered = 0;
+        $totalDueCovered = 0;
 
         foreach ($campaigns as $campaign) {
             $overdueCount = (int) ($metrics[$campaign->id]['overdue_tasks_count'] ?? 0);
+            $dueRow = $dueRows->get($campaign->id);
+            $dueTotal = (int) ($dueRow->due_now_total_count ?? 0);
+            $dueWarm = (int) ($dueRow->due_now_warm_count ?? 0);
 
-            if ($overdueCount > 0) {
+            $targetPriority = $overdueCount > 0
+                ? $overdueCount
+                : ($dueTotal > 0 ? ($dueWarm * 5) + $dueTotal : 0);
+
+            if ($targetPriority > 0) {
                 $prioritized++;
                 $totalOverdueCovered += $overdueCount;
+                $totalDueCovered += $dueTotal;
             }
 
-            if ((int) $campaign->priority !== $overdueCount) {
-                $campaign->update(['priority' => $overdueCount]);
+            if ((int) $campaign->priority !== $targetPriority) {
+                $campaign->update(['priority' => $targetPriority]);
                 $updated++;
             }
         }
@@ -322,6 +362,7 @@ class OutreachCampaignPriorityService
             'updated_campaigns' => $updated,
             'prioritized_campaigns' => $prioritized,
             'total_overdue_tasks_covered' => $totalOverdueCovered,
+            'total_due_recipients_covered' => $totalDueCovered,
         ];
     }
 

@@ -306,13 +306,21 @@ class LinkedinCampaignIndex extends Component
         $this->resetPage();
 
         if ($result['prioritized_campaigns'] === 0) {
-            $this->info('No overdue CRM tasks are currently linked to active or paused outreach campaigns.');
+            $this->info('No overdue CRM tasks or due queue recipients are currently linked to active or paused outreach campaigns.');
+
+            return;
+        }
+
+        if ($result['total_overdue_tasks_covered'] > 0) {
+            $this->success(
+                "Pushed up {$result['prioritized_campaigns']} campaign(s) covering ".number_format($result['total_overdue_tasks_covered']).' overdue task(s).'
+            );
 
             return;
         }
 
         $this->success(
-            "Pushed up {$result['prioritized_campaigns']} campaign(s) covering ".number_format($result['total_overdue_tasks_covered']).' overdue task(s).'
+            "Pushed up {$result['prioritized_campaigns']} campaign(s) covering ".number_format($result['total_due_recipients_covered']).' due recipient(s) in queue.'
         );
     }
 

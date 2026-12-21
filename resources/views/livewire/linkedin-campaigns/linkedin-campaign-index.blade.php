@@ -207,19 +207,30 @@
                                     @endif
                                 </div>
                                 <div class="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-base-content/70 tabular-nums">
-                                    <span class="font-semibold text-error">
-                                        {{ number_format($item['overdue_tasks_count']) }} overdue {{ \Illuminate\Support\Str::plural('task', $item['overdue_tasks_count']) }}
-                                    </span>
-                                    <span>
-                                        {{ number_format($item['actionable_overdue_count']) }} actionable {{ \Illuminate\Support\Str::plural('lead', $item['actionable_overdue_count']) }}
-                                    </span>
-                                    <span>
-                                        {{ number_format($item['due_now_overdue_count']) }} ready now
-                                    </span>
-                                    @if($item['oldest_overdue_at'])
-                                        <span>
-                                            Oldest due {{ $item['oldest_overdue_at']->diffForHumans() }}
+                                    @if($item['overdue_tasks_count'] > 0)
+                                        <span class="font-semibold text-error">
+                                            {{ number_format($item['overdue_tasks_count']) }} overdue {{ \Illuminate\Support\Str::plural('task', $item['overdue_tasks_count']) }}
                                         </span>
+                                        <span>
+                                            {{ number_format($item['actionable_overdue_count']) }} actionable {{ \Illuminate\Support\Str::plural('lead', $item['actionable_overdue_count']) }}
+                                        </span>
+                                        <span>
+                                            {{ number_format($item['due_now_overdue_count']) }} ready now
+                                        </span>
+                                        @if($item['oldest_overdue_at'])
+                                            <span>
+                                                Oldest due {{ $item['oldest_overdue_at']->diffForHumans() }}
+                                            </span>
+                                        @endif
+                                    @else
+                                        <span class="font-semibold text-base-content">
+                                            {{ number_format($item['due_now_total_count']) }} due in queue
+                                        </span>
+                                        @if(($item['due_now_warm_count'] ?? 0) > 0)
+                                            <span class="font-medium text-primary">
+                                                {{ number_format($item['due_now_warm_count']) }} warm {{ \Illuminate\Support\Str::plural('follow-up', $item['due_now_warm_count']) }}
+                                            </span>
+                                        @endif
                                     @endif
                                 </div>
                             </div>

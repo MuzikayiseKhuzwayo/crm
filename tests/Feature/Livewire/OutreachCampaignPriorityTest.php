@@ -348,3 +348,78 @@ it('displays Tackle Next queue, pushes up by overdue tasks, boosts single campai
     $component->call('boostCampaign', $otherCampaign->id);
     expect($otherCampaign->fresh()->priority)->toBeGreaterThan($overdueCampaign->fresh()->priority);
 });
+
+it('ranks and pushes up campaigns by queue-native due recipients when zero overdue CRM tasks exist', function () {
+    $coldQueueCampaign = LinkedinCampaign::create([
+        'name' => 'Cold Connections Queue',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'priority' => 0,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'body' => 'Hi'],
+        ],
+    ]);
+
+    $warmFollowUpCampaign = LinkedinCampaign::create([
+        'name' => 'Warm Follow-Ups Queue',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'priority' => 0,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'body' => 'Hi'],
+            ['step' => 2, 'action' => 'dm', 'delay_hours' => 24, 'body' => 'Following up'],
+        ],
+    ]);
+
+    $emptyCampaign = LinkedinCampaign::create([
+        'name' => 'Empty Campaign',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'priority' => 4,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'body' => 'Hi'],
+        ],
+    ]);
+
+    // 3 cold queued recipients in coldQueueCampaign
+    for ($i = 1; $i <= 3; $i++) {
+        LinkedinCampaignRecipient::create([
+            'linkedin_campaign_id' => $coldQueueCampaign->id,
+            'linkedin_url' => "https://www.linkedin.com/in/cold-lead-{$i}",
+            'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+            'next_action_at' => now()->subHour(),
+        ]);
+    }
+
+    // 2 warm in_sequence recipients in warmFollowUpCampaign
+    for ($i = 1; $i <= 2; $i++) {
+        LinkedinCampaignRecipient::create([
+            'linkedin_campaign_id' => $warmFollowUpCampaign->id,
+            'linkedin_url' => "https://www.linkedin.com/in/warm-lead-{$i}",
+            'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+            'next_action_at' => now()->subMinutes(30),
+        ]);
+    }
+
+    $service = app(OutreachCampaignPriorityService::class);
+
+    // nextUpCampaigns surfaces both campaigns even with 0 overdue tasks, ranking warm above cold (after boosted empty)
+    $nextUp = $service->nextUpCampaigns(5);
+    expect($nextUp)->toHaveCount(3)
+        ->and($nextUp[0]['campaign']->id)->toBe($emptyCampaign->id)
+        ->and($nextUp[1]['campaign']->id)->toBe($warmFollowUpCampaign->id)
+        ->and($nextUp[1]['due_now_warm_count'])->toBe(2)
+        ->and($nextUp[1]['due_now_total_count'])->toBe(2)
+        ->and($nextUp[2]['campaign']->id)->toBe($coldQueueCampaign->id)
+        ->and($nextUp[2]['due_now_warm_count'])->toBe(0)
+        ->and($nextUp[2]['due_now_total_count'])->toBe(3);
+
+    // pushUpByOverdueTasks falls back to queue readiness: warm = 2*5 + 2 = 12, cold = 0*5 + 3 = 3, empty = 0
+    $pushResult = $service->pushUpByOverdueTasks();
+    expect($pushResult['prioritized_campaigns'])->toBe(2)
+        ->and($pushResult['total_overdue_tasks_covered'])->toBe(0)
+        ->and($pushResult['total_due_recipients_covered'])->toBe(5)
+        ->and($warmFollowUpCampaign->fresh()->priority)->toBe(12)
+        ->and($coldQueueCampaign->fresh()->priority)->toBe(3)
+        ->and($emptyCampaign->fresh()->priority)->toBe(0);
+});
