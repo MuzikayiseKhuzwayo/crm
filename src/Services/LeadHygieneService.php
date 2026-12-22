@@ -264,7 +264,7 @@ class LeadHygieneService
 
             foreach ($this->extractNormalizedSocialKeys($lead) as $key) {
                 foreach ($bySocialHandle[$key] ?? [] as $other) {
-                    if ($other->id === $lead->id) {
+                    if ($other->id === $lead->id || (int) ($other->team_id ?? 0) !== (int) ($lead->team_id ?? 0)) {
                         continue;
                     }
                     $this->addCandidate($candidates, $other, 'shared social handle ('.$key.')', 100);
@@ -273,7 +273,7 @@ class LeadHygieneService
 
             foreach ($threadMap[$lead->id] ?? [] as $threadUrl) {
                 foreach ($byThreadUrl[$threadUrl] ?? [] as $other) {
-                    if ($other->id === $lead->id) {
+                    if ($other->id === $lead->id || (int) ($other->team_id ?? 0) !== (int) ($lead->team_id ?? 0)) {
                         continue;
                     }
                     $this->addCandidate($candidates, $other, 'shared messaging thread URL', 95);
@@ -282,7 +282,7 @@ class LeadHygieneService
 
             foreach ($this->extractLeadEmails($lead) as $email) {
                 foreach ($byEmail[$email] ?? [] as $other) {
-                    if ($other->id === $lead->id) {
+                    if ($other->id === $lead->id || (int) ($other->team_id ?? 0) !== (int) ($lead->team_id ?? 0)) {
                         continue;
                     }
                     $this->addCandidate($candidates, $other, 'shared email ('.$email.')', 90);
@@ -292,7 +292,7 @@ class LeadHygieneService
             $personNameKey = $this->normalizedPersonName($lead);
             if ($personNameKey !== null) {
                 foreach ($byPersonName[$personNameKey] ?? [] as $other) {
-                    if ($other->id === $lead->id) {
+                    if ($other->id === $lead->id || (int) ($other->team_id ?? 0) !== (int) ($lead->team_id ?? 0)) {
                         continue;
                     }
                     $this->addCandidate($candidates, $other, 'matching contact name', 75);

@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Log;
 use RuntimeException;
 use VentureDrake\LaravelCrm\Contracts\OutreachCommentDrafterInterface;
 use VentureDrake\LaravelCrm\Http\Requests\Api\V2\ClaimLinkedinTaskRequest;
@@ -680,6 +681,18 @@ class LinkedinOutreachController extends ApiController
             $unmatched += $res['unmatched'];
             if ($res['matched_lead_id'] !== null) {
                 $matchedLeadIds[$res['matched_lead_id']] = true;
+            } elseif ($res['unmatched'] > 0) {
+                Log::warning('Outreach activity sync had unmatched conversation', [
+                    'team_id' => $teamId,
+                    'platform' => $platform,
+                    'account_key' => $accountKey,
+                    'mode' => $mode,
+                    'handle' => $conv['handle'] ?? null,
+                    'thread_url' => $conv['thread_url'] ?? null,
+                    'recipient_external_id' => $conv['recipient_external_id'] ?? null,
+                    'message_count' => count($conv['messages'] ?? []),
+                    'unmatched' => $res['unmatched'],
+                ]);
             }
         }
 
