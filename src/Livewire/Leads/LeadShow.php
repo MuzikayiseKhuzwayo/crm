@@ -14,6 +14,7 @@ use VentureDrake\LaravelCrm\Models\PipelineStage;
 use VentureDrake\LaravelCrm\Models\Task;
 use VentureDrake\LaravelCrm\Services\AccountRelayService;
 use VentureDrake\LaravelCrm\Services\ConversationIntelligenceService;
+use VentureDrake\LaravelCrm\Services\LeadHygieneService;
 use VentureDrake\LaravelCrm\Services\OutreachBackfillService;
 use VentureDrake\LaravelCrm\Services\SalesPlaybookService;
 
@@ -395,6 +396,44 @@ class LeadShow extends Component
         return is_array($this->lead->conversation_intelligence)
             ? $this->lead->conversation_intelligence
             : [];
+    }
+
+    public function getHygieneReportProperty(): array
+    {
+        return app(LeadHygieneService::class)->inspectLead($this->lead);
+    }
+
+    public function mergeInto(int $targetLeadId)
+    {
+        $this->authorize('update', $this->lead);
+        $this->authorize('delete', $this->lead);
+
+        $target = Lead::find($targetLeadId);
+        if (! $target) {
+            $this->warning('Target lead not found.');
+
+            return null;
+        }
+
+        $this->authorize('update', $target);
+
+        try {
+            $stats = app(LeadHygieneService::class)->mergeLeadInto($this->lead, $target, auth()->id());
+        } catch (\InvalidArgumentException $e) {
+            $this->error($e->getMessage());
+
+            return null;
+        }
+
+        $this->success(sprintf(
+            'Merged into "%s" (%d outreach message(s), %d note(s), %d task(s) moved).',
+            $target->title,
+            $stats['outreach_activities_moved'],
+            $stats['notes_moved'],
+            $stats['tasks_moved']
+        ));
+
+        return $this->redirect(route('laravel-crm.leads.show', $target));
     }
 
     public function render()

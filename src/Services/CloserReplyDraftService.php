@@ -25,7 +25,9 @@ class CloserReplyDraftService
         protected OutreachActivityService $activityService,
         protected ConversationIntelligenceService $intelligenceService,
         protected OutreachBrandVoiceService $brandVoiceService,
-        protected OutreachLlmClient $llmClient
+        protected OutreachLlmClient $llmClient,
+        protected ?LeadHygieneService $hygieneService = null,
+        protected ?AlertDigestService $alertDigestService = null
     ) {}
 
     /**
@@ -61,6 +63,7 @@ class CloserReplyDraftService
             $rawHandle,
             $participantName,
             $profileUrl,
+            $threadUrl,
             $createLeadIfMissing
         );
 
@@ -69,6 +72,7 @@ class CloserReplyDraftService
         /** @var Person|null $person */
         $person = $resolved['person'];
         $leadCreated = (bool) $resolved['lead_created'];
+        $hygieneWarning = $resolved['hygiene_warning'] ?? null;
 
         $syncSummary = [
             'created' => 0,
@@ -161,15 +165,17 @@ class CloserReplyDraftService
             'lead_id' => $lead?->id,
             'lead_created' => $leadCreated,
             'lead_url' => $leadUrl,
+            'hygiene_warning' => $hygieneWarning,
             'sync_summary' => $syncSummary,
             'llm_status' => $llmResult !== null ? 'ok' : 'fallback',
         ];
     }
 
     /**
-     * Resolve an existing Lead/Person by platform handle or create one on demand.
+     * Resolve an existing Lead/Person by platform handle, opaque URN alias, thread URL,
+     * or contact name; create on demand only when identity is non-opaque.
      *
-     * @return array{lead: ?Lead, person: ?Person, lead_created: bool}
+     * @return array{lead: ?Lead, person: ?Person, lead_created: bool, hygiene_warning: ?string}
      */
     protected function resolveOrCreateLead(
         ?int $teamId,
@@ -178,8 +184,11 @@ class CloserReplyDraftService
         string $rawHandle,
         string $participantName,
         string $profileUrl,
+        string $threadUrl,
         bool $createIfMissing
     ): array {
+        $hygiene = $this->hygieneService ?? app(LeadHygieneService::class);
+
         $resolved = $rawHandle !== ''
             ? $this->activityService->resolveTargetByHandle($teamId, $platform, $rawHandle)
             : ['lead' => null, 'person' => null];
@@ -189,38 +198,85 @@ class CloserReplyDraftService
         /** @var Person|null $person */
         $person = $resolved['person'] ?? null;
 
-        if (! $lead && $participantName !== '') {
+        if (! $lead && ($rawHandle !== '' || $threadUrl !== '')) {
+            $byThreadOrUrn = $hygiene->resolveLeadByOpaqueUrnOrThread($teamId, $platform, $rawHandle, $threadUrl);
+            $lead = $byThreadOrUrn['lead'] ?? null;
+            $person = $person ?? ($byThreadOrUrn['person'] ?? null);
+        }
+
+        $cleanParticipantName = (LeadHygieneService::isOpaqueLinkedinHandle($participantName) || LeadHygieneService::isPlaceholderInboundName($participantName))
+            ? ''
+            : $participantName;
+
+        if (! $lead && $cleanParticipantName !== '') {
             $lead = Lead::withoutGlobalScope(BelongsToTeamsScope::class)
                 ->when($teamId !== null, fn ($q) => $q->where('team_id', $teamId))
-                ->where('title', 'like', '%'.$participantName.'%')
+                ->where('title', 'like', '%'.$cleanParticipantName.'%')
                 ->orderByDesc('updated_at')
                 ->first();
+
+            if (! $lead) {
+                $nameParts = preg_split('/\s+/', trim($cleanParticipantName), 2) ?: [];
+                if (count($nameParts) === 2) {
+                    $matchedPerson = Person::withoutGlobalScope(BelongsToTeamsScope::class)
+                        ->when($teamId !== null, fn ($q) => $q->where('team_id', $teamId))
+                        ->whereRaw('LOWER(TRIM(first_name)) = ?', [strtolower($nameParts[0])])
+                        ->whereRaw('LOWER(TRIM(last_name)) = ?', [strtolower($nameParts[1])])
+                        ->orderByDesc('updated_at')
+                        ->first();
+
+                    if ($matchedPerson) {
+                        $person = $matchedPerson;
+                        $lead = Lead::withoutGlobalScope(BelongsToTeamsScope::class)
+                            ->when($teamId !== null, fn ($q) => $q->where('team_id', $teamId))
+                            ->where('person_id', $matchedPerson->id)
+                            ->orderByDesc('updated_at')
+                            ->first();
+                    }
+                }
+            }
+
             if ($lead && ! $person && $lead->person_id) {
                 $person = Person::withoutGlobalScope(BelongsToTeamsScope::class)->find($lead->person_id);
             }
         }
 
+        $opaqueUrn = LeadHygieneService::extractOpaqueLinkedinUrn($rawHandle)
+            ?? LeadHygieneService::extractOpaqueLinkedinUrn($profileUrl)
+            ?? LeadHygieneService::extractOpaqueLinkedinUrn($threadUrl);
+
         if ($lead) {
-            return ['lead' => $lead, 'person' => $person, 'lead_created' => false];
+            if ($platform === LinkedinCampaign::PLATFORM_LINKEDIN && $opaqueUrn !== null) {
+                $hygiene->rememberLinkedinUrnAlias($lead, $opaqueUrn);
+            }
+
+            return ['lead' => $lead, 'person' => $person, 'lead_created' => false, 'hygiene_warning' => null];
         }
 
         if (! $createIfMissing) {
-            return ['lead' => null, 'person' => $person, 'lead_created' => false];
+            return ['lead' => null, 'person' => $person, 'lead_created' => false, 'hygiene_warning' => null];
         }
 
-        $isEncodedLinkedinUrn = $rawHandle !== '' && (bool) preg_match('/^ac[ow]aa[a-z0-9_-]{8,}$/i', $rawHandle);
-        if ($participantName === '' && $profileUrl === '' && $isEncodedLinkedinUrn) {
-            return ['lead' => null, 'person' => $person, 'lead_created' => false];
+        $isEncodedLinkedinUrn = $rawHandle !== '' && LeadHygieneService::isOpaqueLinkedinHandle($rawHandle);
+        $isOpaqueProfileUrl = $profileUrl !== '' && LeadHygieneService::isOpaqueLinkedinHandle($profileUrl);
+        $hasUsableVanityUrl = $profileUrl !== '' && ! $isOpaqueProfileUrl;
+
+        // Hard gate: never auto-create a Lead from an unmatched opaque LinkedIn URN without a real name or vanity URL.
+        if (($isEncodedLinkedinUrn || $isOpaqueProfileUrl) && $cleanParticipantName === '' && ! $hasUsableVanityUrl) {
+            $warning = 'Blocked auto-creating lead from unmatched opaque LinkedIn URN ('.($opaqueUrn ?? $rawHandle).').';
+            $this->recordHygieneAlert($userId, $teamId, $platform, $opaqueUrn ?? $rawHandle, $threadUrl);
+
+            return ['lead' => null, 'person' => $person, 'lead_created' => false, 'hygiene_warning' => $warning];
         }
 
         $socialColumn = $this->socialColumnForPlatform($platform);
-        $socialValue = $profileUrl !== ''
+        $socialValue = $hasUsableVanityUrl
             ? $profileUrl
             : (($rawHandle !== '' && ! $isEncodedLinkedinUrn) ? $rawHandle : null);
 
         if (! $person) {
             $fallbackName = ($rawHandle !== '' && ! $isEncodedLinkedinUrn) ? $rawHandle : 'Inbound Prospect';
-            $displayName = $participantName !== '' ? $participantName : $fallbackName;
+            $displayName = $cleanParticipantName !== '' ? $cleanParticipantName : $fallbackName;
             $nameParts = preg_split('/\s+/', trim($displayName), 2) ?: [$displayName];
 
             $personData = [
@@ -241,9 +297,10 @@ class CloserReplyDraftService
         }
 
         $defaultStatusId = LeadStatus::query()->orderBy('order')->orderBy('id')->value('id') ?? 1;
-        $title = $participantName !== ''
-            ? $participantName.' ('.ucfirst($platform).' Inbound)'
-            : ($rawHandle !== '' ? $rawHandle.' ('.ucfirst($platform).' Inbound)' : ucfirst($platform).' Inbound Lead');
+        $safeHandleForTitle = ($rawHandle !== '' && ! $isEncodedLinkedinUrn) ? $rawHandle : '';
+        $title = $cleanParticipantName !== ''
+            ? $cleanParticipantName.' ('.ucfirst($platform).' Inbound)'
+            : ($safeHandleForTitle !== '' ? $safeHandleForTitle.' ('.ucfirst($platform).' Inbound)' : ucfirst($platform).' Inbound Lead');
 
         $leadData = [
             'external_id' => Uuid::uuid4()->toString(),
@@ -264,7 +321,45 @@ class CloserReplyDraftService
 
         $lead = Lead::withoutGlobalScope(BelongsToTeamsScope::class)->create($leadData);
 
-        return ['lead' => $lead, 'person' => $person, 'lead_created' => true];
+        if ($platform === LinkedinCampaign::PLATFORM_LINKEDIN && $opaqueUrn !== null) {
+            $hygiene->rememberLinkedinUrnAlias($lead, $opaqueUrn);
+        }
+
+        return ['lead' => $lead, 'person' => $person, 'lead_created' => true, 'hygiene_warning' => null];
+    }
+
+    protected function recordHygieneAlert(
+        ?int $userId,
+        ?int $teamId,
+        string $platform,
+        string $urn,
+        string $threadUrl
+    ): void {
+        if ($userId === null) {
+            return;
+        }
+
+        try {
+            $alertService = $this->alertDigestService ?? app(AlertDigestService::class);
+            $alertService->recordAlert(
+                userId: $userId,
+                category: 'data_hygiene',
+                severity: 'warning',
+                title: 'Unmatched '.ucfirst($platform).' inbound URN blocked from duplicate lead creation',
+                summary: 'Inbound sync received opaque member ID '.$urn.' with no matching CRM lead or contact name. Open the thread or run laravelcrm:audit-lead-hygiene to link it.',
+                actionUrl: $threadUrl !== '' ? $threadUrl : null,
+                actionLabel: $threadUrl !== '' ? 'Open Thread' : null,
+                teamId: $teamId,
+                dedupeKey: 'hygiene:opaque_urn:'.$platform.':'.strtolower($urn),
+                metadata: [
+                    'platform' => $platform,
+                    'opaque_urn' => strtolower($urn),
+                    'thread_url' => $threadUrl !== '' ? $threadUrl : null,
+                ]
+            );
+        } catch (\Throwable) {
+            // Never block reply drafting if alert storage is unavailable.
+        }
     }
 
     protected function findRecipientForLead(Lead $lead, string $platform): ?LinkedinCampaignRecipient

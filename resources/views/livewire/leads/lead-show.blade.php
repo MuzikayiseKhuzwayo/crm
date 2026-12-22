@@ -51,6 +51,71 @@
     {{-- PRE-CALL SHOW-UP & INDOCTRINATION SEQUENCE PANEL + MODAL --}}
     <livewire:crm-pre-call-booking-modal :lead="$lead" />
 
+    {{-- LEAD HYGIENE & DUPLICATE WARNING BANNER --}}
+    @php
+        $hygiene = $this->hygieneReport;
+    @endphp
+    @if($hygiene['flagged'])
+        <div class="mb-4 p-4 rounded-xl border border-error/40 bg-error/10 flex flex-col gap-3 text-xs" role="alert">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-2">
+                    <x-mary-icon name="o-exclamation-triangle" class="w-5 h-5 text-error shrink-0" />
+                    <span class="font-bold uppercase tracking-wider text-error">Lead Hygiene Flag</span>
+                    @foreach($hygiene['issues'] as $issue)
+                        <x-mary-badge
+                            :value="$issue['label']"
+                            :class="($issue['severity'] === 'error' ? 'badge-error text-white' : 'badge-warning').' badge-sm'"
+                        />
+                    @endforeach
+                </div>
+                @can('edit crm leads')
+                    <a href="{{ route('laravel-crm.leads.edit', $lead) }}" class="btn btn-xs btn-outline bg-base-100">
+                        Rename / Fix Lead
+                    </a>
+                @endcan
+            </div>
+
+            <ul class="list-disc list-inside space-y-0.5 text-base-content/90">
+                @foreach($hygiene['issues'] as $issue)
+                    <li>{{ $issue['detail'] }}</li>
+                @endforeach
+            </ul>
+
+            @if(! empty($hygiene['duplicate_candidates']))
+                <div class="pt-2 border-t border-error/20 flex flex-col gap-2">
+                    <span class="font-semibold text-[11px] uppercase tracking-wider opacity-80">Suggested Merge Targets</span>
+                    @foreach($hygiene['duplicate_candidates'] as $candidate)
+                        <div class="flex flex-wrap items-center justify-between gap-2 bg-base-100/80 rounded-lg px-3 py-2 border border-base-content/10">
+                            <div class="flex flex-wrap items-center gap-2">
+                                @if($candidate['url'])
+                                    <a href="{{ $candidate['url'] }}" class="font-bold text-primary hover:underline">
+                                        #{{ $candidate['lead_id'] }} {{ $candidate['title'] }}
+                                    </a>
+                                @else
+                                    <span class="font-bold">#{{ $candidate['lead_id'] }} {{ $candidate['title'] }}</span>
+                                @endif
+                                <span class="opacity-75">— {{ $candidate['reason'] }}</span>
+                            </div>
+                            @can('edit crm leads')
+                                @can('delete crm leads')
+                                    <button
+                                        type="button"
+                                        wire:click="mergeInto({{ $candidate['lead_id'] }})"
+                                        wire:confirm="Merge '{{ $lead->title }}' into '#{{ $candidate['lead_id'] }} {{ $candidate['title'] }}'? All messages, notes, tasks, and campaign links will move to the target lead and this duplicate will be archived."
+                                        wire:loading.attr="disabled"
+                                        class="btn btn-xs btn-error text-white"
+                                    >
+                                        Merge into #{{ $candidate['lead_id'] }}
+                                    </button>
+                                @endcan
+                            @endcan
+                        </div>
+                    @endforeach
+                </div>
+            @endif
+        </div>
+    @endif
+
     {{-- BLOCKED OUTREACH CHANNELS & SALES NAV ESCALATION STRIP --}}
     @php
         $blockedChannels = $lead->blockedChannels();

@@ -20,6 +20,7 @@ use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\LeadSource;
 use VentureDrake\LaravelCrm\Models\PipelineStage;
 use VentureDrake\LaravelCrm\Services\AccountRelayService;
+use VentureDrake\LaravelCrm\Services\LeadHygieneService;
 use VentureDrake\LaravelCrm\Traits\ClearsProperties;
 use VentureDrake\LaravelCrm\Traits\ResetsPaginationWhenPropsChanges;
 
@@ -54,6 +55,9 @@ class LeadIndex extends Component
     public string $relay_status = '';
 
     #[Url]
+    public bool $hygiene_only = false;
+
+    #[Url]
     public string $amount_preset = '';
 
     #[Url]
@@ -85,6 +89,7 @@ class LeadIndex extends Component
             + ($this->lead_status !== 'active' ? 1 : 0)
             + ($this->company_status !== '' ? 1 : 0)
             + ($this->relay_status !== '' ? 1 : 0)
+            + ($this->hygiene_only ? 1 : 0)
             + ($this->amount_preset !== '' || $this->min_amount || $this->max_amount ? 1 : 0)
             + ($this->created_preset !== '' || $this->created_from || $this->created_to ? 1 : 0);
     }
@@ -322,6 +327,16 @@ class LeadIndex extends Component
             });
         }
 
+        // Hygiene / Duplicate Review Filter
+        if ($this->hygiene_only) {
+            $flaggedIds = array_keys($this->resolveHygieneMap());
+            if ($flaggedIds === []) {
+                $query->whereRaw('1 = 0');
+            } else {
+                $query->whereIn("{$prefix}leads.id", $flaggedIds);
+            }
+        }
+
         // Amount Value Filter
         if ($this->amount_preset) {
             switch ($this->amount_preset) {
@@ -401,6 +416,7 @@ class LeadIndex extends Component
             'lead_status',
             'company_status',
             'relay_status',
+            'hygiene_only',
             'amount_preset',
             'min_amount',
             'max_amount',
@@ -446,8 +462,26 @@ class LeadIndex extends Component
         }
     }
 
+    protected ?array $cachedHygieneMap = null;
+
+    protected function resolveHygieneMap(): array
+    {
+        if ($this->cachedHygieneMap !== null) {
+            return $this->cachedHygieneMap;
+        }
+
+        $teamId = auth()->user()?->currentTeam?->id ?? auth()->user()?->current_team_id ?? null;
+
+        return $this->cachedHygieneMap = app(LeadHygieneService::class)->auditTeam(
+            $teamId !== null ? (int) $teamId : null,
+            $this->lead_status === 'all' || $this->lead_status === 'converted'
+        );
+    }
+
     public function render()
     {
+        $hygieneMap = $this->resolveHygieneMap();
+
         return view('laravel-crm::livewire.leads.lead-index', [
             'users' => $this->users,
             'userFilterOptions' => $this->userFilterOptions(),
@@ -457,6 +491,8 @@ class LeadIndex extends Component
             'companyStatusOptions' => $this->companyStatusOptions(),
             'relayStatusOptions' => $this->relayStatusOptions(),
             'standbyCount' => $this->standbyCount(),
+            'hygieneMap' => $hygieneMap,
+            'hygieneCount' => count($hygieneMap),
             'amountPresets' => $this->amountPresets(),
             'createdPresets' => $this->createdPresets(),
             'filterCount' => $this->filterCount(),

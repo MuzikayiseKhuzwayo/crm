@@ -33,6 +33,15 @@
                 @endif
             @endcan
 
+            @if(($hygieneCount ?? 0) > 0 || $hygiene_only)
+                <x-mary-button
+                    label="Needs Review ({{ $hygieneCount ?? 0 }})"
+                    icon="o-exclamation-triangle"
+                    wire:click="$toggle('hygiene_only')"
+                    class="btn-sm {{ $hygiene_only ? 'btn-error text-white' : 'btn-outline border-error/50 text-error' }}"
+                    responsive />
+            @endif
+
             <x-mary-button label="Filters"
                            icon="o-funnel"
                            :badge="$filterCount ?? 0"
@@ -65,6 +74,10 @@
 
             @if($relay_status !== '')
                 <x-mary-badge value="Relay: {{ ucfirst(str_replace('_', ' ', $relay_status)) }}" icon-right="o-x-mark" wire:click="$set('relay_status', '')" class="badge-primary text-white gap-1 cursor-pointer" />
+            @endif
+
+            @if($hygiene_only)
+                <x-mary-badge value="Hygiene: Needs Review" icon-right="o-x-mark" wire:click="$set('hygiene_only', false)" class="badge-error text-white gap-1 cursor-pointer" />
             @endif
 
             @if(!empty($user_id))
@@ -105,9 +118,19 @@
             @endscope
 
             @scope('cell_title', $lead)
-                <a href="{{ route('laravel-crm.leads.show', $lead) }}" class="font-bold text-xs text-base-content hover:text-primary hover:underline">
-                    {{ $lead->title }}
-                </a>
+                <div class="flex flex-wrap items-center gap-1.5">
+                    <a href="{{ route('laravel-crm.leads.show', $lead) }}" class="font-bold text-xs text-base-content hover:text-primary hover:underline">
+                        {{ $lead->title }}
+                    </a>
+                    @if(isset($hygieneMap[$lead->id]))
+                        @foreach($hygieneMap[$lead->id]['issues'] as $hIssue)
+                            <x-mary-badge
+                                :value="$hIssue['label']"
+                                :class="($hIssue['severity'] === 'error' ? 'badge-error text-white' : 'badge-warning').' badge-xs text-[10px]'"
+                            />
+                        @endforeach
+                    @endif
+                </div>
             @endscope
 
             @scope('cell_labels', $lead)

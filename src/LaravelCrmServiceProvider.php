@@ -42,6 +42,7 @@ use VentureDrake\LaravelCrm\Console\LaravelCrmAssignUnassignedLeads;
 use VentureDrake\LaravelCrm\Console\LaravelCrmContactTypes;
 use VentureDrake\LaravelCrm\Console\LaravelCrmDecrypt;
 use VentureDrake\LaravelCrm\Console\LaravelCrmEmailCampaignsDispatch;
+use VentureDrake\LaravelCrm\Console\LaravelCrmAuditLeadHygiene;
 use VentureDrake\LaravelCrm\Console\LaravelCrmEncrypt;
 use VentureDrake\LaravelCrm\Console\LaravelCrmFields;
 use VentureDrake\LaravelCrm\Console\LaravelCrmGeneratePlaybookTasks;
@@ -1049,6 +1050,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
                 LaravelCrmSyncLeadStages::class,
                 LaravelCrmSyncLeadsFromSqlite::class,
                 LaravelCrmPruneTemplateLeads::class,
+                LaravelCrmAuditLeadHygiene::class,
                 LaravelCrmRotateAccountRelay::class,
                 LaravelCrmInitRelayBaskets::class,
                 LaravelCrmGeneratePlaybookTasks::class,
