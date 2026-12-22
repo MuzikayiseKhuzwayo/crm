@@ -6,6 +6,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use VentureDrake\LaravelCrm\Http\Requests\Api\V2\DraftOutreachCommentRequest;
 use VentureDrake\LaravelCrm\Http\Requests\Api\V2\IngestOutreachLeadsRequest;
+use VentureDrake\LaravelCrm\Http\Requests\Api\V2\UpdateOutreachCampaignRequest;
 use VentureDrake\LaravelCrm\Support\ApiKeyScopes;
 
 class McpController extends ApiController
@@ -18,7 +19,7 @@ class McpController extends ApiController
 
         return response()->json([
             'server' => 'alchemy-crm',
-            'version' => '1.1.0',
+            'version' => '1.2.0',
             'protocolVersion' => self::PROTOCOL_VERSION,
             'transport' => 'streamable-http-jsonrpc',
             'endpoint' => $request->url(),
@@ -44,7 +45,7 @@ class McpController extends ApiController
                 ],
                 'serverInfo' => [
                     'name' => 'alchemy-crm',
-                    'version' => '1.1.0',
+                    'version' => '1.2.0',
                 ],
             ]);
         }
@@ -120,12 +121,39 @@ class McpController extends ApiController
             [
                 'scope' => ApiKeyScopes::OUTREACH_READ,
                 'name' => 'alchemy_list_campaigns',
-                'description' => 'List multichannel outreach campaigns (LinkedIn, Email, Instagram, Facebook, X, Skool).',
+                'description' => 'List multichannel outreach campaigns (LinkedIn, Email, Instagram, Facebook, X, Skool), including schedule hours and limits.',
                 'inputSchema' => [
                     'type' => 'object',
                     'properties' => [
                         'platform' => ['type' => 'string'],
                         'status' => ['type' => 'string'],
+                    ],
+                ],
+            ],
+            [
+                'scope' => ApiKeyScopes::CRM_WRITE,
+                'name' => 'alchemy_update_campaign',
+                'description' => 'Update an existing outreach campaign (schedule window active_start_hour/active_end_hour, timezone, active_days, status, daily/weekly limits, warmup, delays, or sequence_steps).',
+                'inputSchema' => [
+                    'type' => 'object',
+                    'required' => ['campaign_id'],
+                    'properties' => [
+                        'campaign_id' => ['type' => 'string', 'description' => 'Campaign external_id UUID (from alchemy_list_campaigns).'],
+                        'name' => ['type' => 'string'],
+                        'status' => ['type' => 'string', 'enum' => ['draft', 'active', 'paused']],
+                        'active_start_hour' => ['type' => 'integer', 'minimum' => 0, 'maximum' => 23],
+                        'active_end_hour' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 24],
+                        'active_days' => ['type' => 'array', 'items' => ['type' => 'integer']],
+                        'timezone' => ['type' => 'string'],
+                        'daily_connect_limit' => ['type' => 'integer'],
+                        'daily_dm_limit' => ['type' => 'integer'],
+                        'weekly_connect_limit' => ['type' => 'integer'],
+                        'weekly_dm_limit' => ['type' => 'integer'],
+                        'warmup_enabled' => ['type' => 'boolean'],
+                        'warmup_cap_percent' => ['type' => 'integer'],
+                        'min_delay_seconds' => ['type' => 'integer'],
+                        'max_delay_seconds' => ['type' => 'integer'],
+                        'sequence_steps' => ['type' => 'array', 'items' => ['type' => 'object']],
                     ],
                 ],
             ],
@@ -205,6 +233,7 @@ class McpController extends ApiController
             'alchemy_list_deals' => ApiKeyScopes::CRM_READ,
             'alchemy_list_tasks' => ApiKeyScopes::CRM_READ,
             'alchemy_list_campaigns' => ApiKeyScopes::OUTREACH_READ,
+            'alchemy_update_campaign' => ApiKeyScopes::CRM_WRITE,
             'alchemy_outreach_analytics' => ApiKeyScopes::OUTREACH_READ,
             'alchemy_outreach_status' => ApiKeyScopes::OUTREACH_READ,
             'alchemy_list_reply_drafts' => ApiKeyScopes::OUTREACH_READ,
@@ -230,6 +259,7 @@ class McpController extends ApiController
             'alchemy_list_deals' => app(DealController::class)->index($this->subRequest($request, 'GET', $arguments)),
             'alchemy_list_tasks' => app(TaskController::class)->index($this->subRequest($request, 'GET', $arguments)),
             'alchemy_list_campaigns' => app(OutreachIngestController::class)->listCampaigns($this->subRequest($request, 'GET', $arguments)),
+            'alchemy_update_campaign' => $this->callUpdateCampaign($request, $arguments),
             'alchemy_outreach_analytics' => app(OutreachAnalyticsController::class)->index($this->subRequest($request, 'GET', $arguments)),
             'alchemy_outreach_status' => app(LinkedinOutreachController::class)->status($this->subRequest($request, 'GET', $arguments)),
             'alchemy_list_reply_drafts' => app(OutreachReplyDraftController::class)->index($this->subRequest($request, 'GET', $arguments)),
@@ -278,6 +308,24 @@ class McpController extends ApiController
         $sub->validateResolved();
 
         return app(LinkedinOutreachController::class)->draftComment($sub);
+    }
+
+    protected function callUpdateCampaign(Request $request, array $arguments): JsonResponse
+    {
+        $campaignId = trim((string) ($arguments['campaign_id'] ?? $arguments['id'] ?? ''));
+        if ($campaignId === '') {
+            return response()->json(['message' => 'campaign_id is required.'], 422);
+        }
+
+        unset($arguments['campaign_id'], $arguments['id']);
+
+        $sub = UpdateOutreachCampaignRequest::createFrom(
+            $this->subRequest($request, 'PATCH', $arguments)
+        );
+        $sub->setContainer(app())->setRedirector(app('redirect'));
+        $sub->validateResolved();
+
+        return app(OutreachIngestController::class)->updateCampaign($sub, $campaignId);
     }
 
     protected function subRequest(Request $original, string $method, array $params): Request

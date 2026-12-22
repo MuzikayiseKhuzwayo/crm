@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\DB;
 use Ramsey\Uuid\Uuid;
 use VentureDrake\LaravelCrm\Http\Requests\Api\V2\IngestOutreachLeadsRequest;
 use VentureDrake\LaravelCrm\Http\Requests\Api\V2\StoreOutreachCampaignRequest;
+use VentureDrake\LaravelCrm\Http\Requests\Api\V2\UpdateOutreachCampaignRequest;
 use VentureDrake\LaravelCrm\Models\Label;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\LeadSource;
@@ -147,6 +148,140 @@ class OutreachIngestController extends ApiController
         return response()->json([
             'data' => $campaigns->map(fn (LinkedinCampaign $c): array => $this->formatCampaign($c))->values()->all(),
         ]);
+    }
+
+    public function showCampaign(Request $request, string $campaign): JsonResponse
+    {
+        $model = $this->findScopedCampaign($request, $campaign);
+        if (! $model) {
+            return response()->json(['message' => 'Campaign not found.'], 404);
+        }
+
+        return response()->json([
+            'data' => $this->formatCampaign($model),
+        ]);
+    }
+
+    public function updateCampaign(UpdateOutreachCampaignRequest $request, string $campaign): JsonResponse
+    {
+        $model = $this->findScopedCampaign($request, $campaign);
+        if (! $model) {
+            return response()->json(['message' => 'Campaign not found.'], 404);
+        }
+
+        $validated = $request->validated();
+
+        $effectiveStart = array_key_exists('active_start_hour', $validated)
+            ? (int) $validated['active_start_hour']
+            : (int) ($model->active_start_hour ?? 8);
+        $effectiveEnd = array_key_exists('active_end_hour', $validated)
+            ? (int) $validated['active_end_hour']
+            : (int) ($model->active_end_hour ?? 18);
+
+        if ($effectiveEnd <= $effectiveStart) {
+            return response()->json([
+                'message' => 'active_end_hour must be greater than active_start_hour.',
+                'errors' => [
+                    'active_end_hour' => ['active_end_hour must be greater than active_start_hour.'],
+                ],
+            ], 422);
+        }
+
+        $effectiveMinDelay = array_key_exists('min_delay_seconds', $validated)
+            ? (int) $validated['min_delay_seconds']
+            : (int) ($model->min_delay_seconds ?? 180);
+        $effectiveMaxDelay = array_key_exists('max_delay_seconds', $validated)
+            ? (int) $validated['max_delay_seconds']
+            : (int) ($model->max_delay_seconds ?? 420);
+
+        if ($effectiveMaxDelay < $effectiveMinDelay) {
+            return response()->json([
+                'message' => 'max_delay_seconds must be greater than or equal to min_delay_seconds.',
+                'errors' => [
+                    'max_delay_seconds' => ['max_delay_seconds must be greater than or equal to min_delay_seconds.'],
+                ],
+            ], 422);
+        }
+
+        $updatable = [
+            'name',
+            'account_key',
+            'brand_persona',
+            'community_url',
+            'status',
+            'warmup_enabled',
+            'warmup_cap_percent',
+            'daily_connect_limit',
+            'daily_dm_limit',
+            'weekly_dm_limit',
+            'weekly_connect_limit',
+            'daily_follow_limit',
+            'daily_like_limit',
+            'daily_comment_limit',
+            'min_delay_seconds',
+            'max_delay_seconds',
+            'active_days',
+            'active_start_hour',
+            'active_end_hour',
+            'timezone',
+            'sequence_steps',
+        ];
+
+        $updates = [];
+        foreach ($updatable as $field) {
+            if (array_key_exists($field, $validated)) {
+                $updates[$field] = $validated[$field];
+            }
+        }
+
+        if (array_key_exists('name', $updates) && is_string($updates['name'])) {
+            $updates['name'] = trim($updates['name']);
+        }
+        if (array_key_exists('account_key', $updates) && is_string($updates['account_key'])) {
+            $updates['account_key'] = trim($updates['account_key']) ?: 'default';
+        }
+        if (array_key_exists('user_owner_id', $validated) || array_key_exists('owner', $validated)) {
+            $resolvedOwner = $this->resolveOwnerId(
+                $validated['user_owner_id'] ?? $validated['owner'] ?? null,
+                $model->user_owner_id
+            );
+            if ($resolvedOwner !== null) {
+                $updates['user_owner_id'] = $resolvedOwner;
+            }
+        }
+
+        if ($updates !== []) {
+            $updates['user_updated_id'] = (int) ($request->user()?->id ?? $model->user_updated_id ?? 1);
+            $model->fill($updates);
+            $model->save();
+        }
+
+        return response()->json([
+            'data' => $this->formatCampaign($model->fresh()),
+        ]);
+    }
+
+    protected function findScopedCampaign(Request $request, string $identifier): ?LinkedinCampaign
+    {
+        $teamId = $this->resolveTeamId($request);
+        $identifier = trim($identifier);
+        if ($identifier === '') {
+            return null;
+        }
+
+        $query = LinkedinCampaign::withoutGlobalScope(BelongsToTeamsScope::class);
+        if ($teamId !== null) {
+            $query->where('team_id', $teamId);
+        }
+
+        $query->where(function ($q) use ($identifier) {
+            $q->where('external_id', $identifier);
+            if (ctype_digit($identifier)) {
+                $q->orWhere('id', (int) $identifier);
+            }
+        });
+
+        return $query->first();
     }
 
     public function storeCampaign(StoreOutreachCampaignRequest $request): JsonResponse
@@ -851,13 +986,25 @@ class OutreachIngestController extends ApiController
             'platform' => $campaign->effectivePlatform(),
             'account_key' => $campaign->effectiveAccountKey(),
             'brand_persona' => $campaign->brand_persona,
+            'community_url' => $campaign->community_url,
             'status' => $campaign->status,
             'user_owner_id' => $campaign->user_owner_id,
+            'active_start_hour' => (int) ($campaign->active_start_hour ?? 8),
+            'active_end_hour' => (int) ($campaign->active_end_hour ?? 18),
+            'active_days' => $campaign->active_days ?? [1, 2, 3, 4, 5],
+            'timezone' => $campaign->timezone ?? 'Africa/Johannesburg',
+            'warmup_enabled' => (bool) $campaign->warmup_enabled,
+            'warmup_cap_percent' => (int) ($campaign->warmup_cap_percent ?? 40),
+            'daily_connect_limit' => (int) ($campaign->daily_connect_limit ?? 15),
+            'daily_dm_limit' => (int) ($campaign->daily_dm_limit ?? 30),
+            'weekly_connect_limit' => (int) ($campaign->weekly_connect_limit ?? 80),
+            'weekly_dm_limit' => $campaign->effectiveWeeklyDmLimit(),
+            'min_delay_seconds' => (int) ($campaign->min_delay_seconds ?? 180),
+            'max_delay_seconds' => (int) ($campaign->max_delay_seconds ?? 420),
             'total_recipients' => (int) $campaign->total_recipients,
             'connects_sent_count' => (int) $campaign->connects_sent_count,
             'accepted_count' => (int) $campaign->accepted_count,
             'dms_sent_count' => (int) $campaign->dms_sent_count,
-            'weekly_dm_limit' => $campaign->effectiveWeeklyDmLimit(),
             'replied_count' => (int) $campaign->replied_count,
             'failed_count' => (int) $campaign->failed_count,
         ];

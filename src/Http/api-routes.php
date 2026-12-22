@@ -160,6 +160,8 @@ Route::middleware(['auth:sanctum', 'crm-api', 'laravel-crm.api.team'])->group(fu
             ->name('laravel-crm.api.v2.outreach.precall_bookings.index');
         Route::get('outreach/campaigns', [OutreachIngestController::class, 'listCampaigns'])
             ->name('laravel-crm.api.v2.outreach.campaigns.index');
+        Route::get('outreach/campaigns/{campaign}', [OutreachIngestController::class, 'showCampaign'])
+            ->name('laravel-crm.api.v2.outreach.campaigns.show');
         Route::get('outreach/assets/catalog', [OutreachAssetController::class, 'catalog'])
             ->name('laravel-crm.api.v2.outreach.assets.catalog');
         Route::get('outreach/assets', [OutreachAssetController::class, 'index'])
@@ -232,6 +234,9 @@ Route::middleware(['auth:sanctum', 'crm-api', 'laravel-crm.api.team'])->group(fu
     Route::post('outreach/campaigns', [OutreachIngestController::class, 'storeCampaign'])
         ->middleware('laravel-crm.api.scope:'.ApiKeyScopes::OUTREACH_ENROLL)
         ->name('laravel-crm.api.v2.outreach.campaigns.store');
+    Route::match(['patch', 'put'], 'outreach/campaigns/{campaign}', [OutreachIngestController::class, 'updateCampaign'])
+        ->middleware('laravel-crm.api.scope:'.ApiKeyScopes::CRM_WRITE)
+        ->name('laravel-crm.api.v2.outreach.campaigns.update');
     Route::post('outreach/ingest', [OutreachIngestController::class, 'ingest'])
         ->middleware('laravel-crm.api.scope:'.ApiKeyScopes::OUTREACH_INGEST)
         ->name('laravel-crm.api.v2.outreach.ingest');

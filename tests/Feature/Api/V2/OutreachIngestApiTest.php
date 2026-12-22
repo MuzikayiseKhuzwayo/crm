@@ -9,6 +9,7 @@ use VentureDrake\LaravelCrm\Models\Organization;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\Pipeline;
 use VentureDrake\LaravelCrm\Models\PipelineStage;
+use VentureDrake\LaravelCrm\Support\ApiKeyScopes;
 use VentureDrake\LaravelCrm\Tests\Stubs\User;
 
 function ingestApiUser(array $attributes = []): User
@@ -337,4 +338,78 @@ test('ingest truncates synthesized person first_name and lead title to 255 chara
 
     expect(mb_strlen((string) $person->first_name, 'UTF-8'))->toBe(255)
         ->and(mb_strlen((string) $lead->title, 'UTF-8'))->toBe(255);
+});
+
+test('campaigns show and patch update schedule hours and enforce crm:write scope', function () {
+    $admin = ingestApiUser(['name' => 'Campaign Admin']);
+
+    $campaign = LinkedinCampaign::create([
+        'name' => 'Techfusion - Schedule Test (LinkedIn)',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'techfusion_automata',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'active_start_hour' => 8,
+        'active_end_hour' => 18,
+        'timezone' => 'Africa/Johannesburg',
+        'user_owner_id' => $admin->id,
+        'user_created_id' => $admin->id,
+    ]);
+
+    $readOnlyToken = $admin->createToken(
+        'read-only',
+        ApiKeyScopes::buildAbilities([
+            ApiKeyScopes::OUTREACH_READ,
+        ])
+    );
+
+    $defaultAgentToken = $admin->createToken(
+        'agent-default',
+        ApiKeyScopes::buildAbilities(
+            ApiKeyScopes::defaultScopes()
+        )
+    );
+
+    // Show returns schedule fields
+    $this->withToken($readOnlyToken->plainTextToken)
+        ->getJson('/crm/api/v2/outreach/campaigns/'.$campaign->external_id)
+        ->assertOk()
+        ->assertJsonPath('data.active_start_hour', 8)
+        ->assertJsonPath('data.active_end_hour', 18)
+        ->assertJsonPath('data.timezone', 'Africa/Johannesburg');
+
+    // Read-only key cannot PATCH campaign
+    $this->withToken($readOnlyToken->plainTextToken)
+        ->patchJson('/crm/api/v2/outreach/campaigns/'.$campaign->external_id, [
+            'active_start_hour' => 6,
+            'active_end_hour' => 21,
+        ])
+        ->assertStatus(403)
+        ->assertJsonPath('required_scope', ApiKeyScopes::CRM_WRITE);
+
+    app('auth')->forgetGuards();
+
+    // Invalid window (end <= start) rejected with 422
+    $this->withToken($defaultAgentToken->plainTextToken)
+        ->patchJson('/crm/api/v2/outreach/campaigns/'.$campaign->external_id, [
+            'active_start_hour' => 21,
+            'active_end_hour' => 6,
+        ])
+        ->assertStatus(422)
+        ->assertJsonPath('errors.active_end_hour.0', 'active_end_hour must be greater than active_start_hour.');
+
+    // Default Agent Key updates schedule hours cleanly
+    $this->withToken($defaultAgentToken->plainTextToken)
+        ->patchJson('/crm/api/v2/outreach/campaigns/'.$campaign->external_id, [
+            'active_start_hour' => 6,
+            'active_end_hour' => 21,
+            'daily_dm_limit' => 35,
+        ])
+        ->assertOk()
+        ->assertJsonPath('data.active_start_hour', 6)
+        ->assertJsonPath('data.active_end_hour', 21)
+        ->assertJsonPath('data.daily_dm_limit', 35);
+
+    expect($campaign->fresh()->active_start_hour)->toBe(6)
+        ->and($campaign->fresh()->active_end_hour)->toBe(21)
+        ->and($campaign->fresh()->daily_dm_limit)->toBe(35);
 });
