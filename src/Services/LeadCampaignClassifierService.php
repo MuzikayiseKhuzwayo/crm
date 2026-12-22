@@ -375,7 +375,16 @@ class LeadCampaignClassifierService
             default => $lead->linkedin,
         };
 
-        return trim((string) ($raw ?? ''));
+        $trimmed = trim((string) ($raw ?? ''));
+        if ($trimmed === '' || preg_match('/^(?:name|thread|urn):/i', $trimmed) === 1) {
+            return '';
+        }
+
+        if ($platform === LinkedinCampaign::PLATFORM_LINKEDIN && LinkedinCampaignRecipient::normalizeLinkedinUrl($trimmed) === null) {
+            return '';
+        }
+
+        return $trimmed;
     }
 
     protected function normalizeHandleForPlatform(string $url, string $platform): ?string

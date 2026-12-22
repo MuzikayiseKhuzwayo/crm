@@ -10,6 +10,7 @@ use VentureDrake\LaravelCrm\Models\Label;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\LeadStatus;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
+use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\OutreachActivity;
 use VentureDrake\LaravelCrm\Models\OutreachBackfillCursor;
 use VentureDrake\LaravelCrm\Models\OutreachContactCandidate;
@@ -318,7 +319,7 @@ class CandidateTriageService
         }
 
         $socialColumn = $this->socialColumnForPlatform($candidate->platform);
-        $socialValue = $candidate->profile_url ?: $candidate->normalized_handle;
+        $socialValue = $this->resolvePersistableSocialValue($candidate);
 
         if ($person) {
             if ($socialColumn !== null && $socialValue && empty($person->{$socialColumn})) {
@@ -406,7 +407,7 @@ class CandidateTriageService
         ];
 
         $socialColumn = $this->socialColumnForPlatform($candidate->platform);
-        $socialValue = $candidate->profile_url ?: $candidate->normalized_handle;
+        $socialValue = $this->resolvePersistableSocialValue($candidate);
         if ($socialColumn !== null && $socialValue) {
             $attributes[$socialColumn] = $socialValue;
         }
@@ -601,6 +602,35 @@ class CandidateTriageService
                 'primary' => true,
             ]);
         }
+    }
+
+    protected function resolvePersistableSocialValue(OutreachContactCandidate $candidate): ?string
+    {
+        $profileUrl = trim((string) ($candidate->profile_url ?? ''));
+        if ($profileUrl !== '' && preg_match('#^https?://#i', $profileUrl) === 1) {
+            return $profileUrl;
+        }
+
+        $handle = trim((string) ($candidate->normalized_handle ?? ''));
+        if ($handle === '' || preg_match('/^(?:name|thread|urn):/i', $handle) === 1) {
+            return null;
+        }
+
+        if (strtolower(trim((string) $candidate->platform)) === LinkedinCampaign::PLATFORM_LINKEDIN) {
+            if (LinkedinCampaignRecipient::normalizeLinkedinUrl($handle) !== null) {
+                return $handle;
+            }
+
+            if (preg_match('/^ac[ow]aa[a-z0-9_-]{8,}$/i', $handle) === 1) {
+                return null;
+            }
+
+            return preg_match('/^[a-z0-9][a-z0-9._-]{1,120}$/i', $handle) === 1
+                ? 'https://www.linkedin.com/in/'.rawurlencode(strtolower($handle)).'/'
+                : null;
+        }
+
+        return $handle;
     }
 
     protected function socialColumnForPlatform(string $platform): ?string

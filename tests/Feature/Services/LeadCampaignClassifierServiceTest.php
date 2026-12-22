@@ -1,12 +1,15 @@
 <?php
 
+use Ramsey\Uuid\Uuid;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\LeadSource;
 use VentureDrake\LaravelCrm\Models\LeadStatus;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
+use VentureDrake\LaravelCrm\Models\OutreachContactCandidate;
 use VentureDrake\LaravelCrm\Models\Pipeline;
 use VentureDrake\LaravelCrm\Models\PipelineStage;
+use VentureDrake\LaravelCrm\Services\CandidateTriageService;
 
 beforeEach(function () {
     if (! LeadStatus::query()->where('id', 1)->exists()) {
@@ -160,4 +163,59 @@ test('laravelcrm:assign-unassigned-leads classifies and enrolls all orphan leads
     $this->artisan('laravelcrm:assign-unassigned-leads')
         ->expectsOutputToContain('All active leads are already assigned')
         ->assertExitCode(0);
+});
+
+test('CandidateTriageService and LeadCampaignClassifierService never persist or queue synthetic name:/thread: pseudo-handles', function () {
+    $pipeline = Pipeline::create(['name' => 'Lead Pipeline', 'model' => Lead::class]);
+    $coldStage = PipelineStage::create(['name' => 'Cold Prospect', 'pipeline_id' => $pipeline->id, 'order' => 1]);
+
+    $campaign = LinkedinCampaign::create([
+        'name' => 'Techfusion - Creators & Skool (LinkedIn)',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'sequence_steps' => [['step' => 1, 'action' => 'connect', 'template' => 'Hi']],
+    ]);
+
+    config()->set('laravel-crm.auto_enroll_leads_in_campaigns', true);
+
+    $candidate = OutreachContactCandidate::create([
+        'external_id' => Uuid::uuid4()->toString(),
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'techfusion_automata',
+        'normalized_handle' => 'name:kudzi-chivige',
+        'display_name' => 'Kudzi Chivige',
+        'profile_url' => null,
+        'discovery_source' => 'inbox_thread',
+        'status' => 'pending',
+    ]);
+
+    $result = app(CandidateTriageService::class)->promoteToLead($candidate);
+
+    expect($result['person']->linkedin)->toBeNull()
+        ->and($result['lead']->linkedin)->toBeNull();
+
+    $promotedRec = LinkedinCampaignRecipient::where('lead_id', $result['lead']->id)->first();
+    expect($promotedRec)->not->toBeNull()
+        ->and((int) $promotedRec->linkedin_campaign_id)->toBe($campaign->id)
+        ->and($promotedRec->status)->toBe(LinkedinCampaignRecipient::STATUS_SKIPPED)
+        ->and($promotedRec->last_error_code)->toBe('missing_profile_url')
+        ->and($promotedRec->next_action_at)->toBeNull()
+        ->and($promotedRec->linkedin_url)->toBe('')
+        ->and($promotedRec->profile_url)->toBeNull();
+
+    // Direct Lead creation with a synthetic pseudo-handle is also never queued
+    $syntheticLead = Lead::create([
+        'title' => 'Synthetic Lead',
+        'lead_status_id' => 1,
+        'pipeline_id' => $pipeline->id,
+        'pipeline_stage_id' => $coldStage->id,
+        'linkedin' => 'name:mohamed-talaat',
+        'relay_status' => 'active',
+    ]);
+
+    $syntheticRec = LinkedinCampaignRecipient::where('lead_id', $syntheticLead->id)->first();
+    expect($syntheticRec)->not->toBeNull()
+        ->and($syntheticRec->status)->toBe(LinkedinCampaignRecipient::STATUS_SKIPPED)
+        ->and($syntheticRec->last_error_code)->toBe('missing_profile_url')
+        ->and($syntheticRec->next_action_at)->toBeNull();
 });
