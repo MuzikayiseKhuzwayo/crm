@@ -51,6 +51,37 @@
     {{-- PRE-CALL SHOW-UP & INDOCTRINATION SEQUENCE PANEL + MODAL --}}
     <livewire:crm-pre-call-booking-modal :lead="$lead" />
 
+    {{-- BLOCKED OUTREACH CHANNELS & SALES NAV ESCALATION STRIP --}}
+    @php
+        $blockedChannels = $lead->blockedChannels();
+        $hasLinkedinProfile = (bool) $lead->profileUrlForPlatform(\VentureDrake\LaravelCrm\Models\LinkedinCampaign::PLATFORM_LINKEDIN);
+        $salesNavCompany = trim((string) ($lead->organization?->name ?? $lead->title ?? ''));
+        $salesNavUrl = 'https://www.linkedin.com/sales/search/people?keywords='.rawurlencode(trim($salesNavCompany.' Founder OR Managing Director OR Owner'));
+    @endphp
+    @if(! empty($blockedChannels))
+        <div class="mb-4 px-4 py-3 rounded-xl border border-warning/40 bg-warning/10 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div class="flex flex-wrap items-center gap-2">
+                <span class="font-bold uppercase tracking-wider text-[11px]">Unreachable Channels:</span>
+                @foreach($blockedChannels as $blockedPlatform => $blockedInfo)
+                    <x-mary-badge
+                        :value="ucfirst($blockedPlatform).' ('.($blockedInfo['reason'] ?? 'blocked').')'"
+                        class="badge-warning badge-sm"
+                    />
+                @endforeach
+            </div>
+            @if(! $hasLinkedinProfile && $salesNavCompany !== '')
+                <a
+                    href="{{ $salesNavUrl }}"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="btn btn-xs btn-outline bg-base-100"
+                >
+                    Find Key Person on Sales Nav
+                </a>
+            @endif
+        </div>
+    @endif
+
     {{-- ACCOUNT OUTREACH INTELLIGENCE & COLLISION BANNER --}}
     @php
         $companySummary = $this->companyOutreach;

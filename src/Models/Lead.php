@@ -28,7 +28,30 @@ class Lead extends Model
         'relay_fallen_off_at' => 'datetime',
         'conversation_intelligence' => 'array',
         'conversation_intelligence_synced_at' => 'datetime',
+        'channel_reachability' => 'array',
     ];
+
+    public function isChannelBlocked(string $platform): bool
+    {
+        $key = strtolower(trim($platform));
+        $reachability = is_array($this->channel_reachability) ? $this->channel_reachability : [];
+        $entry = $reachability[$key] ?? null;
+
+        return is_array($entry) && ($entry['status'] ?? null) === 'blocked';
+    }
+
+    /**
+     * @return array<string, array<string, mixed>>
+     */
+    public function blockedChannels(): array
+    {
+        $reachability = is_array($this->channel_reachability) ? $this->channel_reachability : [];
+
+        return array_filter(
+            $reachability,
+            static fn ($entry): bool => is_array($entry) && ($entry['status'] ?? null) === 'blocked'
+        );
+    }
 
     public function getRelayBadgeAttribute(): array
     {

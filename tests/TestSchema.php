@@ -258,6 +258,7 @@ class TestSchema
             $table->text('description')->nullable();
             $table->json('conversation_intelligence')->nullable();
             $table->timestamp('conversation_intelligence_synced_at')->nullable();
+            $table->json('channel_reachability')->nullable();
             $table->bigInteger('amount')->nullable();
             $table->string('currency', 3)->default('USD');
             $table->string('linkedin')->nullable();

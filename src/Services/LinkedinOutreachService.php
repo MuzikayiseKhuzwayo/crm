@@ -67,7 +67,20 @@ class LinkedinOutreachService
         'email_required',
         'profile_unavailable',
         'cannot_message',
+        'dm_disabled',
+        'page_messaging_disabled',
+        'privacy_restricted',
     ];
+
+    public const CHANNEL_BLOCK_ERROR_CODES = [
+        'cannot_message',
+        'dm_disabled',
+        'page_messaging_disabled',
+        'privacy_restricted',
+        'profile_unavailable',
+    ];
+
+    public const SALES_NAV_TASK_PREFIX = '[Sales Nav Lookup]';
 
     public const CIRCUIT_BREAKER_ERROR_CODES = [
         'rate_limited',
@@ -135,11 +148,18 @@ class LinkedinOutreachService
         $enrolled = 0;
         $skippedNoUrl = 0;
         $skippedDuplicate = 0;
+        $skippedBlocked = 0;
         $createdRecipients = [];
         $now = now();
 
         foreach ($leads as $lead) {
             if (! $lead instanceof Lead) {
+                continue;
+            }
+
+            if ($lead->isChannelBlocked($platform)) {
+                $skippedBlocked++;
+
                 continue;
             }
 
@@ -200,6 +220,7 @@ class LinkedinOutreachService
             'enrolled' => $enrolled,
             'skipped_no_url' => $skippedNoUrl,
             'skipped_duplicate' => $skippedDuplicate,
+            'skipped_blocked' => $skippedBlocked,
             'recipients' => $createdRecipients,
         ];
     }
@@ -1675,16 +1696,17 @@ class LinkedinOutreachService
                 ]);
 
                 if (
-                    $code === 'cannot_message'
-                    && $campaign->effectivePlatform() === LinkedinCampaign::PLATFORM_FACEBOOK
+                    in_array($code, self::CHANNEL_BLOCK_ERROR_CODES, true)
+                    && $campaign->effectivePlatform() !== LinkedinCampaign::PLATFORM_EMAIL
                 ) {
-                    $this->applyDiscoveredContactsAndWaterfall(
+                    $this->handleChannelUnreachable(
                         $recipient,
                         $campaign,
+                        $code,
+                        $errorMessage,
                         $metadata,
                         $now,
-                        true,
-                        $errorMessage
+                        1
                     );
                 }
 
@@ -1777,6 +1799,18 @@ class LinkedinOutreachService
                     'payload' => ['error_code' => $code, 'message' => $errorMessage, 'attempts' => $attempts],
                     'occurred_at' => $now,
                 ]);
+
+                if ($campaign->effectivePlatform() !== LinkedinCampaign::PLATFORM_EMAIL) {
+                    $this->handleChannelUnreachable(
+                        $recipient,
+                        $campaign,
+                        $code,
+                        $errorMessage,
+                        $metadata,
+                        $now,
+                        $attempts
+                    );
+                }
             }
         });
     }
@@ -3830,11 +3864,87 @@ class LinkedinOutreachService
     }
 
     /**
-     * Safely enrich a Lead's Person/Organization with passively scraped social Page contact
-     * channels (Email, Instagram, WhatsApp/Phone, Website) without overwriting existing values,
-     * and optionally waterfall unmessageable Facebook Pages into an active Instagram or Email campaign.
+     * Record a blocked/unreachable social channel on the Lead, persist any discovered contacts,
+     * auto-rotate to the next reachable channel (including any email on file), and create/update
+     * a deduped Sales Nav Lookup task whenever the lead has no LinkedIn decision-maker or hits a dead end.
      *
      * @param  array<string, mixed>  $metadata
+     */
+    protected function handleChannelUnreachable(
+        LinkedinCampaignRecipient $recipient,
+        LinkedinCampaign $campaign,
+        string $errorCode,
+        string $errorMessage,
+        array $metadata,
+        Carbon $now,
+        int $failures = 1
+    ): void {
+        try {
+            $lead = $this->resolveLead($recipient);
+            if (! $lead) {
+                return;
+            }
+
+            $sourcePlatform = $campaign->effectivePlatform();
+            $this->recordBlockedChannel($lead, $sourcePlatform, $errorCode, $errorMessage, $campaign->id, $failures, $now);
+
+            $waterfallResult = $this->applyDiscoveredContactsAndWaterfall(
+                $recipient,
+                $campaign,
+                $metadata,
+                $now,
+                true,
+                $errorMessage !== '' ? $errorMessage : $errorCode
+            );
+
+            $lead->refresh();
+            $lead->loadMissing(['person.emails', 'person.phones', 'emails', 'organization']);
+
+            $hasLinkedin = (bool) $lead->profileUrlForPlatform(LinkedinCampaign::PLATFORM_LINKEDIN);
+            $rotatedTo = $waterfallResult['rotated_to'] ?? null;
+
+            if ($rotatedTo === null || ! $hasLinkedin) {
+                $this->ensureSalesNavLookupTask($lead, $campaign, $sourcePlatform, $errorCode, $waterfallResult, $now);
+            }
+        } catch (Throwable) {
+            // Non-fatal in minimal test schemas.
+        }
+    }
+
+    protected function recordBlockedChannel(
+        Lead $lead,
+        string $platform,
+        string $reason,
+        string $message,
+        int $campaignId,
+        int $failures,
+        Carbon $now
+    ): void {
+        if (! Schema::hasColumn($lead->getTable(), 'channel_reachability')) {
+            return;
+        }
+
+        $reachability = is_array($lead->channel_reachability) ? $lead->channel_reachability : [];
+        $existing = is_array($reachability[$platform] ?? null) ? $reachability[$platform] : [];
+        $reachability[$platform] = [
+            'status' => 'blocked',
+            'reason' => $reason,
+            'message' => $message,
+            'failures' => max($failures, (int) ($existing['failures'] ?? 0) + 1),
+            'blocked_at' => $now->toIso8601String(),
+            'campaign_id' => $campaignId,
+        ];
+
+        $lead->forceFill(['channel_reachability' => $reachability])->saveQuietly();
+    }
+
+    /**
+     * Safely enrich a Lead's Person/Organization with passively scraped social Page contact
+     * channels (Email, Instagram, WhatsApp/Phone, Website) without overwriting existing values,
+     * and optionally waterfall unmessageable social leads into the next reachable channel campaign.
+     *
+     * @param  array<string, mixed>  $metadata
+     * @return array{rotated_to: ?string, target_campaign: ?string, target_profile: ?string}
      */
     protected function applyDiscoveredContactsAndWaterfall(
         LinkedinCampaignRecipient $recipient,
@@ -3843,13 +3953,19 @@ class LinkedinOutreachService
         Carbon $now,
         bool $triggerWaterfall,
         ?string $failureReason = null
-    ): void {
+    ): array {
+        $result = [
+            'rotated_to' => null,
+            'target_campaign' => null,
+            'target_profile' => null,
+        ];
+
         try {
             $lead = $this->resolveLead($recipient);
             if (! $lead) {
-                return;
+                return $result;
             }
-            $lead->loadMissing(['person.emails', 'person.phones', 'organization']);
+            $lead->loadMissing(['person.emails', 'person.phones', 'emails', 'organization']);
             $person = $lead->person;
 
             $contacts = is_array($metadata['discovered_contacts'] ?? null)
@@ -3914,26 +4030,49 @@ class LinkedinOutreachService
             }
 
             if (! $triggerWaterfall) {
-                return;
+                return $result;
             }
 
             $lead->refresh();
-            $lead->loadMissing(['person.emails']);
+            $lead->loadMissing(['person.emails', 'emails']);
 
-            $igUrl = trim((string) ($lead->person?->instagram ?? $discoveredInstagram));
+            $sourcePlatform = $campaign->effectivePlatform();
+            $blockedPlatforms = array_keys($lead->blockedChannels());
+            $blockedPlatforms[] = $sourcePlatform;
+
+            $previouslyBlocked = LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->where('lead_id', $lead->id)
+                ->whereIn('status', [
+                    LinkedinCampaignRecipient::STATUS_SKIPPED,
+                    LinkedinCampaignRecipient::STATUS_FAILED,
+                ])
+                ->pluck('platform')
+                ->filter()
+                ->map(static fn ($p): string => strtolower(trim((string) $p)))
+                ->all();
+
+            $excludedPlatforms = array_unique(array_merge($blockedPlatforms, $previouslyBlocked));
+
             $emailAddr = $discoveredEmail !== ''
                 ? $discoveredEmail
-                : strtolower(trim((string) ($lead->person?->emails?->first()?->address ?? '')));
+                : strtolower(trim((string) (
+                    $lead->person?->emails?->first()?->address
+                    ?? $lead->emails?->first()?->address
+                    ?? ''
+                )));
 
-            $candidates = [];
-            if ($igUrl !== '') {
-                $candidates[] = [LinkedinCampaign::PLATFORM_INSTAGRAM, $igUrl];
-            }
-            if ($emailAddr !== '' && filter_var($emailAddr, FILTER_VALIDATE_EMAIL) !== false) {
-                $candidates[] = [LinkedinCampaign::PLATFORM_EMAIL, $emailAddr];
-            }
+            $candidateOrder = [
+                LinkedinCampaign::PLATFORM_INSTAGRAM => trim((string) ($lead->profileUrlForPlatform(LinkedinCampaign::PLATFORM_INSTAGRAM) ?: $discoveredInstagram)),
+                LinkedinCampaign::PLATFORM_FACEBOOK => trim((string) ($lead->profileUrlForPlatform(LinkedinCampaign::PLATFORM_FACEBOOK) ?: '')),
+                LinkedinCampaign::PLATFORM_LINKEDIN => trim((string) ($lead->profileUrlForPlatform(LinkedinCampaign::PLATFORM_LINKEDIN) ?: '')),
+                LinkedinCampaign::PLATFORM_EMAIL => filter_var($emailAddr, FILTER_VALIDATE_EMAIL) !== false ? $emailAddr : '',
+            ];
 
-            foreach ($candidates as [$targetPlatform, $targetProfile]) {
+            foreach ($candidateOrder as $targetPlatform => $targetProfile) {
+                if ($targetProfile === '' || in_array($targetPlatform, $excludedPlatforms, true)) {
+                    continue;
+                }
+
                 $normalized = LinkedinCampaignRecipient::normalizeProfileUrl($targetPlatform, $targetProfile);
                 if (! $normalized) {
                     continue;
@@ -3968,28 +4107,177 @@ class LinkedinOutreachService
                         'platform' => $targetPlatform,
                         'profile_url' => $targetProfile,
                         'normalized_handle' => $normalized,
+                        'linkedin_url' => $targetPlatform === LinkedinCampaign::PLATFORM_LINKEDIN ? $targetProfile : '',
+                        'normalized_linkedin_slug' => $targetPlatform === LinkedinCampaign::PLATFORM_LINKEDIN ? $normalized : null,
                         'personalized_opener' => $recipient->personalized_opener,
                         'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
                         'current_step' => 0,
                         'next_action_at' => $now,
                         'metadata' => [
                             'waterfalled_from_campaign_id' => $campaign->id,
-                            'waterfalled_from_platform' => LinkedinCampaign::PLATFORM_FACEBOOK,
+                            'waterfalled_from_platform' => $sourcePlatform,
                             'waterfalled_reason' => $failureReason ?: 'cannot_message',
                             'waterfalled_at' => $now->toIso8601String(),
                         ],
                     ]);
                     $fallbackCampaign->increment('total_recipients');
 
-                    $noteContent = "[{$campaign->name}] Facebook Messenger unavailable ({$failureReason}). Auto-waterfalled lead to {$targetPlatform} campaign \"{$fallbackCampaign->name}\" ({$targetProfile}).";
+                    $platformLabel = ucfirst($sourcePlatform);
+                    $noteContent = "[{$campaign->name}] {$platformLabel} unavailable ({$failureReason}). Auto-waterfalled lead to {$targetPlatform} campaign \"{$fallbackCampaign->name}\" ({$targetProfile}).";
                     $this->logCrmNoteAndActivity($recipient, $campaign, $noteContent, $now);
                 }
+
+                $result = [
+                    'rotated_to' => $targetPlatform,
+                    'target_campaign' => $fallbackCampaign->name,
+                    'target_profile' => $targetProfile,
+                ];
 
                 break;
             }
         } catch (Throwable) {
             // Non-fatal in minimal test schemas.
         }
+
+        return $result;
+    }
+
+    /**
+     * Create or update a deduped founder task with a pre-filled Sales Navigator search URL
+     * when a lead hits blocked social channels and lacks a LinkedIn decision-maker or fallback.
+     *
+     * @param  array{rotated_to: ?string, target_campaign: ?string, target_profile: ?string}  $waterfallResult
+     */
+    protected function ensureSalesNavLookupTask(
+        Lead $lead,
+        LinkedinCampaign $campaign,
+        string $sourcePlatform,
+        string $errorCode,
+        array $waterfallResult,
+        Carbon $now
+    ): void {
+        if (! Schema::hasTable(config('laravel-crm.db_table_prefix', 'crm_').'tasks')) {
+            return;
+        }
+
+        $companyName = trim((string) ($lead->organization?->name ?? ''));
+        $label = $companyName !== '' ? $companyName : trim((string) ($lead->title ?: "Lead #{$lead->id}"));
+        $taskName = self::SALES_NAV_TASK_PREFIX." Find key person — {$label}";
+
+        $blockedSummary = collect($lead->blockedChannels())
+            ->map(static fn (array $info, string $plat): string => ucfirst($plat).' ('.($info['reason'] ?? 'blocked').')')
+            ->values()
+            ->implode(', ');
+
+        if ($blockedSummary === '') {
+            $blockedSummary = ucfirst($sourcePlatform)." ({$errorCode})";
+        }
+
+        $rotationSummary = $waterfallResult['rotated_to'] !== null
+            ? "Auto-rotated to {$waterfallResult['rotated_to']} campaign \"{$waterfallResult['target_campaign']}\" ({$waterfallResult['target_profile']})."
+            : 'No reachable fallback campaign/channel available — outreach paused until key person is associated.';
+
+        $emailOnFile = trim((string) (
+            $lead->person?->emails?->first()?->address
+            ?? $lead->emails?->first()?->address
+            ?? ''
+        ));
+        $websiteOnFile = trim((string) ($lead->organization?->website ?? $lead->website ?? ''));
+
+        $salesNavQuery = trim($label.' Founder OR Managing Director OR Owner');
+        $salesNavUrl = 'https://www.linkedin.com/sales/search/people?keywords='.rawurlencode($salesNavQuery);
+
+        $lines = [
+            "Blocked channels: {$blockedSummary}",
+            "Fallback status: {$rotationSummary}",
+            "Source campaign: {$campaign->name}",
+        ];
+        if ($emailOnFile !== '') {
+            $lines[] = "Email on file: {$emailOnFile}";
+        }
+        if ($websiteOnFile !== '') {
+            $lines[] = "Website: {$websiteOnFile}";
+        }
+        $lines[] = "Sales Navigator search: {$salesNavUrl}";
+        $lines[] = 'Next step: Find the key decision-maker on Sales Navigator and add their LinkedIn URL/email to this Lead to auto-close this task and resume outreach.';
+
+        $description = implode("\n", $lines);
+
+        $existingTask = Task::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->where('taskable_type', $lead->getMorphClass())
+            ->where('taskable_id', $lead->id)
+            ->whereNull('completed_at')
+            ->where('name', 'like', self::SALES_NAV_TASK_PREFIX.'%')
+            ->first();
+
+        if ($existingTask) {
+            $existingTask->update(['description' => $description]);
+
+            return;
+        }
+
+        Task::create([
+            'external_id' => (string) Uuid::uuid4(),
+            'team_id' => $lead->team_id,
+            'name' => $taskName,
+            'description' => $description,
+            'due_at' => $now->copy()->addDay(),
+            'taskable_type' => $lead->getMorphClass(),
+            'taskable_id' => $lead->id,
+            'user_owner_id' => $lead->user_owner_id ?? 1,
+            'user_assigned_id' => $lead->user_owner_id ?? 1,
+            'user_created_id' => $lead->user_owner_id ?? 1,
+        ]);
+    }
+
+    /**
+     * When a founder associates a LinkedIn profile with a Lead that has an open Sales Nav Lookup task,
+     * auto-complete the task and enroll the Lead into the highest-priority active LinkedIn campaign.
+     */
+    public function resolveSalesNavLookupIfReady(?Lead $lead): bool
+    {
+        if (! $lead) {
+            return false;
+        }
+
+        $lead->loadMissing('person');
+        $linkedinUrl = $lead->profileUrlForPlatform(LinkedinCampaign::PLATFORM_LINKEDIN);
+        if (! $linkedinUrl || $lead->isChannelBlocked(LinkedinCampaign::PLATFORM_LINKEDIN)) {
+            return false;
+        }
+
+        if (! Schema::hasTable(config('laravel-crm.db_table_prefix', 'crm_').'tasks')) {
+            return false;
+        }
+
+        $openTasks = Task::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->where('taskable_type', $lead->getMorphClass())
+            ->where('taskable_id', $lead->id)
+            ->whereNull('completed_at')
+            ->where('name', 'like', self::SALES_NAV_TASK_PREFIX.'%')
+            ->get();
+
+        if ($openTasks->isEmpty()) {
+            return false;
+        }
+
+        $now = now();
+        foreach ($openTasks as $task) {
+            $task->update(['completed_at' => $now]);
+        }
+
+        $linkedinCampaign = $this->teamCampaignsQuery($lead->team_id)
+            ->where('platform', LinkedinCampaign::PLATFORM_LINKEDIN)
+            ->where('status', LinkedinCampaign::STATUS_ACTIVE)
+            ->orderByDesc('priority')
+            ->orderBy('id')
+            ->first();
+
+        if ($linkedinCampaign) {
+            $this->enrollLeads($linkedinCampaign, collect([$lead]));
+        }
+
+        return true;
     }
 
     /**

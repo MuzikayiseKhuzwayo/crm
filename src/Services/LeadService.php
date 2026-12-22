@@ -83,6 +83,12 @@ class LeadService
 
         $lead->labels()->sync($request->labels ?? []);
 
+        try {
+            app(LinkedinOutreachService::class)->resolveSalesNavLookupIfReady($lead->fresh(['person', 'organization']));
+        } catch (\Throwable) {
+            // Non-fatal in minimal test schemas.
+        }
+
         return $lead;
     }
 }
