@@ -208,7 +208,7 @@ class ContactIdentityResolver
         }
 
         if (Schema::hasTable((new EmailAccount)->getTable())) {
-            $accQuery = EmailAccount::withoutGlobalScopes()->where('is_active', true);
+            $accQuery = EmailAccount::withoutGlobalScope(BelongsToTeamsScope::class)->where('is_active', true);
             if ($teamId !== null) {
                 $accQuery->where('team_id', $teamId);
             }
@@ -283,7 +283,7 @@ class ContactIdentityResolver
         if ($names !== [] && Schema::hasTable((new Person)->getTable())) {
             try {
                 $ownerPersonIds = [];
-                $people = Person::withoutGlobalScopes()
+                $people = Person::withoutGlobalScope(BelongsToTeamsScope::class)
                     ->when($teamId !== null, fn (Builder $q) => $q->where('team_id', $teamId))
                     ->get(['id', 'first_name', 'last_name']);
                 foreach ($people as $p) {
@@ -299,7 +299,7 @@ class ContactIdentityResolver
                     }
                 }
                 if ($ownerPersonIds !== [] && Schema::hasTable((new Email)->getTable())) {
-                    $ownerEmails = Email::withoutGlobalScopes()
+                    $ownerEmails = Email::withoutGlobalScope(BelongsToTeamsScope::class)
                         ->where('emailable_type', Person::class)
                         ->whereIn('emailable_id', $ownerPersonIds)
                         ->pluck('address');
@@ -340,7 +340,7 @@ class ContactIdentityResolver
         $byOrgName = [];
         $peopleMeta = [];
 
-        $leadsQuery = Lead::withoutGlobalScopes()
+        $leadsQuery = Lead::withoutGlobalScope(BelongsToTeamsScope::class)
             ->when($teamId !== null, fn (Builder $q) => $q->where('team_id', $teamId));
 
         $leadCols = ['id', 'title', 'person_id', 'organization_id', 'converted_at', 'team_id'];
@@ -355,7 +355,7 @@ class ContactIdentityResolver
         $leadDealCounts = [];
         $personDealCounts = [];
         if (Schema::hasTable((new Deal)->getTable())) {
-            $deals = Deal::withoutGlobalScopes()
+            $deals = Deal::withoutGlobalScope(BelongsToTeamsScope::class)
                 ->when($teamId !== null, fn (Builder $q) => $q->where('team_id', $teamId))
                 ->get(['person_id', 'lead_id']);
             foreach ($deals as $d) {
@@ -370,7 +370,7 @@ class ContactIdentityResolver
 
         $leadBookingCounts = [];
         if (Schema::hasTable((new PreCallBooking)->getTable())) {
-            $bookings = PreCallBooking::withoutGlobalScopes()
+            $bookings = PreCallBooking::withoutGlobalScope(BelongsToTeamsScope::class)
                 ->when($teamId !== null, fn (Builder $q) => $q->where('team_id', $teamId))
                 ->get(['lead_id']);
             foreach ($bookings as $b) {
@@ -382,7 +382,7 @@ class ContactIdentityResolver
 
         $orgNamesById = [];
         if (Schema::hasTable((new Organization)->getTable())) {
-            $orgs = Organization::withoutGlobalScopes()
+            $orgs = Organization::withoutGlobalScope(BelongsToTeamsScope::class)
                 ->when($teamId !== null, fn (Builder $q) => $q->where('team_id', $teamId))
                 ->get(['id', 'name']);
             foreach ($orgs as $org) {
@@ -394,12 +394,12 @@ class ContactIdentityResolver
         if (Schema::hasColumn((new Person)->getTable(), 'linkedin')) {
             $personCols[] = 'linkedin';
         }
-        $people = Person::withoutGlobalScopes()
+        $people = Person::withoutGlobalScope(BelongsToTeamsScope::class)
             ->when($teamId !== null, fn (Builder $q) => $q->where('team_id', $teamId))
             ->get($personCols)
             ->keyBy('id');
 
-        $emails = Email::withoutGlobalScopes()
+        $emails = Email::withoutGlobalScope(BelongsToTeamsScope::class)
             ->when($teamId !== null, fn (Builder $q) => $q->where('team_id', $teamId))
             ->whereIn('emailable_type', [Person::class, Lead::class])
             ->get(['address', 'emailable_type', 'emailable_id']);
@@ -885,12 +885,12 @@ class ContactIdentityResolver
         ];
 
         $lead = ! empty($match['lead_id'])
-            ? Lead::withoutGlobalScopes()->find((int) $match['lead_id'])
+            ? Lead::withoutGlobalScope(BelongsToTeamsScope::class)->find((int) $match['lead_id'])
             : null;
 
         $personId = $match['person_id'] ?? $lead?->person_id;
         $person = $personId
-            ? Person::withoutGlobalScopes()->find((int) $personId)
+            ? Person::withoutGlobalScope(BelongsToTeamsScope::class)->find((int) $personId)
             : null;
 
         if (! $person && ! $lead) {
@@ -905,7 +905,7 @@ class ContactIdentityResolver
         $emailOwnerId = $person ? (int) $person->id : (int) $lead->id;
 
         if ($safeEmails !== []) {
-            $existingOnTarget = Email::withoutGlobalScopes()
+            $existingOnTarget = Email::withoutGlobalScope(BelongsToTeamsScope::class)
                 ->where('emailable_type', $emailOwnerType)
                 ->where('emailable_id', $emailOwnerId)
                 ->pluck('address')
@@ -920,7 +920,7 @@ class ContactIdentityResolver
                 }
 
                 // Do not steal an email already assigned to a different active Person in the same team
-                $ownedElsewhere = Email::withoutGlobalScopes()
+                $ownedElsewhere = Email::withoutGlobalScope(BelongsToTeamsScope::class)
                     ->when($effectiveTeamId !== null, fn (Builder $q) => $q->where('team_id', $effectiveTeamId))
                     ->where('emailable_type', Person::class)
                     ->where('emailable_id', '!=', $emailOwnerId)

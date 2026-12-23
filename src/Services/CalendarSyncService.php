@@ -981,7 +981,7 @@ class CalendarSyncService
         $resolver = app(ContactIdentityResolver::class);
         $classifier = app(CalendarMeetingClassifier::class);
 
-        $meetings = Meeting::withoutGlobalScopes()
+        $meetings = Meeting::withoutGlobalScope(BelongsToTeamsScope::class)
             ->when($teamId !== null, fn ($q) => $q->where('team_id', $teamId))
             ->orderByDesc('start_at')
             ->get();
