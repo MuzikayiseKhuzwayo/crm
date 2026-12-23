@@ -95,14 +95,18 @@ class LinkedinOutreachService
 
     protected OutreachActivityService $outreachActivityService;
 
+    protected OutreachAssetReadinessService $assetReadinessService;
+
     public function __construct(
         ?LinkedinSafetyGovernor $safetyGovernor = null,
         ?LinkedinMessageRenderer $messageRenderer = null,
-        ?OutreachActivityService $outreachActivityService = null
+        ?OutreachActivityService $outreachActivityService = null,
+        ?OutreachAssetReadinessService $assetReadinessService = null
     ) {
         $this->safetyGovernor = $safetyGovernor ?? new LinkedinSafetyGovernor;
         $this->messageRenderer = $messageRenderer ?? new LinkedinMessageRenderer;
         $this->outreachActivityService = $outreachActivityService ?? new OutreachActivityService;
+        $this->assetReadinessService = $assetReadinessService ?? new OutreachAssetReadinessService;
     }
 
     /**
@@ -717,6 +721,11 @@ class LinkedinOutreachService
                 }
 
                 if (! $safetyCache[$cacheKey]['allowed']) {
+                    continue;
+                }
+
+                $assetReadiness = $this->assetReadinessService->ensureReadyOrDefer($recipient, $campaign, $nextStep);
+                if (! $assetReadiness['ready']) {
                     continue;
                 }
 

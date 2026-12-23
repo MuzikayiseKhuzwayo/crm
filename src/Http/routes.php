@@ -153,6 +153,10 @@ Route::group(['prefix' => 'linkedin-campaigns', 'middleware' => 'auth.laravel-cr
         ->middleware(['can:update,linkedinCampaign']);
 });
 
+Route::get('outreach/asset-preview/draft', 'VentureDrake\LaravelCrm\Http\Controllers\Portal\OutreachAssetPortalController@draftPreview')
+    ->name('laravel-crm.outreach.asset-preview.draft')
+    ->middleware(['auth.laravel-crm']);
+
 Route::get('outreach/campaigns/{linkedinCampaign}/asset-preview', 'VentureDrake\LaravelCrm\Http\Controllers\Portal\OutreachAssetPortalController@campaignPreview')
     ->name('laravel-crm.outreach.campaigns.asset-preview')
     ->middleware(['auth.laravel-crm', 'can:view,linkedinCampaign']);

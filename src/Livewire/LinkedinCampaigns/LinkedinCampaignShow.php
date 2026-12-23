@@ -11,6 +11,7 @@ use Livewire\Attributes\Url;
 use Livewire\Component;
 use Livewire\WithPagination;
 use Mary\Traits\Toast;
+use VentureDrake\LaravelCrm\Jobs\GenerateOutreachAssetJob;
 use VentureDrake\LaravelCrm\Livewire\LinkedinCampaigns\Traits\GeneratesExtensionApiToken;
 use VentureDrake\LaravelCrm\Livewire\LinkedinCampaigns\Traits\HasSequenceAndSafetyForm;
 use VentureDrake\LaravelCrm\Models\Label;
@@ -19,9 +20,12 @@ use VentureDrake\LaravelCrm\Models\LeadSource;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\LinkedinTemplate;
+use VentureDrake\LaravelCrm\Models\OutreachAsset;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 use VentureDrake\LaravelCrm\Services\LinkedinMessageRenderer;
 use VentureDrake\LaravelCrm\Services\LinkedinOutreachService;
+use VentureDrake\LaravelCrm\Services\OutreachAssetBlueprintRegistry;
+use VentureDrake\LaravelCrm\Services\OutreachAssetReadinessService;
 
 class LinkedinCampaignShow extends Component
 {
@@ -601,6 +605,243 @@ class LinkedinCampaignShow extends Component
         }
     }
 
+    // --- Pre-Launch Sales Assets Readiness & QA Controls ---
+
+    /**
+     * @return array<int, string>
+     */
+    protected function campaignActiveAssetPhases(): array
+    {
+        $registry = app(OutreachAssetBlueprintRegistry::class);
+        $blueprint = $registry->resolveForCampaign($this->campaign);
+
+        if ($blueprint !== null) {
+            $phases = $registry->resolvePhaseKeys($blueprint, OutreachAsset::TRACK_OUTREACH_7_PHASE);
+            if ($phases !== []) {
+                return $phases;
+            }
+        }
+
+        return ['phase_0_assessment'];
+    }
+
+    /**
+     * @return array{
+     *     total_leads: int,
+     *     ready: int,
+     *     generating: int,
+     *     failed: int,
+     *     missing: int,
+     *     failed_recipients: int,
+     *     primary_phase_key: string,
+     *     active_phases: array<int, string>
+     * }
+     */
+    public function getAssetReadinessSummaryProperty(): array
+    {
+        $activePhases = $this->campaignActiveAssetPhases();
+        $primaryPhase = $activePhases[0] ?? 'phase_0_assessment';
+
+        $leadIds = $this->campaign->recipients()
+            ->whereNotNull('lead_id')
+            ->pluck('lead_id')
+            ->map(static fn ($id): int => (int) $id)
+            ->unique()
+            ->values();
+
+        $ready = 0;
+        $generating = 0;
+        $failed = 0;
+        $missing = 0;
+
+        if ($leadIds->isNotEmpty()) {
+            $assetsByLead = OutreachAsset::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->whereIn('lead_id', $leadIds->all())
+                ->where('phase_key', $primaryPhase)
+                ->get(['lead_id', 'status'])
+                ->keyBy('lead_id');
+
+            foreach ($leadIds as $leadId) {
+                /** @var OutreachAsset|null $asset */
+                $asset = $assetsByLead->get($leadId);
+                if (! $asset) {
+                    $missing++;
+                } elseif ($asset->status === OutreachAsset::STATUS_READY) {
+                    $ready++;
+                } elseif (in_array($asset->status, [OutreachAsset::STATUS_GENERATING, OutreachAsset::STATUS_PENDING], true)) {
+                    $generating++;
+                } elseif ($asset->status === OutreachAsset::STATUS_FAILED) {
+                    $failed++;
+                } else {
+                    $missing++;
+                }
+            }
+        }
+
+        $failedRecipients = $this->campaign->recipients()
+            ->where('last_error_code', OutreachAssetReadinessService::ERROR_CODE_ASSET_GENERATION_FAILED)
+            ->count();
+
+        return [
+            'total_leads' => $leadIds->count(),
+            'ready' => $ready,
+            'generating' => $generating,
+            'failed' => $failed,
+            'missing' => $missing,
+            'failed_recipients' => $failedRecipients,
+            'primary_phase_key' => $primaryPhase,
+            'active_phases' => $activePhases,
+        ];
+    }
+
+    public function generateMissingAssets(): void
+    {
+        $this->authorize('update', $this->campaign);
+
+        $activePhases = $this->campaignActiveAssetPhases();
+        $leadIds = $this->campaign->recipients()
+            ->whereNotNull('lead_id')
+            ->pluck('lead_id')
+            ->map(static fn ($id): int => (int) $id)
+            ->unique()
+            ->values();
+
+        if ($leadIds->isEmpty()) {
+            $this->info('No enrolled leads with linked CRM records found.');
+
+            return;
+        }
+
+        $existing = OutreachAsset::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->whereIn('lead_id', $leadIds->all())
+            ->whereIn('phase_key', $activePhases)
+            ->get(['lead_id', 'phase_key', 'status']);
+
+        $existingByKey = [];
+        foreach ($existing as $row) {
+            $existingByKey[$row->lead_id.':'.$row->phase_key] = $row->status;
+        }
+
+        $dispatched = 0;
+        foreach ($leadIds as $leadId) {
+            foreach ($activePhases as $phaseKey) {
+                $status = $existingByKey[$leadId.':'.$phaseKey] ?? null;
+                if (in_array($status, [OutreachAsset::STATUS_READY, OutreachAsset::STATUS_GENERATING, OutreachAsset::STATUS_PENDING], true)) {
+                    continue;
+                }
+
+                GenerateOutreachAssetJob::dispatch(
+                    $leadId,
+                    OutreachAsset::TRACK_OUTREACH_7_PHASE,
+                    $phaseKey,
+                    [
+                        'campaign_id' => $this->campaign->id,
+                        'brand_persona' => (string) ($this->campaign->brand_persona ?? ''),
+                        'force' => $status === OutreachAsset::STATUS_FAILED,
+                    ]
+                );
+                $dispatched++;
+            }
+        }
+
+        if ($dispatched > 0) {
+            $this->success("Queued {$dispatched} missing sales asset generation job(s).");
+        } else {
+            $this->info('All enrolled leads already have ready or generating sales assets.');
+        }
+    }
+
+    public function retryFailedAssets(): void
+    {
+        $this->authorize('update', $this->campaign);
+
+        $activePhases = $this->campaignActiveAssetPhases();
+
+        $failedRecipients = $this->campaign->recipients()
+            ->where('last_error_code', OutreachAssetReadinessService::ERROR_CODE_ASSET_GENERATION_FAILED)
+            ->get();
+
+        $affectedLeadIds = [];
+        $resetCount = 0;
+
+        foreach ($failedRecipients as $recipient) {
+            $retryStatus = $recipient->last_dm_sent_at !== null
+                ? LinkedinCampaignRecipient::STATUS_IN_SEQUENCE
+                : ($recipient->connected_at !== null
+                    ? LinkedinCampaignRecipient::STATUS_CONNECTED
+                    : LinkedinCampaignRecipient::STATUS_QUEUED);
+
+            $metadata = is_array($recipient->metadata) ? $recipient->metadata : [];
+            unset(
+                $metadata['jit_asset_deferrals'],
+                $metadata['jit_asset_failed_at'],
+                $metadata['jit_asset_last_deferred_at'],
+                $metadata['jit_asset_missing_phases']
+            );
+
+            $recipient->update([
+                'status' => $retryStatus,
+                'attempt_count' => 0,
+                'next_action_at' => now(),
+                'last_error_code' => null,
+                'last_error_message' => null,
+                'lease_token' => null,
+                'leased_at' => null,
+                'lease_expires_at' => null,
+                'worker_id' => null,
+                'metadata' => $metadata !== [] ? $metadata : null,
+            ]);
+
+            if ($recipient->lead_id) {
+                $affectedLeadIds[(int) $recipient->lead_id] = true;
+            }
+            $resetCount++;
+        }
+
+        $enrolledLeadIds = $this->campaign->recipients()
+            ->whereNotNull('lead_id')
+            ->pluck('lead_id')
+            ->map(static fn ($id): int => (int) $id)
+            ->unique()
+            ->all();
+
+        if ($enrolledLeadIds !== []) {
+            $failedAssetLeadIds = OutreachAsset::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->whereIn('lead_id', $enrolledLeadIds)
+                ->whereIn('phase_key', $activePhases)
+                ->where('status', OutreachAsset::STATUS_FAILED)
+                ->pluck('lead_id')
+                ->all();
+
+            foreach ($failedAssetLeadIds as $leadId) {
+                $affectedLeadIds[(int) $leadId] = true;
+            }
+        }
+
+        $dispatched = 0;
+        foreach (array_keys($affectedLeadIds) as $leadId) {
+            foreach ($activePhases as $phaseKey) {
+                GenerateOutreachAssetJob::dispatch(
+                    (int) $leadId,
+                    OutreachAsset::TRACK_OUTREACH_7_PHASE,
+                    $phaseKey,
+                    [
+                        'campaign_id' => $this->campaign->id,
+                        'brand_persona' => (string) ($this->campaign->brand_persona ?? ''),
+                        'force' => true,
+                    ]
+                );
+                $dispatched++;
+            }
+        }
+
+        if ($dispatched > 0 || $resetCount > 0) {
+            $this->success("Reset {$resetCount} failed recipient(s) and queued {$dispatched} asset regeneration job(s).");
+        } else {
+            $this->info('No failed assets or asset-blocked recipients found.');
+        }
+    }
+
     public function render()
     {
         return view('laravel-crm::livewire.linkedin-campaigns.linkedin-campaign-show', [
@@ -618,6 +859,7 @@ class LinkedinCampaignShow extends Component
             'labels' => Label::orderBy('name')->get(['id', 'name']),
             'relayStatuses' => $this->relayStatusOptions(),
             'enrollmentPreview' => $this->showEnrollModal ? $this->enrollmentPreview : null,
+            'assetReadiness' => $this->assetReadinessSummary,
         ]);
     }
 }

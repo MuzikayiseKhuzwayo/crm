@@ -258,13 +258,45 @@ class OutreachAssetPortalController extends Controller
     }
 
     /**
+     * Render a realistic unsaved sample asset without persisting a campaign row so operators
+     * can live-preview Brand Kit, Asset Blueprint, and Popup Modal settings during wizard setup
+     * or inside Workspace Brand Kit settings.
+     */
+    public function draftPreview(Request $request)
+    {
+        $user = $request->user();
+        $teamId = $user?->currentTeam?->id ?? $user?->team_id ?? null;
+
+        $previewCampaign = new LinkedinCampaign([
+            'external_id' => 'draft-preview',
+            'team_id' => $teamId !== null ? (int) $teamId : null,
+            'name' => 'Draft Campaign Preview',
+        ]);
+
+        [$previewCampaign, $blueprintOverride] = $this->applyPreviewQueryOverrides($previewCampaign, $request);
+
+        return $this->renderSamplePreview($request, $previewCampaign, $blueprintOverride);
+    }
+
+    /**
      * Render a realistic unsaved sample asset using the campaign's current Brand Kit
      * and Asset Blueprint so operators can inspect the exact look & feel before enrolling leads.
      */
     public function campaignPreview(Request $request, LinkedinCampaign $linkedinCampaign)
     {
         $previewCampaign = clone $linkedinCampaign;
+        [$previewCampaign, $blueprintOverride] = $this->applyPreviewQueryOverrides($previewCampaign, $request);
 
+        return $this->renderSamplePreview($request, $previewCampaign, $blueprintOverride);
+    }
+
+    /**
+     * Apply stateless query-parameter overrides onto an in-memory LinkedinCampaign clone.
+     *
+     * @return array{0: LinkedinCampaign, 1: array<string, mixed>|null}
+     */
+    protected function applyPreviewQueryOverrides(LinkedinCampaign $previewCampaign, Request $request): array
+    {
         $brandKit = is_array($previewCampaign->brand_kit_json) ? $previewCampaign->brand_kit_json : [];
         foreach ([
             'preset' => 'theme_preset',
@@ -276,6 +308,7 @@ class OutreachAssetPortalController extends Controller
             'brand_footer_left' => 'brand_footer_left',
             'brand_email' => 'brand_email',
             'logo_url' => 'logo_url',
+            'booking_url' => 'booking_url',
         ] as $queryKey => $kitKey) {
             $val = trim((string) $request->query($queryKey, ''));
             if ($val !== '') {
@@ -284,6 +317,29 @@ class OutreachAssetPortalController extends Controller
         }
         if ($brandKit !== []) {
             $previewCampaign->brand_kit_json = $brandKit;
+        }
+
+        $bookingUrl = trim((string) $request->query('booking_url', ''));
+        if ($bookingUrl !== '') {
+            $previewCampaign->reply_booking_url = $bookingUrl;
+        }
+
+        foreach ([
+            'modal_eyebrow' => 'asset_modal_eyebrow',
+            'modal_hook' => 'asset_modal_hook',
+            'modal_body' => 'asset_modal_body',
+            'modal_cta' => 'asset_modal_cta',
+            'modal_reassurance' => 'asset_modal_reassurance',
+        ] as $queryKey => $attr) {
+            $val = trim((string) $request->query($queryKey, ''));
+            if ($val !== '') {
+                $previewCampaign->{$attr} = $val;
+            }
+        }
+
+        $delayParam = $request->query('delay_seconds');
+        if ($delayParam !== null && is_numeric($delayParam) && (int) $delayParam > 0) {
+            $previewCampaign->asset_modal_delay_seconds = max(1, min(120, (int) $delayParam));
         }
 
         $blueprintOverride = null;
@@ -296,6 +352,17 @@ class OutreachAssetPortalController extends Controller
             $previewCampaign->asset_blueprint_json = $blueprintOverride;
         }
 
+        return [$previewCampaign, $blueprintOverride];
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $blueprintOverride
+     */
+    protected function renderSamplePreview(
+        Request $request,
+        LinkedinCampaign $previewCampaign,
+        ?array $blueprintOverride = null
+    ) {
         $sampleAsset = $this->generator->buildSampleAssetForCampaign($previewCampaign, $blueprintOverride);
         $modal = $this->modalResolver->resolve($sampleAsset, $request, $previewCampaign);
         $content = $sampleAsset->content_json ?? [];

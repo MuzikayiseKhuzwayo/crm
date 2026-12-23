@@ -134,23 +134,46 @@
                     </div>
 
                     <div class="mt-6 grid gap-4 rounded-xl border border-base-300 bg-base-200/30 p-5">
-                        <div>
-                            <h3 class="text-sm font-semibold text-base-content">Workspace Brand Kit (Default Sales Asset Theme)</h3>
-                            <p class="text-xs text-base-content/70">Set your default brand identity, booking link, and visual theme for generated sales assets. All campaigns inherit this Brand Kit automatically unless overridden per campaign.</p>
+                        @php
+                            $brandKitPreviewQuery = array_filter([
+                                'preset' => (string) ($brandKitThemePreset ?? ''),
+                                'accent' => (string) ($brandKitAccentColor ?? ''),
+                                'brand_name' => (string) ($brandKitBrandName ?? ''),
+                                'brand_subtitle' => (string) ($brandKitBrandSubtitle ?? ''),
+                                'brand_email' => (string) ($brandKitBrandEmail ?? ''),
+                                'brand_footer_left' => (string) ($brandKitBrandFooterLeft ?? ''),
+                                'logo_url' => (string) ($brandKitLogoUrl ?? ''),
+                                'booking_url' => (string) ($brandKitBookingUrl ?? ''),
+                            ], static fn (string $v): bool => trim($v) !== '');
+                            $brandKitPreviewHref = route('laravel-crm.outreach.asset-preview.draft', $brandKitPreviewQuery);
+                        @endphp
+                        <div class="flex flex-wrap items-start justify-between gap-3">
+                            <div>
+                                <h3 class="text-sm font-semibold text-base-content">Workspace Brand Kit (Default Sales Asset Theme)</h3>
+                                <p class="text-xs text-base-content/70">Set your default brand identity, booking link, and visual theme for generated sales assets. All campaigns inherit this Brand Kit automatically unless overridden per campaign.</p>
+                            </div>
+                            <a
+                                href="{{ $brandKitPreviewHref }}"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                class="btn btn-sm btn-outline shrink-0"
+                            >
+                                Preview Brand Kit Asset
+                            </a>
                         </div>
                         <div class="grid md:grid-cols-3 gap-4">
                             <x-mary-input
-                                wire:model="brandKitBrandName"
+                                wire:model.live.debounce.300ms="brandKitBrandName"
                                 label="Brand Name"
                                 placeholder="e.g. Acme Growth Studio"
                             />
                             <x-mary-input
-                                wire:model="brandKitBrandSubtitle"
+                                wire:model.live.debounce.300ms="brandKitBrandSubtitle"
                                 label="Brand Subtitle"
                                 placeholder="e.g. Executive Diagnostic Briefing"
                             />
                             <x-mary-input
-                                wire:model="brandKitBrandEmail"
+                                wire:model.live.debounce.300ms="brandKitBrandEmail"
                                 type="email"
                                 label="Brand Contact Email"
                                 placeholder="hello@yourdomain.com"
@@ -158,18 +181,18 @@
                         </div>
                         <div class="grid md:grid-cols-3 gap-4">
                             <x-mary-input
-                                wire:model="brandKitBrandFooterLeft"
+                                wire:model.live.debounce.300ms="brandKitBrandFooterLeft"
                                 label="Footer Left Text"
                                 placeholder="yourdomain.com · Private Briefing"
                             />
                             <x-mary-input
-                                wire:model="brandKitBookingUrl"
+                                wire:model.live.debounce.300ms="brandKitBookingUrl"
                                 type="url"
                                 label="Default Booking URL"
                                 placeholder="https://cal.com/your-team/15min"
                             />
                             <x-mary-input
-                                wire:model="brandKitLogoUrl"
+                                wire:model.live.debounce.300ms="brandKitLogoUrl"
                                 type="url"
                                 label="Logo URL"
                                 placeholder="https://yourdomain.com/logo.png"
@@ -177,7 +200,7 @@
                         </div>
                         <div class="grid md:grid-cols-2 gap-4 items-end">
                             <x-mary-select
-                                wire:model="brandKitThemePreset"
+                                wire:model.live="brandKitThemePreset"
                                 :options="$brandKitThemePresetOptions ?? []"
                                 label="Default Visual Theme Preset"
                                 hint="Obsidian, Paper, Clean SaaS, or Midnight"

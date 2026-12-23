@@ -7,6 +7,7 @@ use Livewire\Component;
 use Mary\Traits\Toast;
 use VentureDrake\LaravelCrm\Livewire\LinkedinCampaigns\Traits\HasSequenceAndSafetyForm;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
+use VentureDrake\LaravelCrm\Services\OutreachAssetBlueprintRegistry;
 
 class LinkedinCampaignCreate extends Component
 {
@@ -14,10 +15,227 @@ class LinkedinCampaignCreate extends Component
     use HasSequenceAndSafetyForm;
     use Toast;
 
+    public int $step = 1;
+
+    public bool $sequenceCustomized = false;
+
+    public string $appliedBlueprintSequenceKey = '';
+
     public function mount(): void
     {
         $this->timezone = (string) (config('laravel-crm.timezone', 'Africa/Johannesburg') ?: 'Africa/Johannesburg');
         $this->initDefaultSequenceSteps();
+    }
+
+    public function updatedSequenceSteps(): void
+    {
+        $this->sequenceCustomized = true;
+    }
+
+    public function addStep(string $action = 'follow_up'): void
+    {
+        $this->sequenceCustomized = true;
+        $nextNumber = count($this->sequence_steps) + 1;
+
+        if ($nextNumber === 1 && $action === 'follow_up') {
+            $action = match ($this->platform) {
+                LinkedinCampaign::PLATFORM_EMAIL => 'send_email',
+                LinkedinCampaign::PLATFORM_LINKEDIN => 'connect',
+                default => 'follow',
+            };
+        }
+
+        $defaultDelay = match ($action) {
+            'connect', 'follow', 'send_email' => $nextNumber === 1 ? 0 : 72,
+            'like_posts', 'comment' => $nextNumber === 1 ? 0 : 12,
+            'dm' => 4,
+            default => 72,
+        };
+
+        $this->sequence_steps[] = [
+            'step' => $nextNumber,
+            'action' => $action,
+            'delay_hours' => $defaultDelay,
+            'template_id' => null,
+            'subject' => '',
+            'body' => '',
+            'count' => $action === 'like_posts' ? 3 : null,
+            'tone' => null,
+            'prompt_hint' => null,
+        ];
+    }
+
+    public function removeStep(int $index): void
+    {
+        if (! isset($this->sequence_steps[$index])) {
+            return;
+        }
+
+        $this->sequenceCustomized = true;
+        unset($this->sequence_steps[$index]);
+        $this->reindexSequenceSteps();
+    }
+
+    public function moveStepUp(int $index): void
+    {
+        if ($index <= 0 || ! isset($this->sequence_steps[$index])) {
+            return;
+        }
+
+        $this->sequenceCustomized = true;
+        [$this->sequence_steps[$index - 1], $this->sequence_steps[$index]] = [
+            $this->sequence_steps[$index],
+            $this->sequence_steps[$index - 1],
+        ];
+        $this->reindexSequenceSteps();
+    }
+
+    public function moveStepDown(int $index): void
+    {
+        if (! isset($this->sequence_steps[$index]) || ! isset($this->sequence_steps[$index + 1])) {
+            return;
+        }
+
+        $this->sequenceCustomized = true;
+        [$this->sequence_steps[$index], $this->sequence_steps[$index + 1]] = [
+            $this->sequence_steps[$index + 1],
+            $this->sequence_steps[$index],
+        ];
+        $this->reindexSequenceSteps();
+    }
+
+    public function nextStep(): void
+    {
+        $this->validate($this->rulesForStep($this->step));
+
+        $previousStep = $this->step;
+        $this->step = min(4, $this->step + 1);
+
+        if ($previousStep === 2 && $this->step === 3) {
+            $blueprintKey = trim($this->asset_blueprint_key);
+            $signature = $blueprintKey.':'.$this->platform;
+            if ($blueprintKey !== '' && ! $this->sequenceCustomized && $this->appliedBlueprintSequenceKey !== $signature) {
+                $this->loadBlueprintStarterSequence(silent: true);
+            }
+        }
+    }
+
+    public function previousStep(): void
+    {
+        $this->step = max(1, $this->step - 1);
+    }
+
+    public function goToStep(int $targetStep): void
+    {
+        $target = max(1, min(4, $targetStep));
+        if ($target <= $this->step) {
+            $this->step = $target;
+
+            return;
+        }
+
+        while ($this->step < $target) {
+            $this->nextStep();
+        }
+    }
+
+    public function loadBlueprintStarterSequence(bool $silent = false): void
+    {
+        $blueprintKey = trim($this->asset_blueprint_key) !== ''
+            ? trim($this->asset_blueprint_key)
+            : OutreachAssetBlueprintRegistry::BLUEPRINT_CUSTOM;
+
+        $starter = OutreachAssetBlueprintRegistry::starterSequenceFor($blueprintKey, $this->platform);
+
+        $this->sequence_steps = array_values(array_map(static function (array $step, int $idx): array {
+            return [
+                'step' => $idx + 1,
+                'action' => (string) ($step['action'] ?? ($idx === 0 ? 'connect' : 'dm')),
+                'delay_hours' => (int) ($step['delay_hours'] ?? ($idx === 0 ? 0 : 24)),
+                'template_id' => ! empty($step['template_id']) ? (int) $step['template_id'] : null,
+                'subject' => (string) ($step['subject'] ?? ''),
+                'body' => (string) ($step['body'] ?? ''),
+                'count' => isset($step['count']) ? (int) $step['count'] : null,
+                'tone' => isset($step['tone']) ? (string) $step['tone'] : null,
+                'prompt_hint' => isset($step['prompt_hint']) ? (string) $step['prompt_hint'] : null,
+            ];
+        }, $starter, array_keys($starter)));
+
+        $this->appliedBlueprintSequenceKey = trim($this->asset_blueprint_key).':'.$this->platform;
+        $this->sequenceCustomized = false;
+
+        if (! $silent) {
+            $this->success('Loaded starter sequence for '.($this->asset_blueprint_key ?: 'custom').' ('.strtoupper($this->platform).').');
+        }
+    }
+
+    public function getDraftPreviewUrlProperty(): string
+    {
+        $query = array_filter([
+            'blueprint' => trim($this->asset_blueprint_key),
+            'preset' => trim($this->brand_kit_theme_preset),
+            'accent' => trim($this->brand_kit_accent_color),
+            'brand_name' => trim($this->brand_kit_brand_name),
+            'brand_subtitle' => trim($this->brand_kit_brand_subtitle),
+            'brand_email' => trim($this->brand_kit_brand_email),
+            'brand_footer_left' => trim($this->brand_kit_brand_footer_left),
+            'logo_url' => trim($this->brand_kit_logo_url),
+            'booking_url' => trim($this->reply_booking_url),
+            'modal_eyebrow' => trim($this->asset_modal_eyebrow),
+            'modal_hook' => trim($this->asset_modal_hook),
+            'modal_body' => trim($this->asset_modal_body),
+            'modal_cta' => trim($this->asset_modal_cta),
+            'modal_reassurance' => trim($this->asset_modal_reassurance),
+            'delay_seconds' => $this->asset_modal_delay_seconds !== null && $this->asset_modal_delay_seconds > 0
+                ? (string) (int) $this->asset_modal_delay_seconds
+                : '',
+        ], static fn (string $v): bool => $v !== '');
+
+        return route('laravel-crm.outreach.asset-preview.draft', $query);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    protected function rulesForStep(int $step): array
+    {
+        $all = $this->rules();
+
+        return match ($step) {
+            1 => array_intersect_key($all, array_flip([
+                'name',
+                'platform',
+                'account_key',
+                'email_account_id',
+                'rotation_enabled',
+                'brand_persona',
+                'community_url',
+                'status',
+            ])),
+            2 => array_intersect_key($all, array_flip([
+                'asset_blueprint_key',
+                'asset_target_business_label',
+                'asset_kpi_labels',
+                'asset_offer_angle',
+                'brand_kit_theme_preset',
+                'brand_kit_accent_color',
+                'brand_kit_brand_name',
+                'brand_kit_brand_subtitle',
+                'brand_kit_brand_footer_left',
+                'brand_kit_brand_email',
+                'brand_kit_logo_url',
+                'reply_booking_url',
+                'reply_knowledge_snippet',
+                'asset_modal_eyebrow',
+                'asset_modal_hook',
+                'asset_modal_body',
+                'asset_modal_cta',
+                'asset_modal_reassurance',
+                'asset_modal_delay_seconds',
+            ])),
+            3 => $this->sequenceValidationRules(),
+            default => $all,
+        };
     }
 
     protected function rules(): array
@@ -108,6 +326,7 @@ class LinkedinCampaignCreate extends Component
             'themePresetOptions' => $this->themePresetOptions(),
             'weekdays' => $this->weekdayOptions(),
             'timezones' => $this->timezoneOptions(),
+            'draftPreviewUrl' => $this->draftPreviewUrl,
         ]);
     }
 }

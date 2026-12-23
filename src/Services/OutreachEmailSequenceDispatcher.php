@@ -25,12 +25,14 @@ class OutreachEmailSequenceDispatcher
         private ?EmailWarmupGovernor $governor = null,
         private ?LinkedinMessageRenderer $renderer = null,
         private ?OutreachActivityService $activityService = null,
+        private ?OutreachAssetReadinessService $assetReadinessService = null,
     ) {
         $this->governor ??= app(EmailWarmupGovernor::class);
         $this->selector ??= app(EmailAccountSelectorService::class);
         $this->mailerService ??= app(EmailAccountMailerService::class);
         $this->renderer ??= app(LinkedinMessageRenderer::class);
         $this->activityService ??= app(OutreachActivityService::class);
+        $this->assetReadinessService ??= app(OutreachAssetReadinessService::class);
     }
 
     /**
@@ -154,6 +156,11 @@ class OutreachEmailSequenceDispatcher
             $this->advanceRecipient($campaign, $recipient, $stepIndex, $steps, $now, true);
 
             return 'skipped';
+        }
+
+        $assetReadiness = $this->assetReadinessService->ensureReadyOrDefer($recipient, $campaign, $step);
+        if (! $assetReadiness['ready']) {
+            return $assetReadiness['action'] === 'failed' ? 'failed' : 'deferred';
         }
 
         $variables = $this->renderer->extractVariables($recipient);

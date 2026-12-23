@@ -64,6 +64,45 @@
         <x-mary-stat title="Replied" :value="$campaign->replied_count" :description="$campaign->replyRate().'% reply rate'" icon="o-sparkles" class="border border-base-200" />
     </div>
 
+    {{-- Pre-Launch Sales Assets Readiness Bar --}}
+    <div class="mb-5 rounded-xl border border-base-300 bg-base-100 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-3">
+            <span class="text-sm font-semibold text-base-content">Sales Assets Readiness</span>
+            <div class="flex flex-wrap items-center gap-2 text-xs tabular-nums">
+                <span class="badge badge-success badge-sm text-white">Ready: {{ $assetReadiness['ready'] ?? 0 }}</span>
+                <span class="badge badge-info badge-sm text-white">Generating: {{ $assetReadiness['generating'] ?? 0 }}</span>
+                <span class="badge badge-error badge-sm text-white">Failed: {{ $assetReadiness['failed'] ?? 0 }}</span>
+                <span class="badge badge-ghost badge-sm">Missing: {{ $assetReadiness['missing'] ?? 0 }}</span>
+            </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+            <a
+                href="{{ route('laravel-crm.outreach.campaigns.asset-preview', $campaign) }}"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="btn btn-xs btn-ghost border border-base-300"
+            >
+                Preview Asset
+            </a>
+            @can('update', $campaign)
+                <x-mary-button
+                    label="Generate Missing Assets"
+                    wire:click="generateMissingAssets"
+                    icon="o-sparkles"
+                    class="btn-xs btn-outline"
+                    spinner="generateMissingAssets"
+                />
+                <x-mary-button
+                    label="Retry Failed Assets"
+                    wire:click="retryFailedAssets"
+                    icon="o-arrow-path"
+                    class="btn-xs btn-outline btn-error"
+                    spinner="retryFailedAssets"
+                />
+            @endcan
+        </div>
+    </div>
+
     {{-- Section Tabs --}}
     <div role="tablist" class="tabs tabs-boxed bg-base-200/70 p-1 mb-5 inline-flex flex-wrap gap-1">
         <button
