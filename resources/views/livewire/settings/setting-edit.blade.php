@@ -132,6 +132,75 @@
                             <x-crm-addresses :$addresses :$addressTypes :$countries />
                         </div>
                     </div>
+
+                    <div class="mt-6 grid gap-4 rounded-xl border border-base-300 bg-base-200/30 p-5">
+                        <div>
+                            <h3 class="text-sm font-semibold text-base-content">Workspace Brand Kit (Default Sales Asset Theme)</h3>
+                            <p class="text-xs text-base-content/70">Set your default brand identity, booking link, and visual theme for generated sales assets. All campaigns inherit this Brand Kit automatically unless overridden per campaign.</p>
+                        </div>
+                        <div class="grid md:grid-cols-3 gap-4">
+                            <x-mary-input
+                                wire:model="brandKitBrandName"
+                                label="Brand Name"
+                                placeholder="e.g. Acme Growth Studio"
+                            />
+                            <x-mary-input
+                                wire:model="brandKitBrandSubtitle"
+                                label="Brand Subtitle"
+                                placeholder="e.g. Executive Diagnostic Briefing"
+                            />
+                            <x-mary-input
+                                wire:model="brandKitBrandEmail"
+                                type="email"
+                                label="Brand Contact Email"
+                                placeholder="hello@yourdomain.com"
+                            />
+                        </div>
+                        <div class="grid md:grid-cols-3 gap-4">
+                            <x-mary-input
+                                wire:model="brandKitBrandFooterLeft"
+                                label="Footer Left Text"
+                                placeholder="yourdomain.com · Private Briefing"
+                            />
+                            <x-mary-input
+                                wire:model="brandKitBookingUrl"
+                                type="url"
+                                label="Default Booking URL"
+                                placeholder="https://cal.com/your-team/15min"
+                            />
+                            <x-mary-input
+                                wire:model="brandKitLogoUrl"
+                                type="url"
+                                label="Logo URL"
+                                placeholder="https://yourdomain.com/logo.png"
+                            />
+                        </div>
+                        <div class="grid md:grid-cols-2 gap-4 items-end">
+                            <x-mary-select
+                                wire:model="brandKitThemePreset"
+                                :options="$brandKitThemePresetOptions ?? []"
+                                label="Default Visual Theme Preset"
+                                hint="Obsidian, Paper, Clean SaaS, or Midnight"
+                            />
+                            <div class="flex items-end gap-3">
+                                <div class="flex-1">
+                                    <x-mary-input
+                                        wire:model.live="brandKitAccentColor"
+                                        label="Accent Color (Hex)"
+                                        placeholder="#b45309"
+                                        hint="Auto-clamped to >= 4.5:1 WCAG contrast"
+                                    />
+                                </div>
+                                <input
+                                    type="color"
+                                    aria-label="Accent color swatch"
+                                    value="{{ preg_match('/^#[0-9a-fA-F]{6}$/', (string) $brandKitAccentColor) ? $brandKitAccentColor : '#b45309' }}"
+                                    wire:model.live="brandKitAccentColor"
+                                    class="mb-6 h-10 w-10 shrink-0 cursor-pointer rounded border border-base-300 bg-transparent p-0.5"
+                                />
+                            </div>
+                        </div>
+                    </div>
                 </div>
             @endif
 

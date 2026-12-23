@@ -196,6 +196,7 @@ class McpController extends ApiController
                         'asset_modal_delay_seconds' => ['type' => 'integer'],
                         'priority' => ['type' => 'integer'],
                         'sequence_steps' => ['type' => 'array', 'items' => ['type' => 'object']],
+                        'include_sequence' => ['type' => 'boolean', 'description' => 'When true with blueprint_key (and sequence_steps omitted), populates a blueprint-matched starter sequence referencing {{asset_url}}. Defaults to false.'],
                         'dry_run' => ['type' => 'boolean'],
                     ],
                 ],

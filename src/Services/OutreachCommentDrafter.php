@@ -121,6 +121,12 @@ class OutreachCommentDrafter implements OutreachCommentDrafterInterface
                 .'that directly acknowledges the post topic with appropriate tone (respectful on memorial/community posts, upbeat on promotional or fun posts).';
         }
 
+        if ($platform === 'hackernews') {
+            return 'You are a pragmatic engineer commenting on Hacker News. '
+                .'Write a concise, non-salesy, first-hand technical comment (strictly <= 280 characters, no hype, no hashtags, no emojis, no pitch, no links) '
+                .'that adds a concrete architectural, operational, or measurement insight directly relevant to the thread.';
+        }
+
         if ($persona === LinkedinCampaign::PERSONA_DUBSTRATA) {
             return 'You are a senior quantitative researcher and market-microstructure engineer at Dubstrata. '
                 .'Write a single concise, non-salesy, high-signal technical comment (strictly <= 280 characters, no hashtags, no emojis, no pitch, no links) '
@@ -176,6 +182,12 @@ class OutreachCommentDrafter implements OutreachCommentDrafterInterface
         }
 
         $topic = $this->extractTopicPhrase($postText);
+
+        if (($leadContext['platform'] ?? '') === 'hackernews') {
+            return $topic !== ''
+                ? "Interesting trade-off on {$topic}. In practice, making failure modes observable and idempotent up front usually saves far more time than optimizing the happy path."
+                : 'Interesting trade-off. Making failure modes observable and idempotent up front usually saves far more time in production than optimizing the happy path.';
+        }
 
         if ($persona === LinkedinCampaign::PERSONA_DUBSTRATA) {
             return $topic !== ''

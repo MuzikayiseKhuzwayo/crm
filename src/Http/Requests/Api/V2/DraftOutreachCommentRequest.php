@@ -17,7 +17,7 @@ class DraftOutreachCommentRequest extends FormRequest
     {
         return [
             'recipient_external_id' => ['required', 'string', 'max:255'],
-            'platform' => ['nullable', 'string', Rule::in(LinkedinCampaign::PLATFORMS)],
+            'platform' => ['nullable', 'string', Rule::in(array_merge(LinkedinCampaign::PLATFORMS, ['hackernews']))],
             'post_text' => ['required', 'string', 'max:5000'],
             'post_author' => ['nullable', 'string', 'max:255'],
             'post_url' => ['nullable', 'string', 'max:1000'],

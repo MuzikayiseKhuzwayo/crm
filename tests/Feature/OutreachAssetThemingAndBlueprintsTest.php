@@ -1,12 +1,16 @@
 <?php
 
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
+use Livewire\Livewire;
 use Ramsey\Uuid\Uuid;
+use VentureDrake\LaravelCrm\Livewire\Settings\SettingEdit;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\LeadStatus;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\Organization;
 use VentureDrake\LaravelCrm\Models\OutreachAsset;
+use VentureDrake\LaravelCrm\Models\Setting;
 use VentureDrake\LaravelCrm\Models\WorkspaceProfile;
 use VentureDrake\LaravelCrm\Services\OutreachAssetBlueprintRegistry;
 use VentureDrake\LaravelCrm\Services\OutreachAssetGeneratorService;
@@ -225,6 +229,11 @@ test('live campaign sample preview route renders unsaved themed Skool asset with
 
     $response->assertOk()
         ->assertSee('Live Sample Preview')
+        ->assertSee('Preview Popup Modal')
+        ->assertSee('id="preview-popup-modal-btn"', false)
+        ->assertSee("openModal('preview_button')", false)
+        ->assertSee('if (isPreview || !eventsUrl) return;', false)
+        ->assertSee("triggerAutoModal('exit_intent')", false)
         ->assertSee('data-theme-preset="clean-saas"', false)
         ->assertSee('--bg: #f8fafc;', false)
         ->assertSee('GuildOps Advisory')
@@ -235,6 +244,77 @@ test('live campaign sample preview route renders unsaved themed Skool asset with
         ->assertDontSee('Techfusion Automata')
         ->assertDontSee('techfusion-ventures.xyz');
 
+    // Modal timer must NOT be suppressed by an `if (!isPreview)` guard around setTimeout
+    $html = $response->getContent();
+    expect($html)->not->toMatch('/if\s*\(\s*!isPreview\s*\)\s*\{\s*try\s*\{\s*if\s*\(\s*!sessionStorage\.getItem\(storageKey\)/s');
+
     // Preview must not persist a fake asset row in the database
     expect(OutreachAsset::count())->toBe($beforeCount);
+});
+
+test('workspace brand kit settings UI saves and loads via WorkspaceProfile and is inherited by campaigns without overrides', function () {
+    $this->actingAsUser(['crm_access' => 1]);
+    Gate::before(fn () => true);
+
+    Setting::query()->delete();
+    Setting::create(['name' => 'team', 'value' => 'Studio North']);
+    app('laravel-crm.settings')->forgetCache();
+
+    Livewire::test(SettingEdit::class)
+        ->assertSee('Workspace Brand Kit (Default Sales Asset Theme)')
+        ->assertSee('All campaigns inherit this Brand Kit automatically unless overridden per campaign.')
+        ->set('organizationName', 'Studio North')
+        ->set('timezone', 'UTC')
+        ->set('dateFormat', 'M j, Y')
+        ->set('timeFormat', 'H:i')
+        ->set('brandKitBrandName', 'Studio North Advisory')
+        ->set('brandKitBrandSubtitle', 'Retention & Growth Diagnostics')
+        ->set('brandKitBrandEmail', 'ops@studionorth.co')
+        ->set('brandKitBrandFooterLeft', 'studionorth.co · Private Briefing')
+        ->set('brandKitBookingUrl', 'https://cal.com/studionorth/15min')
+        ->set('brandKitLogoUrl', 'https://studionorth.co/logo.png')
+        ->set('brandKitThemePreset', OutreachAssetThemeResolver::PRESET_PAPER)
+        ->set('brandKitAccentColor', '#b45309')
+        ->call('save')
+        ->assertHasNoErrors();
+
+    $profile = WorkspaceProfile::forCurrentWorkspace()->fresh();
+    $kit = $profile->getOutreachBrandKit();
+
+    expect($kit['brand_name'])->toBe('Studio North Advisory')
+        ->and($kit['brand_subtitle'])->toBe('Retention & Growth Diagnostics')
+        ->and($kit['brand_email'])->toBe('ops@studionorth.co')
+        ->and($kit['brand_footer_left'])->toBe('studionorth.co · Private Briefing')
+        ->and($kit['booking_url'])->toBe('https://cal.com/studionorth/15min')
+        ->and($kit['logo_url'])->toBe('https://studionorth.co/logo.png')
+        ->and($kit['theme_preset'])->toBe(OutreachAssetThemeResolver::PRESET_PAPER)
+        ->and($kit['accent_color'])->toBe('#b45309');
+
+    // Re-mounting SettingEdit reloads the persisted Workspace Brand Kit values
+    Livewire::test(SettingEdit::class)
+        ->assertSet('brandKitBrandName', 'Studio North Advisory')
+        ->assertSet('brandKitBrandSubtitle', 'Retention & Growth Diagnostics')
+        ->assertSet('brandKitBrandEmail', 'ops@studionorth.co')
+        ->assertSet('brandKitBrandFooterLeft', 'studionorth.co · Private Briefing')
+        ->assertSet('brandKitBookingUrl', 'https://cal.com/studionorth/15min')
+        ->assertSet('brandKitLogoUrl', 'https://studionorth.co/logo.png')
+        ->assertSet('brandKitThemePreset', OutreachAssetThemeResolver::PRESET_PAPER)
+        ->assertSet('brandKitAccentColor', '#b45309');
+
+    // A campaign with no brand_kit_json overrides inherits the Workspace Brand Kit
+    $campaign = LinkedinCampaign::create([
+        'external_id' => Uuid::uuid4()->toString(),
+        'team_id' => $profile->team_id,
+        'name' => 'Inherited Brand Kit Campaign',
+        'platform' => LinkedinCampaign::PLATFORM_SKOOL,
+    ]);
+
+    $resolved = (new OutreachAssetThemeResolver)->resolve($campaign);
+    expect($resolved['brand_name'])->toBe('Studio North Advisory')
+        ->and($resolved['brand_subtitle'])->toBe('Retention & Growth Diagnostics')
+        ->and($resolved['brand_email'])->toBe('ops@studionorth.co')
+        ->and($resolved['brand_footer_left'])->toBe('studionorth.co · Private Briefing')
+        ->and($resolved['booking_url'])->toBe('https://cal.com/studionorth/15min')
+        ->and($resolved['logo_url'])->toBe('https://studionorth.co/logo.png')
+        ->and($resolved['preset'])->toBe(OutreachAssetThemeResolver::PRESET_PAPER);
 });

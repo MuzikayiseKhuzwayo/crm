@@ -59,6 +59,7 @@ class SetupOutreachCampaignRequest extends FormRequest
             'active_end_hour' => ['sometimes', 'integer', 'min:1', 'max:24'],
             'timezone' => ['sometimes', 'string', 'max:100'],
             'sequence_steps' => ['sometimes', 'array'],
+            'include_sequence' => ['sometimes', 'boolean'],
             'dry_run' => ['sometimes', 'boolean'],
         ];
     }

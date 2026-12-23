@@ -329,4 +329,414 @@ class OutreachAssetBlueprintRegistry
 
         return $resolved;
     }
+
+    /**
+     * Build a concise, blueprint- and platform-matched starter sequence referencing {{asset_url}}
+     * (matching the lean p0_diagnostic blueprint rather than legacy 7-phase links).
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public static function starterSequenceFor(string $blueprintKey, string $platform): array
+    {
+        $cleanBlueprint = strtolower(trim($blueprintKey));
+        if (! array_key_exists($cleanBlueprint, self::all())) {
+            $cleanBlueprint = self::BLUEPRINT_CUSTOM;
+        }
+
+        $cleanPlatform = strtolower(trim($platform));
+
+        return match ($cleanBlueprint) {
+            self::BLUEPRINT_SKOOL_COMMUNITY_OWNER => self::skoolOwnerSequenceFor($cleanPlatform),
+            self::BLUEPRINT_B2B_DIAGNOSTIC => self::b2bDiagnosticSequenceFor($cleanPlatform),
+            self::BLUEPRINT_SAAS_GROWTH_AUDIT => self::saasGrowthSequenceFor($cleanPlatform),
+            default => self::customSequenceFor($cleanPlatform),
+        };
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    protected static function skoolOwnerSequenceFor(string $platform): array
+    {
+        return match ($platform) {
+            LinkedinCampaign::PLATFORM_EMAIL => [
+                [
+                    'step' => 1,
+                    'action' => 'send_email',
+                    'delay_hours' => 0,
+                    'template_id' => null,
+                    'subject' => 'Quick member activation & churn audit for {{company}}',
+                    'body' => "Hi {{first_name}},\n\nI put together a short 1-page Skool member activation & retention diagnostic for {{company}} covering first-48-hour onboarding, free-to-paid classroom conversion, and 14-day churn-risk triggers:\n\n{{asset_url}}\n\nNo pitch deck — figured the retention checklist would be useful either way. Worth a 10-minute look this week?",
+                ],
+                [
+                    'step' => 2,
+                    'action' => 'send_email',
+                    'delay_hours' => 72,
+                    'template_id' => null,
+                    'subject' => 'Re: Quick member activation & churn audit for {{company}}',
+                    'body' => "Hi {{first_name}},\n\nBumping this up in case the {{company}} Skool diagnostic got buried: {{asset_url}}\n\nThe biggest lever we keep seeing for community owners is pairing a Day-0 welcome DM with leaderboard level-up prompts so free members actually hit their first win before upgrading. Open to walking through your flow for 15 minutes?",
+                ],
+                [
+                    'step' => 3,
+                    'action' => 'send_email',
+                    'delay_hours' => 144,
+                    'template_id' => null,
+                    'subject' => 'Should I close the loop on {{company}}?',
+                    'body' => "Hi {{first_name}},\n\nLast note from me — the {{company}} Skool activation & churn-prevention breakdown will stay live here if you want to share it with your team later: {{asset_url}}\n\nIf improving free-to-paid conversion or trimming monthly churn is on your radar this quarter, reply here and I'll send a couple times.",
+                ],
+            ],
+            LinkedinCampaign::PLATFORM_INSTAGRAM => [
+                [
+                    'step' => 1,
+                    'action' => 'follow',
+                    'delay_hours' => 0,
+                    'template_id' => null,
+                    'body' => '',
+                ],
+                [
+                    'step' => 2,
+                    'action' => 'dm',
+                    'delay_hours' => 24,
+                    'template_id' => null,
+                    'body' => 'Hey {{first_name}} — saw your Skool community {{company}} and mapped out a quick 1-page breakdown on member activation, free-to-paid classroom conversion, and churn prevention: {{asset_url}} — figured it might be useful.',
+                ],
+                [
+                    'step' => 3,
+                    'action' => 'follow_up',
+                    'delay_hours' => 72,
+                    'template_id' => null,
+                    'body' => 'Hey {{first_name}}, did you get a chance to glance at the {{company}} Skool retention notes? Happy to share the exact Day-0 welcome DM + 14-day churn-check loop we use if helpful.',
+                ],
+            ],
+            LinkedinCampaign::PLATFORM_SKOOL => [
+                [
+                    'step' => 1,
+                    'action' => 'dm',
+                    'delay_hours' => 0,
+                    'template_id' => null,
+                    'body' => 'Hey {{first_name}} — put together a quick 1-page Skool member activation, free-to-paid conversion, and churn-prevention audit for {{company}}: {{asset_url}} — curious which of the 3 leaks feels closest to what you are seeing right now?',
+                ],
+                [
+                    'step' => 2,
+                    'action' => 'follow_up',
+                    'delay_hours' => 72,
+                    'template_id' => null,
+                    'body' => 'Hey {{first_name}} — bumping the {{company}} retention audit in case chat buried it: {{asset_url}} — happy to walk through the Day-0 onboarding DM and 14-day inactivity check-in flow on a quick 15-min screen share.',
+                ],
+                [
+                    'step' => 3,
+                    'action' => 'follow_up',
+                    'delay_hours' => 168,
+                    'template_id' => null,
+                    'body' => 'Last ping {{first_name}} — keeping the {{company}} Skool retention checklist live at {{asset_url}} whenever you want it. Ping me if member activation or monthly churn becomes a priority.',
+                ],
+            ],
+            default => [
+                [
+                    'step' => 1,
+                    'action' => 'connect',
+                    'delay_hours' => 0,
+                    'template_id' => null,
+                    'body' => 'Hi {{first_name}}, {{personalized_opener}} — love what you are building with {{company}}. Would love to connect.',
+                ],
+                [
+                    'step' => 2,
+                    'action' => 'dm',
+                    'delay_hours' => 4,
+                    'template_id' => null,
+                    'body' => 'Thanks for connecting, {{first_name}}. I put together a concise 1-page Skool member activation, free-to-paid conversion, and churn-prevention audit for {{company}}: {{asset_url}} — curious which part is the biggest bottleneck right now?',
+                ],
+                [
+                    'step' => 3,
+                    'action' => 'follow_up',
+                    'delay_hours' => 72,
+                    'template_id' => null,
+                    'body' => 'Quick bump {{first_name}} — the {{company}} Skool retention notes are here: {{asset_url}}. Happy to spend 15 mins mapping your welcome DM + churn-prevention loop live if useful.',
+                ],
+            ],
+        };
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    protected static function b2bDiagnosticSequenceFor(string $platform): array
+    {
+        return match ($platform) {
+            LinkedinCampaign::PLATFORM_EMAIL => [
+                [
+                    'step' => 1,
+                    'action' => 'send_email',
+                    'delay_hours' => 0,
+                    'template_id' => null,
+                    'subject' => 'Quick speed-to-lead & pipeline diagnostic for {{company}}',
+                    'body' => "Hi {{first_name}},\n\nI put together a 1-page outbound & speed-to-lead diagnostic for {{company}} covering inbound triage SLA, deliverability hygiene, and unbooked lead recovery:\n\n{{asset_url}}\n\nNo pitch deck — feel free to keep the fix order either way. Worth a 15-minute walkthrough?",
+                ],
+                [
+                    'step' => 2,
+                    'action' => 'send_email',
+                    'delay_hours' => 72,
+                    'template_id' => null,
+                    'subject' => 'Re: Quick speed-to-lead & pipeline diagnostic for {{company}}',
+                    'body' => "Hi {{first_name}},\n\nBumping the {{company}} pipeline diagnostic in case it slipped past: {{asset_url}}\n\nHappy to inspect the top 2 live leaks together on a quick screen share and leave you with the exact implementation sequence.",
+                ],
+                [
+                    'step' => 3,
+                    'action' => 'send_email',
+                    'delay_hours' => 144,
+                    'template_id' => null,
+                    'subject' => 'Leaving the {{company}} diagnostic live',
+                    'body' => "Hi {{first_name}},\n\nLast note from me — the {{company}} briefing stays live at {{asset_url}} whenever speed-to-lead or follow-up recovery moves up the priority list.",
+                ],
+            ],
+            LinkedinCampaign::PLATFORM_INSTAGRAM => [
+                [
+                    'step' => 1,
+                    'action' => 'follow',
+                    'delay_hours' => 0,
+                    'template_id' => null,
+                    'body' => '',
+                ],
+                [
+                    'step' => 2,
+                    'action' => 'dm',
+                    'delay_hours' => 24,
+                    'template_id' => null,
+                    'body' => 'Hey {{first_name}} — put together a quick 1-page speed-to-lead & follow-up recovery diagnostic for {{company}}: {{asset_url}} — figured it might be useful.',
+                ],
+                [
+                    'step' => 3,
+                    'action' => 'follow_up',
+                    'delay_hours' => 72,
+                    'template_id' => null,
+                    'body' => 'Hey {{first_name}}, did you get a chance to check the {{company}} diagnostic? Happy to walk through the top 2 pipeline fixes in 15 mins if helpful.',
+                ],
+            ],
+            LinkedinCampaign::PLATFORM_SKOOL => [
+                [
+                    'step' => 1,
+                    'action' => 'dm',
+                    'delay_hours' => 0,
+                    'template_id' => null,
+                    'body' => 'Hey {{first_name}} — mapped out a 1-page speed-to-lead & follow-up diagnostic for {{company}}: {{asset_url}} — curious which leak is costing the most deals right now?',
+                ],
+                [
+                    'step' => 2,
+                    'action' => 'follow_up',
+                    'delay_hours' => 72,
+                    'template_id' => null,
+                    'body' => 'Quick bump {{first_name}} — keeping the {{company}} pipeline notes live here: {{asset_url}}. Open to a 15-min walkthrough this week?',
+                ],
+            ],
+            default => [
+                [
+                    'step' => 1,
+                    'action' => 'connect',
+                    'delay_hours' => 0,
+                    'template_id' => null,
+                    'body' => 'Hi {{first_name}}, {{personalized_opener}} — would love to connect.',
+                ],
+                [
+                    'step' => 2,
+                    'action' => 'dm',
+                    'delay_hours' => 4,
+                    'template_id' => null,
+                    'body' => 'Thanks for connecting, {{first_name}}. I built a concise 1-page speed-to-lead and follow-up recovery diagnostic for {{company}}: {{asset_url}} — curious how you are handling unbooked inbound leads right now?',
+                ],
+                [
+                    'step' => 3,
+                    'action' => 'follow_up',
+                    'delay_hours' => 72,
+                    'template_id' => null,
+                    'body' => 'Bumping this up, {{first_name}} — the {{company}} diagnostic is at {{asset_url}}. Happy to walk through the top 2 fixes in 15 mins if useful.',
+                ],
+            ],
+        };
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    protected static function saasGrowthSequenceFor(string $platform): array
+    {
+        return match ($platform) {
+            LinkedinCampaign::PLATFORM_EMAIL => [
+                [
+                    'step' => 1,
+                    'action' => 'send_email',
+                    'delay_hours' => 0,
+                    'template_id' => null,
+                    'subject' => 'Signup-to-demo conversion audit for {{company}}',
+                    'body' => "Hi {{first_name}},\n\nI put together a 1-page SaaS conversion diagnostic for {{company}} focused on signup-to-demo handoff, Day-7 trial activation, and demo no-show recovery:\n\n{{asset_url}}\n\nNo pitch deck — keep the teardown either way. Worth a 15-minute screen share this week?",
+                ],
+                [
+                    'step' => 2,
+                    'action' => 'send_email',
+                    'delay_hours' => 72,
+                    'template_id' => null,
+                    'subject' => 'Re: Signup-to-demo conversion audit for {{company}}',
+                    'body' => "Hi {{first_name}},\n\nQuick bump on the {{company}} demo conversion teardown: {{asset_url}}\n\nHappy to review your signup-to-calendar routing and pre-call warmup live in 15 minutes.",
+                ],
+                [
+                    'step' => 3,
+                    'action' => 'send_email',
+                    'delay_hours' => 144,
+                    'template_id' => null,
+                    'subject' => 'Keeping the {{company}} teardown live',
+                    'body' => "Hi {{first_name}},\n\nLast ping — the {{company}} SaaS conversion audit stays live at {{asset_url}} if trial activation or demo show-up rate comes up this quarter.",
+                ],
+            ],
+            LinkedinCampaign::PLATFORM_INSTAGRAM => [
+                [
+                    'step' => 1,
+                    'action' => 'follow',
+                    'delay_hours' => 0,
+                    'template_id' => null,
+                    'body' => '',
+                ],
+                [
+                    'step' => 2,
+                    'action' => 'dm',
+                    'delay_hours' => 24,
+                    'template_id' => null,
+                    'body' => 'Hey {{first_name}} — put together a quick 1-page signup-to-demo & trial activation audit for {{company}}: {{asset_url}} — figured it might be helpful.',
+                ],
+                [
+                    'step' => 3,
+                    'action' => 'follow_up',
+                    'delay_hours' => 72,
+                    'template_id' => null,
+                    'body' => 'Hey {{first_name}}, did you get a look at the {{company}} conversion teardown? Happy to share the pre-call warmup loop we use to cut demo no-shows.',
+                ],
+            ],
+            LinkedinCampaign::PLATFORM_SKOOL => [
+                [
+                    'step' => 1,
+                    'action' => 'dm',
+                    'delay_hours' => 0,
+                    'template_id' => null,
+                    'body' => 'Hey {{first_name}} — built a 1-page signup-to-demo & trial activation audit for {{company}}: {{asset_url}} — curious where most trial signups drop off right now?',
+                ],
+                [
+                    'step' => 2,
+                    'action' => 'follow_up',
+                    'delay_hours' => 72,
+                    'template_id' => null,
+                    'body' => 'Quick bump {{first_name}} — {{company}} conversion teardown is live at {{asset_url}}. Open to a 15-min review?',
+                ],
+            ],
+            default => [
+                [
+                    'step' => 1,
+                    'action' => 'connect',
+                    'delay_hours' => 0,
+                    'template_id' => null,
+                    'body' => 'Hi {{first_name}}, {{personalized_opener}} — following what you are shipping at {{company}}. Would love to connect.',
+                ],
+                [
+                    'step' => 2,
+                    'action' => 'dm',
+                    'delay_hours' => 4,
+                    'template_id' => null,
+                    'body' => 'Thanks for connecting, {{first_name}}. I put together a quick 1-page signup-to-demo & trial activation teardown for {{company}}: {{asset_url}} — curious how your demo show-up rate has been trending?',
+                ],
+                [
+                    'step' => 3,
+                    'action' => 'follow_up',
+                    'delay_hours' => 72,
+                    'template_id' => null,
+                    'body' => 'Quick bump {{first_name}} — the {{company}} conversion notes are here: {{asset_url}}. Happy to spend 15 mins reviewing your demo handoff live if useful.',
+                ],
+            ],
+        };
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    protected static function customSequenceFor(string $platform): array
+    {
+        return match ($platform) {
+            LinkedinCampaign::PLATFORM_EMAIL => [
+                [
+                    'step' => 1,
+                    'action' => 'send_email',
+                    'delay_hours' => 0,
+                    'template_id' => null,
+                    'subject' => 'Quick diagnostic briefing for {{company}}',
+                    'body' => "Hi {{first_name}},\n\nI put together a concise 1-page diagnostic briefing for {{company}}:\n\n{{asset_url}}\n\nNo pitch deck — keep the notes either way. Worth a 15-minute walkthrough this week?",
+                ],
+                [
+                    'step' => 2,
+                    'action' => 'send_email',
+                    'delay_hours' => 72,
+                    'template_id' => null,
+                    'subject' => 'Re: Quick diagnostic briefing for {{company}}',
+                    'body' => "Hi {{first_name}},\n\nBumping the {{company}} briefing in case it got buried: {{asset_url}}\n\nHappy to walk through the highest-leverage fix order in 15 minutes.",
+                ],
+            ],
+            LinkedinCampaign::PLATFORM_INSTAGRAM => [
+                [
+                    'step' => 1,
+                    'action' => 'follow',
+                    'delay_hours' => 0,
+                    'template_id' => null,
+                    'body' => '',
+                ],
+                [
+                    'step' => 2,
+                    'action' => 'dm',
+                    'delay_hours' => 24,
+                    'template_id' => null,
+                    'body' => 'Hey {{first_name}} — put together a quick 1-page diagnostic briefing for {{company}}: {{asset_url}} — figured it might be useful.',
+                ],
+                [
+                    'step' => 3,
+                    'action' => 'follow_up',
+                    'delay_hours' => 72,
+                    'template_id' => null,
+                    'body' => 'Quick bump {{first_name}} — did you get a chance to check the {{company}} briefing? Happy to walk through it live if helpful.',
+                ],
+            ],
+            LinkedinCampaign::PLATFORM_SKOOL => [
+                [
+                    'step' => 1,
+                    'action' => 'dm',
+                    'delay_hours' => 0,
+                    'template_id' => null,
+                    'body' => 'Hey {{first_name}} — put together a concise 1-page diagnostic briefing for {{company}}: {{asset_url}} — curious what stands out most?',
+                ],
+                [
+                    'step' => 2,
+                    'action' => 'follow_up',
+                    'delay_hours' => 72,
+                    'template_id' => null,
+                    'body' => 'Quick bump {{first_name}} — keeping the {{company}} briefing live at {{asset_url}} if you want to review it together.',
+                ],
+            ],
+            default => [
+                [
+                    'step' => 1,
+                    'action' => 'connect',
+                    'delay_hours' => 0,
+                    'template_id' => null,
+                    'body' => 'Hi {{first_name}}, {{personalized_opener}} — would love to connect.',
+                ],
+                [
+                    'step' => 2,
+                    'action' => 'dm',
+                    'delay_hours' => 4,
+                    'template_id' => null,
+                    'body' => 'Thanks for connecting, {{first_name}}. I put together a quick 1-page diagnostic briefing for {{company}}: {{asset_url}} — curious what you think?',
+                ],
+                [
+                    'step' => 3,
+                    'action' => 'follow_up',
+                    'delay_hours' => 72,
+                    'template_id' => null,
+                    'body' => 'Quick bump {{first_name}} — the {{company}} briefing is here: {{asset_url}}. Happy to spend 15 mins walking through it live if useful.',
+                ],
+            ],
+        };
+    }
 }

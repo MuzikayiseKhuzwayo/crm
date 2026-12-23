@@ -294,6 +294,16 @@ test('/crm/api/v2/outreach/draft-comment uses mocked LLM provider and falls back
     ], $headers)
         ->assertOk()
         ->assertJsonPath('data.draft_text', $liveDraft);
+
+    // 4. Hacker News platform is accepted for Alchemy Companion HN comment drafting
+    $this->postJson('/crm/api/v2/outreach/comments/draft', [
+        'recipient_external_id' => $recipient->external_id,
+        'platform' => 'hackernews',
+        'post_text' => 'Show HN: Deterministic retry queues for multi-tenant webhook pipelines.',
+        'post_url' => 'https://news.ycombinator.com/item?id=12345678',
+    ], $headers)
+        ->assertOk()
+        ->assertJsonPath('data.draft_text', $liveDraft);
 });
 
 test('account_key aliases (techfusion -> techfusion_automata), wildcard all, and available_account_keys discovery work on status and claim', function () {

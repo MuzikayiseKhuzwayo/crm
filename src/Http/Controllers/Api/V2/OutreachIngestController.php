@@ -362,6 +362,17 @@ class OutreachIngestController extends ApiController
             }
         }
 
+        $includeSequence = (bool) ($validated['include_sequence'] ?? false);
+        if ($includeSequence && $blueprintKey !== null && ! array_key_exists('sequence_steps', $validated)) {
+            $starterSequence = OutreachAssetBlueprintRegistry::starterSequenceFor(
+                $blueprintKey,
+                $model->effectivePlatform()
+            );
+            if ($starterSequence !== []) {
+                $updates['sequence_steps'] = $starterSequence;
+            }
+        }
+
         if (array_key_exists('name', $updates) && is_string($updates['name'])) {
             $updates['name'] = trim($updates['name']);
         }

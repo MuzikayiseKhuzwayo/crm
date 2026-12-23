@@ -393,3 +393,79 @@ it('exposes and executes alchemy_setup_campaign and alchemy_reset_campaign via H
         ->assertJsonPath('result.structuredContent.scope', 'config')
         ->assertJsonPath('result.structuredContent.data.reply_booking_url', null);
 });
+
+it('populates blueprint-matched starter sequence on setup only when include_sequence is true', function () {
+    $existingSteps = [
+        [
+            'step' => 1,
+            'action' => 'dm',
+            'delay_hours' => 0,
+            'template_id' => null,
+            'body' => 'Custom existing step that must not be overwritten by default.',
+        ],
+    ];
+
+    $campaign = LinkedinCampaign::create([
+        'name' => 'Skool Owners Sequence Test',
+        'platform' => LinkedinCampaign::PLATFORM_SKOOL,
+        'status' => LinkedinCampaign::STATUS_DRAFT,
+        'sequence_steps' => $existingSteps,
+        'user_owner_id' => $this->user->id,
+        'user_created_id' => $this->user->id,
+    ]);
+
+    // 1. Default (include_sequence: false) leaves existing sequence_steps untouched
+    $this->withToken($this->defaultToken)
+        ->postJson("/crm/api/v2/outreach/campaigns/{$campaign->external_id}/setup", [
+            'blueprint_key' => 'skool_community_owner',
+            'include_sequence' => false,
+        ])
+        ->assertOk();
+
+    expect($campaign->fresh()->sequence_steps)->toBe($existingSteps);
+
+    // 2. dry_run: true + include_sequence: true previews sequence_steps in changes diff without persisting
+    $dryRes = $this->withToken($this->defaultToken)
+        ->postJson("/crm/api/v2/outreach/campaigns/{$campaign->external_id}/setup", [
+            'blueprint_key' => 'skool_community_owner',
+            'include_sequence' => true,
+            'dry_run' => true,
+        ])
+        ->assertOk()
+        ->assertJsonPath('dry_run', true);
+
+    expect($dryRes->json('changes'))->toHaveKey('sequence_steps');
+    $previewSteps = $dryRes->json('preview_campaign.sequence_steps');
+    expect($previewSteps)->toBeArray()->not->toBeEmpty()
+        ->and(json_encode($previewSteps))->toContain('{{asset_url}}')
+        ->and(json_encode($previewSteps))->toContain('activation')
+        ->and(json_encode($previewSteps))->not->toContain('{{phase_1_url}}');
+
+    // Database still untouched after dry_run
+    expect($campaign->fresh()->sequence_steps)->toBe($existingSteps);
+
+    // 3. Live apply with include_sequence: true persists the lean Skool starter sequence
+    $liveRes = $this->withToken($this->defaultToken)
+        ->postJson("/crm/api/v2/outreach/campaigns/{$campaign->external_id}/setup", [
+            'blueprint_key' => 'skool_community_owner',
+            'include_sequence' => true,
+        ])
+        ->assertOk();
+
+    $savedSteps = $campaign->fresh()->sequence_steps;
+    expect($savedSteps)->toBeArray()->toHaveCount(3)
+        ->and($savedSteps[0]['action'])->toBe('dm')
+        ->and($savedSteps[0]['body'])->toContain('{{asset_url}}')
+        ->and(strtolower($savedSteps[0]['body']))->toContain('churn')
+        ->and($liveRes->json('changes'))->toHaveKey('sequence_steps');
+
+    // 4. Verify starterSequenceFor covers all blueprints and core platforms with {{asset_url}}
+    foreach (['skool_community_owner', 'b2b_diagnostic', 'saas_growth_audit'] as $bp) {
+        foreach (['linkedin', 'email', 'instagram', 'skool'] as $platform) {
+            $steps = \VentureDrake\LaravelCrm\Services\OutreachAssetBlueprintRegistry::starterSequenceFor($bp, $platform);
+            expect($steps)->toBeArray()->not->toBeEmpty()
+                ->and(json_encode($steps))->toContain('{{asset_url}}')
+                ->and(json_encode($steps))->not->toContain('{{phase_1_url}}');
+        }
+    }
+});

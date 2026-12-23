@@ -4,6 +4,7 @@ namespace VentureDrake\LaravelCrm\Livewire\Settings;
 
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Url;
@@ -17,6 +18,8 @@ use VentureDrake\LaravelCrm\Models\AddressType;
 use VentureDrake\LaravelCrm\Models\Email;
 use VentureDrake\LaravelCrm\Models\Phone;
 use VentureDrake\LaravelCrm\Models\Setting;
+use VentureDrake\LaravelCrm\Models\WorkspaceProfile;
+use VentureDrake\LaravelCrm\Services\OutreachAssetThemeResolver;
 use VentureDrake\LaravelCrm\Support\Modules;
 use VentureDrake\LaravelCrm\Support\PdfContactDetails;
 
@@ -67,6 +70,9 @@ class SettingEdit extends Component
             'currency', 'timezone', 'dateFormat', 'timeFormat', 'taxName', 'taxRate',
             'pdfContactDetails', 'showRelatedActivity', 'dynamicProducts',
             'phones', 'emails', 'addresses',
+            'brandKitBrandName', 'brandKitBrandSubtitle', 'brandKitBrandEmail',
+            'brandKitBrandFooterLeft', 'brandKitBookingUrl', 'brandKitLogoUrl',
+            'brandKitThemePreset', 'brandKitAccentColor',
         ],
         'leads' => ['leadPrefix'],
         'deals' => ['dealPrefix'],
@@ -186,6 +192,22 @@ class SettingEdit extends Component
 
     public array $addresses = [];
 
+    public string $brandKitBrandName = '';
+
+    public string $brandKitBrandSubtitle = '';
+
+    public string $brandKitBrandEmail = '';
+
+    public string $brandKitBrandFooterLeft = '';
+
+    public string $brandKitBookingUrl = '';
+
+    public string $brandKitLogoUrl = '';
+
+    public string $brandKitThemePreset = '';
+
+    public string $brandKitAccentColor = '';
+
     protected function rules()
     {
         return [
@@ -197,6 +219,14 @@ class SettingEdit extends Component
             'dateFormat' => 'required',
             'timeFormat' => 'required',
             'logoFile' => 'nullable|image|max:1024',
+            'brandKitBrandName' => 'nullable|string|max:120',
+            'brandKitBrandSubtitle' => 'nullable|string|max:160',
+            'brandKitBrandEmail' => 'nullable|email|max:160',
+            'brandKitBrandFooterLeft' => 'nullable|string|max:160',
+            'brandKitBookingUrl' => 'nullable|url|max:500',
+            'brandKitLogoUrl' => 'nullable|url|max:500',
+            'brandKitThemePreset' => 'nullable|string|in:,obsidian,paper,clean-saas,midnight',
+            'brandKitAccentColor' => ['nullable', 'string', 'max:20', 'regex:/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/'],
         ];
     }
 
@@ -324,6 +354,8 @@ class SettingEdit extends Component
                 ];
             }
         }
+
+        $this->loadWorkspaceBrandKit();
     }
 
     /**
@@ -472,6 +504,8 @@ class SettingEdit extends Component
         $this->updateRelatedPhones($related, $this->phones);
         $this->updateRelatedEmails($related, $this->emails);
         $this->updateRelatedAddresses($related, $this->addresses);
+
+        $this->saveWorkspaceBrandKit();
 
         $this->success(
             ucfirst(trans('laravel-crm::lang.settings_updated'))
@@ -741,10 +775,82 @@ class SettingEdit extends Component
         return 'general';
     }
 
+    protected function loadWorkspaceBrandKit(): void
+    {
+        if (! Schema::hasTable((new WorkspaceProfile)->getTable())) {
+            return;
+        }
+
+        $profile = $this->findWorkspaceProfile();
+        if (! $profile) {
+            return;
+        }
+
+        $kit = $profile->getOutreachBrandKit();
+        $this->brandKitBrandName = (string) ($kit['brand_name'] ?? '');
+        $this->brandKitBrandSubtitle = (string) ($kit['brand_subtitle'] ?? '');
+        $this->brandKitBrandEmail = (string) ($kit['brand_email'] ?? '');
+        $this->brandKitBrandFooterLeft = (string) ($kit['brand_footer_left'] ?? '');
+        $this->brandKitBookingUrl = (string) ($kit['booking_url'] ?? '');
+        $this->brandKitLogoUrl = (string) ($kit['logo_url'] ?? '');
+        $preset = strtolower(trim((string) ($kit['theme_preset'] ?? '')));
+        $this->brandKitThemePreset = array_key_exists($preset, OutreachAssetThemeResolver::PRESETS) ? $preset : '';
+        $this->brandKitAccentColor = (string) ($kit['accent_color'] ?? '');
+    }
+
+    protected function saveWorkspaceBrandKit(): void
+    {
+        if (! Schema::hasTable((new WorkspaceProfile)->getTable())) {
+            return;
+        }
+
+        $payload = [
+            'brand_name' => trim($this->brandKitBrandName),
+            'brand_subtitle' => trim($this->brandKitBrandSubtitle),
+            'brand_email' => trim($this->brandKitBrandEmail),
+            'brand_footer_left' => trim($this->brandKitBrandFooterLeft),
+            'booking_url' => trim($this->brandKitBookingUrl),
+            'logo_url' => trim($this->brandKitLogoUrl),
+            'theme_preset' => trim($this->brandKitThemePreset),
+            'accent_color' => trim($this->brandKitAccentColor),
+        ];
+
+        $hasAnyValue = count(array_filter($payload, static fn (string $v): bool => $v !== '')) > 0;
+        $profile = $this->findWorkspaceProfile();
+
+        if (! $profile && ! $hasAnyValue) {
+            return;
+        }
+
+        ($profile ?? WorkspaceProfile::forCurrentWorkspace())->setOutreachBrandKit($payload, save: true);
+    }
+
+    protected function findWorkspaceProfile(): ?WorkspaceProfile
+    {
+        $teamId = auth()->user()?->current_team_id;
+        $query = WorkspaceProfile::withoutGlobalScopes();
+
+        if ($teamId !== null) {
+            $query->where('team_id', $teamId);
+        } else {
+            $query->whereNull('team_id');
+        }
+
+        return $query->first();
+    }
+
     public function render()
     {
+        $themePresetOptions = [
+            ['id' => '', 'name' => 'Default (Blueprint / Obsidian)'],
+        ];
+        foreach (OutreachAssetThemeResolver::PRESETS as $key => $preset) {
+            $themePresetOptions[] = ['id' => $key, 'name' => $preset['label']];
+        }
+
         return view('laravel-crm::livewire.settings.setting-edit', [
             'tabs' => $this->visibleTabs(),
+            'brandKitThemePresetOptions' => $themePresetOptions,
         ]);
     }
 }

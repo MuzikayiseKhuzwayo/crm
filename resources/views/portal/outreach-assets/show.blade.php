@@ -531,7 +531,10 @@
     @if($isPreview)
         <div class="preview-banner" role="status">
             <span><strong>Live Sample Preview</strong> — Unsaved sample generated with preset <code>{{ $presetName }}</code> &amp; blueprint <code>{{ $blueprint['key'] ?? 'default' }}</code>.</span>
-            <span>Accent <code>{{ $theme['accent_color'] ?? '' }}</code> · Contrast {{ $theme['contrast_on_surface'] ?? '' }}:1</span>
+            <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                <span>Accent <code>{{ $theme['accent_color'] ?? '' }}</code> · Contrast {{ $theme['contrast_on_surface'] ?? '' }}:1</span>
+                <button type="button" class="btn btn-solid" id="preview-popup-modal-btn" style="height: 30px; padding: 0 12px; font-size: 12px;">Preview Popup Modal</button>
+            </div>
         </div>
     @endif
 
@@ -686,6 +689,7 @@
 
             var dialog = document.getElementById('tf-booking-modal');
             var openBtn = document.getElementById('open-booking-modal');
+            var previewModalBtn = document.getElementById('preview-popup-modal-btn');
             var closeBtn = document.getElementById('close-booking-modal');
             var ctaLink = document.getElementById('tf-modal-cta');
             var emailLink = document.getElementById('tf-modal-email');
@@ -702,6 +706,11 @@
                 if (openBtn) {
                     openBtn.addEventListener('click', function () {
                         openModal('manual');
+                    });
+                }
+                if (previewModalBtn) {
+                    previewModalBtn.addEventListener('click', function () {
+                        openModal('preview_button');
                     });
                 }
                 if (closeBtn) {
@@ -722,17 +731,33 @@
                     }
                 });
 
+                var autoModalTriggered = false;
+                var triggerAutoModal = function (trigger) {
+                    if (autoModalTriggered || dialog.open) return;
+                    autoModalTriggered = true;
+                    if (!isPreview) {
+                        try { sessionStorage.setItem(storageKey, '1'); } catch (e) {}
+                    }
+                    openModal(trigger);
+                };
+
+                var alreadyShown = false;
                 if (!isPreview) {
                     try {
-                        if (!sessionStorage.getItem(storageKey)) {
-                            setTimeout(function () {
-                                try { sessionStorage.setItem(storageKey, '1'); } catch (e) {}
-                                openModal('auto');
-                            }, delayMs);
+                        alreadyShown = Boolean(sessionStorage.getItem(storageKey));
+                    } catch (e) {}
+                }
+
+                if (!alreadyShown) {
+                    setTimeout(function () {
+                        triggerAutoModal('auto');
+                    }, delayMs);
+
+                    document.addEventListener('mouseleave', function (e) {
+                        if (e.clientY <= 0) {
+                            triggerAutoModal('exit_intent');
                         }
-                    } catch (e) {
-                        setTimeout(function () { openModal('auto'); }, delayMs);
-                    }
+                    });
                 }
             }
 
