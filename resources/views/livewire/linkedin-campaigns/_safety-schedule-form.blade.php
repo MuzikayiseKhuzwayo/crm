@@ -86,6 +86,104 @@
     </div>
 
     <div class="grid gap-4 rounded-xl border border-base-300 bg-base-200/30 p-4">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+            <div>
+                <h4 class="text-sm font-semibold text-base-content">Sales Asset Blueprint &amp; Brand Kit (Campaign Theming)</h4>
+                <p class="text-xs text-base-content/70">Select a vertical Asset Blueprint and visual Brand Kit for generated sales assets. Leave Brand Kit fields blank to inherit your Workspace Brand Kit.</p>
+            </div>
+            @if(isset($campaign) && $campaign->exists)
+                @php
+                    $previewQuery = array_filter([
+                        'blueprint' => $asset_blueprint_key ?? '',
+                        'preset' => $brand_kit_theme_preset ?? '',
+                        'accent' => $brand_kit_accent_color ?? '',
+                        'brand_name' => $brand_kit_brand_name ?? '',
+                    ], static fn ($v) => is_string($v) && trim($v) !== '');
+                    $previewHref = route('laravel-crm.outreach.campaigns.asset-preview', $campaign)
+                        .($previewQuery !== [] ? '?'.http_build_query($previewQuery) : '');
+                @endphp
+                <a
+                    href="{{ $previewHref }}"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="btn btn-sm btn-outline"
+                >
+                    Preview Themed Asset
+                </a>
+            @endif
+        </div>
+        <div class="grid md:grid-cols-3 gap-4">
+            <x-mary-select
+                wire:model.live="asset_blueprint_key"
+                :options="$assetBlueprintOptions ?? []"
+                label="Asset Blueprint"
+                hint="Controls active phases, vertical KPIs &amp; framing"
+            />
+            <x-mary-select
+                wire:model.live="brand_kit_theme_preset"
+                :options="$themePresetOptions ?? []"
+                label="Visual Theme Preset"
+                hint="Obsidian, Paper, Clean SaaS, or Midnight"
+            />
+            <x-mary-input
+                wire:model.live="brand_kit_accent_color"
+                label="Accent Color (Hex)"
+                placeholder="#b45309"
+                hint="Auto-clamped to >= 4.5:1 WCAG contrast"
+            />
+        </div>
+        <div class="grid md:grid-cols-3 gap-4">
+            <x-mary-input
+                wire:model="brand_kit_brand_name"
+                label="Brand Name Override"
+                placeholder="e.g. Acme Growth Partners"
+            />
+            <x-mary-input
+                wire:model="brand_kit_brand_subtitle"
+                label="Brand Subtitle Override"
+                placeholder="e.g. Community Retention Advisory"
+            />
+            <x-mary-input
+                wire:model="brand_kit_brand_email"
+                type="email"
+                label="Contact Email Override"
+                placeholder="hello@yourdomain.com"
+            />
+        </div>
+        <div class="grid md:grid-cols-2 gap-4">
+            <x-mary-input
+                wire:model="brand_kit_brand_footer_left"
+                label="Footer Left Text Override"
+                placeholder="yourdomain.com · Confidential Briefing"
+            />
+            <x-mary-input
+                wire:model="brand_kit_logo_url"
+                type="url"
+                label="Logo URL Override"
+                placeholder="https://yourdomain.com/logo.png"
+            />
+        </div>
+        <div class="grid md:grid-cols-2 gap-4">
+            <x-mary-input
+                wire:model="asset_target_business_label"
+                label="Target Business Label (Optional)"
+                placeholder="e.g. Skool Community Owner"
+            />
+            <x-mary-input
+                wire:model="asset_kpi_labels"
+                label="KPI Labels (Comma-Separated, Optional)"
+                placeholder="Member Activation, Free-to-Paid Conversion, Monthly Churn Risk"
+            />
+        </div>
+        <x-mary-textarea
+            wire:model="asset_offer_angle"
+            label="Offer Framing / Value Angle (Optional)"
+            rows="2"
+            placeholder="Describe the core value framing for this campaign's diagnostic assets..."
+        />
+    </div>
+
+    <div class="grid gap-4 rounded-xl border border-base-300 bg-base-200/30 p-4">
         <div>
             <h4 class="text-sm font-semibold text-base-content">Asset Page Anti-Selling Popup Modal (Campaign Specific)</h4>
             <p class="text-xs text-base-content/70">Customizes the timed popup modal shown on every outreach asset link sent by this campaign. Uses the Booking / Calendar Link above. Leave blank to use the persona/engine default.</p>

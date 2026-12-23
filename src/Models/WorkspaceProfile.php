@@ -17,6 +17,22 @@ class WorkspaceProfile extends Model
 
     public const PRESET_PAPER = 'paper';
 
+    public const PRESET_CLEAN_SAAS = 'clean-saas';
+
+    public const PRESET_MIDNIGHT = 'midnight';
+
+    /** @var array<int, string> */
+    public const OUTREACH_BRAND_KIT_KEYS = [
+        'brand_name',
+        'brand_subtitle',
+        'brand_footer_left',
+        'brand_email',
+        'booking_url',
+        'logo_url',
+        'theme_preset',
+        'accent_color',
+    ];
+
     /** @var array<int, string> */
     public const DISCOVERY_PLATFORMS = [
         'linkedin',
@@ -176,6 +192,85 @@ class WorkspaceProfile extends Model
             'text_color' => $sanitizeHex($raw['text_color'] ?? null, $preset['text_color']),
             'footer_text' => $footerText !== '' ? $footerText : 'Alchemy by Techfusion Automata',
         ];
+    }
+
+    /**
+     * Return the Workspace-level Outreach Brand Kit stored in icp_structured_json['brand_kit']
+     * (with clean fallbacks to brand_kit_json and company_name/domain when present).
+     *
+     * @return array<string, ?string>
+     */
+    public function getOutreachBrandKit(): array
+    {
+        $icp = is_array($this->icp_structured_json) ? $this->icp_structured_json : [];
+        $stored = is_array($icp['brand_kit'] ?? null) ? $icp['brand_kit'] : [];
+        $legacy = is_array($this->brand_kit_json) ? $this->brand_kit_json : [];
+
+        $pick = static function (array $candidates): ?string {
+            foreach ($candidates as $candidate) {
+                $trimmed = trim((string) ($candidate ?? ''));
+                if ($trimmed !== '') {
+                    return $trimmed;
+                }
+            }
+
+            return null;
+        };
+
+        $brandName = $pick([$stored['brand_name'] ?? null, $legacy['brand_name'] ?? null, $this->company_name]);
+        $footerLeft = $pick([
+            $stored['brand_footer_left'] ?? null,
+            $legacy['footer_text'] ?? null,
+            ($brandName !== null && trim((string) $this->domain) !== '') ? "{$brandName} · ".trim((string) $this->domain) : null,
+        ]);
+
+        return [
+            'brand_name' => $brandName,
+            'brand_subtitle' => $pick([$stored['brand_subtitle'] ?? null]),
+            'brand_footer_left' => $footerLeft,
+            'brand_email' => $pick([$stored['brand_email'] ?? null]),
+            'booking_url' => $pick([$stored['booking_url'] ?? null]),
+            'logo_url' => $pick([$stored['logo_url'] ?? null, $legacy['logo_url'] ?? null]),
+            'theme_preset' => $pick([$stored['theme_preset'] ?? null, $legacy['theme_preset'] ?? null]),
+            'accent_color' => $pick([$stored['accent_color'] ?? null, $legacy['accent_color'] ?? null]),
+        ];
+    }
+
+    /**
+     * Store Workspace-level Outreach Brand Kit fields inside icp_structured_json['brand_kit'].
+     *
+     * @param  array<string, mixed>  $attributes
+     */
+    public function setOutreachBrandKit(array $attributes, bool $save = false): self
+    {
+        $icp = is_array($this->icp_structured_json) ? $this->icp_structured_json : [];
+        $existing = is_array($icp['brand_kit'] ?? null) ? $icp['brand_kit'] : [];
+
+        foreach (self::OUTREACH_BRAND_KIT_KEYS as $key) {
+            if (! array_key_exists($key, $attributes)) {
+                continue;
+            }
+            $val = trim((string) ($attributes[$key] ?? ''));
+            if ($val === '') {
+                unset($existing[$key]);
+            } else {
+                $existing[$key] = $val;
+            }
+        }
+
+        if ($existing === []) {
+            unset($icp['brand_kit']);
+        } else {
+            $icp['brand_kit'] = $existing;
+        }
+
+        $this->icp_structured_json = $icp;
+
+        if ($save) {
+            $this->save();
+        }
+
+        return $this;
     }
 
     /**

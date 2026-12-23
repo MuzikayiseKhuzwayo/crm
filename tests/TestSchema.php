@@ -1797,6 +1797,8 @@ class TestSchema
                 $table->string('asset_modal_cta', 120)->nullable();
                 $table->string('asset_modal_reassurance', 255)->nullable();
                 $table->unsignedSmallInteger('asset_modal_delay_seconds')->nullable();
+                $table->json('brand_kit_json')->nullable();
+                $table->json('asset_blueprint_json')->nullable();
                 $table->boolean('warmup_enabled')->default(false);
                 $table->unsignedTinyInteger('warmup_cap_percent')->default(40);
                 $table->string('name');

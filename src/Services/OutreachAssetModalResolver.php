@@ -17,8 +17,16 @@ class OutreachAssetModalResolver
 
     public const DEFAULT_BOOKING_URL = 'https://calendly.com/muzikhuzwayo-techfusion-ventures/30min';
 
+    public function __construct(
+        private ?OutreachAssetThemeResolver $themeResolver = null,
+        private ?OutreachAssetBlueprintRegistry $blueprintRegistry = null
+    ) {
+        $this->themeResolver = $themeResolver ?? new OutreachAssetThemeResolver;
+        $this->blueprintRegistry = $blueprintRegistry ?? new OutreachAssetBlueprintRegistry;
+    }
+
     /**
-     * Resolve campaign, recipient, brand metadata, booking URL, and campaign-dependent
+     * Resolve campaign, recipient, brand metadata, theme tokens, booking URL, and campaign-dependent
      * anti-selling modal configuration for an OutreachAsset portal view.
      *
      * @return array{
@@ -30,6 +38,7 @@ class OutreachAssetModalResolver
      *     brand_subtitle: string,
      *     brand_footer_left: string,
      *     brand_email: string,
+     *     logo_url: ?string,
      *     booking_url: string,
      *     topbar_cta: string,
      *     delay_seconds: int,
@@ -37,23 +46,29 @@ class OutreachAssetModalResolver
      *     hook: string,
      *     body: string,
      *     cta: string,
-     *     reassurance: string
+     *     reassurance: string,
+     *     theme: array<string, mixed>,
+     *     blueprint: ?array<string, mixed>
      * }
      */
-    public function resolve(OutreachAsset $asset, ?Request $request = null): array
+    public function resolve(OutreachAsset $asset, ?Request $request = null, ?LinkedinCampaign $campaignOverride = null): array
     {
         $recipient = $this->resolveRecipient($request);
-        $campaign = $this->resolveCampaign($asset, $request, $recipient);
+        $campaign = $campaignOverride ?? $this->resolveCampaign($asset, $request, $recipient);
 
         $brandPersona = strtolower(trim((string) (
             $campaign?->brand_persona
             ?: $asset->brand_persona
-            ?: LinkedinCampaign::PERSONA_TECHFUSION_AUTOMATA
+            ?: ''
         )));
 
+        $blueprint = $this->blueprintRegistry->resolveForCampaign($campaign);
         $engine = $this->resolveEngine($asset, $campaign, $recipient, $brandPersona);
-        $defaults = $this->defaultCopyForProfile($engine, $brandPersona);
-        $brand = $this->brandMetaForPersona($brandPersona);
+        $theme = $this->themeResolver->resolve($campaign, $asset, null, $blueprint);
+
+        $defaults = is_array($blueprint['modal_defaults'] ?? null)
+            ? $blueprint['modal_defaults']
+            : $this->defaultCopyForProfile($engine, $brandPersona);
 
         $contentModal = is_array($asset->content_json['modal'] ?? null) ? $asset->content_json['modal'] : [];
 
@@ -88,17 +103,18 @@ class OutreachAssetModalResolver
         ]);
 
         $delaySeconds = $this->resolveDelaySeconds($campaign, $contentModal);
-        $bookingUrl = $this->resolveBookingUrl($asset, $campaign);
+        $bookingUrl = $theme['booking_url'] !== '' ? $theme['booking_url'] : $this->resolveBookingUrl($asset, $campaign);
 
         return [
             'campaign' => $campaign,
             'recipient' => $recipient,
             'engine' => $engine,
             'brand_persona' => $brandPersona,
-            'brand_name' => $brand['name'],
-            'brand_subtitle' => $brand['subtitle'],
-            'brand_footer_left' => $brand['footer_left'],
-            'brand_email' => $brand['email'],
+            'brand_name' => $theme['brand_name'],
+            'brand_subtitle' => $theme['brand_subtitle'],
+            'brand_footer_left' => $theme['brand_footer_left'],
+            'brand_email' => $theme['brand_email'],
+            'logo_url' => $theme['logo_url'],
             'booking_url' => $bookingUrl,
             'topbar_cta' => $cta,
             'delay_seconds' => $delaySeconds,
@@ -107,6 +123,8 @@ class OutreachAssetModalResolver
             'body' => $body,
             'cta' => $cta,
             'reassurance' => $reassurance,
+            'theme' => $theme,
+            'blueprint' => $blueprint,
         ];
     }
 

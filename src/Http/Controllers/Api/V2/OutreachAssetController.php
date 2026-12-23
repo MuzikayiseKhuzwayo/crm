@@ -93,9 +93,10 @@ class OutreachAssetController extends ApiController
             : null;
 
         $options = [
+            'campaign' => $campaign,
             'campaign_id' => $campaign?->id,
             'engine' => $validated['engine'] ?? null,
-            'brand_persona' => $validated['brand_persona'] ?? $campaign?->brand_persona ?? LinkedinCampaign::PERSONA_TECHFUSION_AUTOMATA,
+            'brand_persona' => $validated['brand_persona'] ?? $campaign?->brand_persona ?? '',
             'probe_website' => (bool) ($validated['probe_website'] ?? true),
             'force' => (bool) ($validated['force'] ?? false),
             'user_id' => $request->user()?->id,

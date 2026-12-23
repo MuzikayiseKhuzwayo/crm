@@ -2,27 +2,49 @@
     $modal = is_array($modal ?? null)
         ? $modal
         : (new \VentureDrake\LaravelCrm\Services\OutreachAssetModalResolver)->resolve($asset, request());
-    $bookingUrl = (string) ($modal['booking_url'] ?? 'https://calendly.com/muzikhuzwayo-techfusion-ventures/30min');
-    $brandName = (string) ($modal['brand_name'] ?? 'Techfusion Automata');
-    $brandSubtitle = (string) ($modal['brand_subtitle'] ?? 'AI Systems & Automation Architecture');
-    $brandFooterLeft = (string) ($modal['brand_footer_left'] ?? 'techfusion-ventures.xyz · Techfusion Automata (Pty) Ltd');
-    $brandEmail = (string) ($modal['brand_email'] ?? 'muzikhuzwayo@techfusion-ventures.xyz');
-    $modalDelayMs = max(1000, ((int) ($modal['delay_seconds'] ?? 10)) * 1000);
+    $theme = is_array($modal['theme'] ?? null)
+        ? $modal['theme']
+        : (new \VentureDrake\LaravelCrm\Services\OutreachAssetThemeResolver)->resolve($modal['campaign'] ?? null, $asset);
+    $cssVars = is_array($theme['css_vars'] ?? null) ? $theme['css_vars'] : [];
+    $isDark = (bool) ($theme['is_dark'] ?? true);
+    $presetName = (string) ($theme['preset'] ?? 'obsidian');
+
+    $bookingUrl = (string) ($modal['booking_url'] ?? '');
+    $brandName = (string) ($modal['brand_name'] ?? $theme['brand_name'] ?? config('app.name', 'Alchemy'));
+    $brandSubtitle = (string) ($modal['brand_subtitle'] ?? $theme['brand_subtitle'] ?? 'Executive Diagnostic Briefing');
+    $brandFooterLeft = (string) ($modal['brand_footer_left'] ?? $theme['brand_footer_left'] ?? $brandName);
+    $brandEmail = trim((string) ($modal['brand_email'] ?? $theme['brand_email'] ?? ''));
+    $customLogoUrl = trim((string) ($modal['logo_url'] ?? $theme['logo_url'] ?? ''));
     $logoDataUri = (string) ($logoDataUri ?? '');
+    $brandMonogram = strtoupper(substr(preg_replace('/[^A-Za-z0-9]/', '', $brandName) ?: 'A', 0, 2));
+
+    $isPreview = (bool) ($isPreview ?? false);
+    $modalDelayMs = max(1000, ((int) ($modal['delay_seconds'] ?? 10)) * 1000);
     $attributionQuery = is_array($attributionQuery ?? null) ? $attributionQuery : [];
-    $eventsUrl = (string) ($eventsUrl ?? route('laravel-crm.portal.outreach-assets.events', ['asset' => $asset->external_id]));
+    $eventsUrl = $isPreview
+        ? ''
+        : (string) ($eventsUrl ?? route('laravel-crm.portal.outreach-assets.events', ['asset' => $asset->external_id]));
 
     $imageDownloadUrl = ! empty($imageUrl)
         ? $imageUrl.'?'.http_build_query(array_merge($attributionQuery, ['download' => '1']))
         : null;
-    $pdfInlineUrl = $asset->pdfUrl().'?inline=1#view=FitH';
-    $pdfDownloadUrl = $asset->pdfUrl().(! empty($attributionQuery) ? '?'.http_build_query($attributionQuery) : '');
+    $pdfInlineUrl = $isPreview ? '' : $asset->pdfUrl().'?inline=1#view=FitH';
+    $pdfDownloadUrl = $isPreview ? '' : $asset->pdfUrl().(! empty($attributionQuery) ? '?'.http_build_query($attributionQuery) : '');
+
+    $blueprint = is_array($modal['blueprint'] ?? null) ? $modal['blueprint'] : null;
+    $activePhaseCount = is_array($blueprint['active_phases'] ?? null) && count($blueprint['active_phases']) > 0
+        ? count($blueprint['active_phases'])
+        : 7;
 
     $isP0 = $asset->phase_number <= 1 || $asset->campaign_track === \VentureDrake\LaravelCrm\Models\OutreachAsset::TRACK_PRE_MEETING_WARMUP;
     $dateLabel = strtoupper(($asset->generated_at ?? now())->format('M Y'));
-    $pillText = $asset->campaign_track === \VentureDrake\LaravelCrm\Models\OutreachAsset::TRACK_PRE_MEETING_WARMUP
-        ? 'PRE-MEETING · '.strtoupper(str_replace('pre_meeting_', '', $asset->phase_key)).' · '.$dateLabel
-        : 'STEP '.max(1, (int) $asset->phase_number).'/7 · '.($isP0 ? 'P0 DIAGNOSTIC' : 'VALUE ASSET').' · '.$dateLabel;
+    if ($asset->campaign_track === \VentureDrake\LaravelCrm\Models\OutreachAsset::TRACK_PRE_MEETING_WARMUP) {
+        $pillText = 'PRE-MEETING · '.strtoupper(str_replace('pre_meeting_', '', $asset->phase_key)).' · '.$dateLabel;
+    } elseif ($activePhaseCount === 1) {
+        $pillText = 'P0 DIAGNOSTIC · '.$dateLabel;
+    } else {
+        $pillText = 'STEP '.max(1, (int) $asset->phase_number).'/'.$activePhaseCount.' · '.($isP0 ? 'P0 DIAGNOSTIC' : 'VALUE ASSET').' · '.$dateLabel;
+    }
 
     $companyName = is_array($asset->context_snapshot ?? null)
         ? trim((string) ($asset->context_snapshot['company'] ?? ''))
@@ -39,29 +61,31 @@
         'reassurance' => (string) ($modal['reassurance'] ?? ''),
     ];
     $topbarCta = (string) ($modal['topbar_cta'] ?? $modalCopy['cta']);
+    $resolvedOgTitle = $ogTitle ?? ($asset->title.' — '.$brandName);
+    $resolvedOgDescription = $ogDescription ?? ('Bespoke diagnostic briefing prepared by '.$brandName.'.');
 @endphp
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme-preset="{{ $presetName }}">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{{ $ogTitle ?? ($asset->title.' — '.$brandName) }}</title>
-    <meta name="description" content="{{ $ogDescription ?? ('Bespoke diagnostic briefing prepared by '.$brandName.'.') }}">
+    <title>{{ $resolvedOgTitle }}</title>
+    <meta name="description" content="{{ $resolvedOgDescription }}">
     <link rel="canonical" href="{{ $canonicalUrl ?? $asset->publicUrl() }}">
 
     {{-- Browser tab logo / favicon --}}
-    @php($faviconHref = $brandLogoUrl ?? '/p/assets/brand-logo.png')
+    @php($faviconHref = $customLogoUrl !== '' ? $customLogoUrl : ($brandLogoUrl ?? '/p/assets/brand-logo.png'))
     <link rel="icon" type="image/png" href="{{ $faviconHref }}">
     <link rel="shortcut icon" type="image/png" href="{{ $faviconHref }}">
     <link rel="apple-touch-icon" href="{{ $faviconHref }}">
-    <meta name="theme-color" content="#0a0b0e">
+    <meta name="theme-color" content="{{ $cssVars['--bg'] ?? '#0a0b0e' }}">
 
     {{-- Open Graph (Facebook, Instagram, LinkedIn, WhatsApp) --}}
     <meta property="og:type" content="article">
     <meta property="og:site_name" content="{{ $brandName }}">
     <meta property="og:url" content="{{ $canonicalUrl ?? $asset->publicUrl() }}">
-    <meta property="og:title" content="{{ $ogTitle ?? ($asset->title.' — '.$brandName) }}">
-    <meta property="og:description" content="{{ $ogDescription ?? ('Bespoke diagnostic briefing prepared by '.$brandName.'.') }}">
+    <meta property="og:title" content="{{ $resolvedOgTitle }}">
+    <meta property="og:description" content="{{ $resolvedOgDescription }}">
     @if(!empty($ogImageUrl))
         <meta property="og:image" content="{{ $ogImageUrl }}">
         <meta property="og:image:secure_url" content="{{ $ogImageUrl }}">
@@ -75,37 +99,74 @@
 
     {{-- X / Twitter Card --}}
     <meta name="twitter:card" content="{{ $twitterCard ?? 'summary_large_image' }}">
-    <meta name="twitter:title" content="{{ $ogTitle ?? ($asset->title.' — Techfusion Automata') }}">
-    <meta name="twitter:description" content="{{ $ogDescription ?? 'Bespoke diagnostic briefing prepared by Techfusion Automata.' }}">
+    <meta name="twitter:title" content="{{ $resolvedOgTitle }}">
+    <meta name="twitter:description" content="{{ $resolvedOgDescription }}">
     @if(!empty($ogImageUrl))
         <meta name="twitter:image" content="{{ $ogImageUrl }}">
         <meta name="twitter:image:alt" content="{{ $asset->title }}">
     @endif
     <style>
+        :root {
+            color-scheme: {{ $isDark ? 'dark' : 'light' }};
+            --bg: {{ $cssVars['--bg'] ?? '#0a0b0e' }};
+            --surface: {{ $cssVars['--surface'] ?? '#111318' }};
+            --surface-elevated: {{ $cssVars['--surface-elevated'] ?? '#1a1d24' }};
+            --border: {{ $cssVars['--border'] ?? '#232732' }};
+            --text: {{ $cssVars['--text'] ?? '#f4f4f5' }};
+            --text-muted: {{ $cssVars['--text-muted'] ?? '#a1a1aa' }};
+            --accent: {{ $cssVars['--accent'] ?? '#e4e4e7' }};
+            --accent-ink: {{ $cssVars['--accent-ink'] ?? '#0a0b0e' }};
+            --accent-soft: {{ $cssVars['--accent-soft'] ?? 'rgba(228, 228, 231, 0.14)' }};
+            --accent-border: {{ $cssVars['--accent-border'] ?? 'rgba(228, 228, 231, 0.36)' }};
+            --p0-bg: {{ $cssVars['--p0-bg'] ?? 'rgba(239, 68, 68, 0.12)' }};
+            --p0-text: {{ $cssVars['--p0-text'] ?? '#fca5a5' }};
+            --p0-border: {{ $cssVars['--p0-border'] ?? 'rgba(239, 68, 68, 0.38)' }};
+            --backdrop: {{ $cssVars['--backdrop'] ?? 'rgba(5, 6, 10, 0.78)' }};
+        }
         * { box-sizing: border-box; margin: 0; padding: 0; }
         html, body {
-            background: #0a0b0e;
-            color: #e4e4e7;
+            background: var(--bg);
+            color: var(--text);
             font-family: 'Segoe UI', Inter, -apple-system, BlinkMacSystemFont, sans-serif;
             -webkit-font-smoothing: antialiased;
             font-variant-numeric: tabular-nums;
             min-height: 100vh;
         }
         body {
-            background-color: #0a0b0e;
+            background-color: var(--bg);
+            @if($isDark)
             background-image:
-                radial-gradient(ellipse 70% 35% at 88% 0%, rgba(228, 228, 231, 0.075), transparent 65%),
-                linear-gradient(rgba(255, 255, 255, 0.028) 1px, transparent 1px),
-                linear-gradient(90deg, rgba(255, 255, 255, 0.028) 1px, transparent 1px);
+                radial-gradient(ellipse 70% 35% at 88% 0%, var(--accent-soft), transparent 65%),
+                linear-gradient(rgba(255, 255, 255, 0.024) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(255, 255, 255, 0.024) 1px, transparent 1px);
             background-size: 100% 100%, 36px 36px, 36px 36px;
+            @else
+            background-image: radial-gradient(ellipse 70% 30% at 88% 0%, var(--accent-soft), transparent 65%);
+            @endif
             padding: 36px 20px 56px;
         }
+        .preview-banner {
+            max-width: 1080px;
+            margin: 0 auto 20px;
+            padding: 10px 16px;
+            border-radius: 8px;
+            border: 1px solid var(--accent-border);
+            background: var(--accent-soft);
+            color: var(--text);
+            font-size: 12.5px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+        .preview-banner strong { color: var(--accent); }
         .canvas {
             max-width: 1080px;
             margin: 0 auto;
         }
 
-        /* Exact render_asset_image.py Brand Bar */
+        /* Brand Bar */
         .topbar {
             display: flex;
             align-items: center;
@@ -113,7 +174,7 @@
             gap: 16px;
             flex-wrap: wrap;
             padding-bottom: 22px;
-            border-bottom: 1px solid #222630;
+            border-bottom: 1px solid var(--border);
             margin-bottom: 28px;
         }
         .brand-lockup {
@@ -125,20 +186,34 @@
             width: 40px;
             height: 40px;
             object-fit: contain;
-            filter: drop-shadow(0 0 8px rgba(228, 228, 231, 0.18));
+            border-radius: 8px;
+        }
+        .brand-monogram {
+            width: 40px;
+            height: 40px;
+            border-radius: 8px;
+            background: var(--accent);
+            color: var(--accent-ink);
+            font-size: 14px;
+            font-weight: 800;
+            letter-spacing: 0.06em;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
         }
         .brand-name {
             font-size: 15px;
             font-weight: 700;
-            letter-spacing: 0.16em;
-            color: #f4f4f5;
+            letter-spacing: 0.14em;
+            color: var(--text);
             text-transform: uppercase;
             line-height: 1.2;
         }
         .brand-sub {
             font-size: 11px;
-            letter-spacing: 0.14em;
-            color: #71717a;
+            letter-spacing: 0.12em;
+            color: var(--text-muted);
             text-transform: uppercase;
             margin-top: 3px;
         }
@@ -152,55 +227,55 @@
             font-family: 'Cascadia Code', Consolas, monospace;
             font-size: 11px;
             font-weight: 600;
-            letter-spacing: 0.14em;
+            letter-spacing: 0.12em;
             text-transform: uppercase;
-            color: #d4d4d8;
-            background: rgba(228, 228, 231, 0.06);
-            border: 1px solid #323746;
+            color: var(--text);
+            background: var(--surface-elevated);
+            border: 1px solid var(--border);
             padding: 7px 13px;
             border-radius: 6px;
             white-space: nowrap;
         }
         .top-pill.p0 {
-            color: #fca5a5;
-            background: rgba(239, 68, 68, 0.08);
-            border-color: rgba(239, 68, 68, 0.35);
+            color: var(--p0-text);
+            background: var(--p0-bg);
+            border-color: var(--p0-border);
         }
         .btn {
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            height: 34px;
-            padding: 0 14px;
+            height: 36px;
+            padding: 0 15px;
             border-radius: 6px;
-            border: 1px solid #323746;
-            background: rgba(228, 228, 231, 0.04);
-            color: #e4e4e7;
+            border: 1px solid var(--border);
+            background: var(--surface-elevated);
+            color: var(--text);
             text-decoration: none;
             font-size: 12.5px;
             font-weight: 600;
             cursor: pointer;
         }
-        .btn:hover { border-color: #f4f4f5; color: #ffffff; }
+        .btn:hover { border-color: var(--accent); }
         .btn:focus-visible, .modal-close:focus-visible {
-            outline: 2px solid #f4f4f5;
+            outline: 2px solid var(--accent);
             outline-offset: 2px;
         }
         .btn-solid {
-            background: #f4f4f5;
-            border-color: #f4f4f5;
-            color: #0a0b0e;
+            background: var(--accent);
+            border-color: var(--accent);
+            color: var(--accent-ink);
         }
-        .btn-solid:hover { background: #ffffff; color: #0a0b0e; }
+        .btn-solid:hover { opacity: 0.92; }
 
         /* Hero Header */
         .hero { margin-bottom: 24px; }
         .eyebrow {
             font-size: 11.5px;
-            font-weight: 600;
-            letter-spacing: 0.16em;
+            font-weight: 700;
+            letter-spacing: 0.14em;
             text-transform: uppercase;
-            color: #a1a1aa;
+            color: var(--accent);
             margin-bottom: 10px;
         }
         .hero-title {
@@ -208,24 +283,43 @@
             font-weight: 700;
             line-height: 1.2;
             letter-spacing: -0.02em;
-            color: #ffffff;
+            color: var(--text);
             margin-bottom: 12px;
         }
         .hero-intro {
             font-size: 15px;
             line-height: 1.58;
-            color: #b4b8c2;
+            color: var(--text-muted);
         }
 
-        /* Section Cards (Exact render_asset_image.py) */
+        /* Blueprint KPI Strip */
+        .kpi-strip {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-bottom: 18px;
+        }
+        .kpi-chip {
+            font-family: 'Cascadia Code', Consolas, monospace;
+            font-size: 11.5px;
+            font-weight: 600;
+            letter-spacing: 0.04em;
+            padding: 5px 11px;
+            border-radius: 999px;
+            background: var(--surface);
+            border: 1px solid var(--accent-border);
+            color: var(--accent);
+        }
+
+        /* Section Cards */
         .sections {
             display: flex;
             flex-direction: column;
             gap: 16px;
         }
         .sec-card {
-            background: rgba(17, 19, 24, 0.92);
-            border: 1px solid #232732;
+            background: var(--surface);
+            border: 1px solid var(--border);
             border-radius: 10px;
             padding: 20px 24px;
         }
@@ -235,7 +329,7 @@
             gap: 12px;
             margin-bottom: 12px;
             padding-bottom: 11px;
-            border-bottom: 1px solid #1d2029;
+            border-bottom: 1px solid var(--border);
         }
         .sec-badge {
             font-family: 'Cascadia Code', Consolas, monospace;
@@ -245,20 +339,20 @@
             text-transform: uppercase;
             padding: 4px 9px;
             border-radius: 5px;
-            background: #1e222b;
-            color: #e4e4e7;
-            border: 1px solid #323746;
+            background: var(--surface-elevated);
+            color: var(--text);
+            border: 1px solid var(--border);
             flex-shrink: 0;
         }
         .sec-badge.p0 {
-            background: rgba(239, 68, 68, 0.12);
-            color: #fca5a5;
-            border-color: rgba(239, 68, 68, 0.35);
+            background: var(--p0-bg);
+            color: var(--p0-text);
+            border-color: var(--p0-border);
         }
         .sec-title {
             font-size: 17.5px;
             font-weight: 600;
-            color: #f4f4f5;
+            color: var(--text);
             line-height: 1.3;
             letter-spacing: -0.01em;
         }
@@ -270,7 +364,7 @@
         .sec-para {
             font-size: 14px;
             line-height: 1.55;
-            color: #a1a1aa;
+            color: var(--text-muted);
         }
         .bul-row {
             display: flex;
@@ -278,10 +372,10 @@
             gap: 11px;
             font-size: 14.5px;
             line-height: 1.52;
-            color: #e4e4e7;
+            color: var(--text);
         }
         .bul-mark {
-            color: #a1a1aa;
+            color: var(--accent);
             font-weight: 700;
             font-size: 16px;
             line-height: 1.35;
@@ -289,32 +383,32 @@
             width: 14px;
             text-align: center;
         }
-        .chk-text strong { color: #ffffff; font-weight: 600; }
+        .chk-text strong { color: var(--text); font-weight: 600; }
         .quote-box {
-            background: rgba(255, 255, 255, 0.03);
-            border: 1px solid #232732;
-            border-left: 3px solid #d4d4d8;
+            background: var(--surface-elevated);
+            border: 1px solid var(--border);
+            border-left: 3px solid var(--accent);
             border-radius: 6px;
             padding: 12px 16px;
             font-size: 14px;
             font-style: italic;
             line-height: 1.55;
-            color: #d4d4d8;
+            color: var(--text);
         }
         code {
             font-family: 'Cascadia Code', Consolas, monospace;
             font-size: 12.4px;
-            color: #e4e4e7;
-            background: #171a21;
-            border: 1px solid #2b303c;
+            color: var(--text);
+            background: var(--surface-elevated);
+            border: 1px solid var(--border);
             padding: 1px 6px;
             border-radius: 4px;
         }
         .visual-frame {
             border-radius: 10px;
             overflow: hidden;
-            border: 1px solid #232732;
-            background: #0a0b0e;
+            border: 1px solid var(--border);
+            background: var(--bg);
         }
         .visual-frame img {
             display: block;
@@ -325,37 +419,37 @@
             width: 100%;
             height: 82vh;
             min-height: 640px;
-            border: 1px solid #232732;
+            border: 1px solid var(--border);
             border-radius: 10px;
             background: #ffffff;
         }
         details.text-companion {
             margin-top: 18px;
-            border: 1px solid #232732;
+            border: 1px solid var(--border);
             border-radius: 10px;
             padding: 14px 18px;
-            background: rgba(17, 19, 24, 0.92);
+            background: var(--surface);
         }
         details.text-companion summary {
             cursor: pointer;
             font-size: 13px;
             font-weight: 600;
-            color: #a1a1aa;
+            color: var(--text-muted);
         }
 
-        /* Conversion Booking Modal (Exact Obsidian/Silver/Crimson Theme) */
+        /* Conversion Booking Modal */
         dialog.booking-modal {
             width: min(540px, calc(100vw - 32px));
             padding: 0;
-            border: 1px solid #323746;
+            border: 1px solid var(--border);
             border-radius: 12px;
-            background: #111318;
-            color: #e4e4e7;
-            box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+            background: var(--surface);
+            color: var(--text);
+            box-shadow: 0 24px 64px rgba(0, 0, 0, 0.36);
             margin: auto;
         }
         dialog.booking-modal::backdrop {
-            background: rgba(5, 6, 10, 0.78);
+            background: var(--backdrop);
             backdrop-filter: blur(4px);
         }
         .modal-inner {
@@ -369,9 +463,9 @@
             width: 32px;
             height: 32px;
             border-radius: 6px;
-            border: 1px solid #323746;
+            border: 1px solid var(--border);
             background: transparent;
-            color: #a1a1aa;
+            color: var(--text-muted);
             font-size: 18px;
             line-height: 1;
             cursor: pointer;
@@ -379,28 +473,28 @@
             align-items: center;
             justify-content: center;
         }
-        .modal-close:hover { color: #ffffff; border-color: #f4f4f5; }
+        .modal-close:hover { color: var(--text); border-color: var(--accent); }
         .modal-eyebrow {
             font-family: 'Cascadia Code', Consolas, monospace;
             font-size: 11px;
             font-weight: 700;
             letter-spacing: 0.12em;
             text-transform: uppercase;
-            color: #fca5a5;
+            color: var(--accent);
             margin-bottom: 10px;
         }
         .modal-hook {
             font-size: 22px;
             font-weight: 700;
             line-height: 1.24;
-            color: #ffffff;
+            color: var(--text);
             margin: 0 0 12px;
             padding-right: 28px;
         }
         .modal-body {
             font-size: 14.5px;
             line-height: 1.58;
-            color: #b4b8c2;
+            color: var(--text-muted);
             margin: 0 0 22px;
         }
         .modal-cta {
@@ -412,28 +506,35 @@
         .modal-reassurance {
             margin-top: 12px;
             font-size: 12px;
-            color: #a1a1aa;
+            color: var(--text-muted);
             text-align: center;
         }
         .modal-footer {
             margin-top: 20px;
             padding-top: 14px;
-            border-top: 1px solid #222630;
+            border-top: 1px solid var(--border);
             font-size: 12px;
-            color: #71717a;
+            color: var(--text-muted);
             display: flex;
             justify-content: space-between;
             flex-wrap: wrap;
             gap: 8px;
         }
         .modal-footer a {
-            color: #e4e4e7;
+            color: var(--accent);
             text-decoration: none;
         }
         .modal-footer a:hover { text-decoration: underline; }
     </style>
 </head>
 <body>
+    @if($isPreview)
+        <div class="preview-banner" role="status">
+            <span><strong>Live Sample Preview</strong> — Unsaved sample generated with preset <code>{{ $presetName }}</code> &amp; blueprint <code>{{ $blueprint['key'] ?? 'default' }}</code>.</span>
+            <span>Accent <code>{{ $theme['accent_color'] ?? '' }}</code> · Contrast {{ $theme['contrast_on_surface'] ?? '' }}:1</span>
+        </div>
+    @endif
+
     <main class="canvas">
         @if(!empty($imageUrl))
             <div class="topbar" style="padding-bottom: 14px; margin-bottom: 16px; justify-content: flex-end;">
@@ -454,8 +555,12 @@
         @elseif(!empty($hasPdfFile))
             <div class="topbar" style="padding-bottom: 14px; margin-bottom: 16px;">
                 <div class="brand-lockup">
-                    @if($logoDataUri !== '')
+                    @if($customLogoUrl !== '')
+                        <img src="{{ $customLogoUrl }}" alt="{{ $brandName }}" class="brand-logo" />
+                    @elseif($logoDataUri !== '')
                         <img src="{{ $logoDataUri }}" alt="{{ $brandName }}" class="brand-logo" />
+                    @else
+                        <span class="brand-monogram" aria-hidden="true">{{ $brandMonogram }}</span>
                     @endif
                     <div>
                         <div class="brand-name">{{ $asset->title }}</div>
@@ -471,8 +576,12 @@
         @else
             <header class="topbar">
                 <div class="brand-lockup">
-                    @if($logoDataUri !== '')
+                    @if($customLogoUrl !== '')
+                        <img src="{{ $customLogoUrl }}" alt="{{ $brandName }}" class="brand-logo" />
+                    @elseif($logoDataUri !== '')
                         <img src="{{ $logoDataUri }}" alt="{{ $brandName }}" class="brand-logo" />
+                    @else
+                        <span class="brand-monogram" aria-hidden="true">{{ $brandMonogram }}</span>
                     @endif
                     <div>
                         <div class="brand-name">{{ $brandName }}</div>
@@ -513,7 +622,9 @@
 
             <div class="modal-footer">
                 <span>{{ $brandFooterLeft }}</span>
-                <span><a id="tf-modal-email" href="mailto:{{ $brandEmail }}">{{ $brandEmail }}</a></span>
+                @if($brandEmail !== '')
+                    <span><a id="tf-modal-email" href="mailto:{{ $brandEmail }}">{{ $brandEmail }}</a></span>
+                @endif
             </div>
         </div>
     </dialog>
@@ -521,6 +632,7 @@
     <script>
         (function () {
             var eventsUrl = @json($eventsUrl);
+            var isPreview = @json($isPreview);
             var attribution = @json($attributionQuery);
             var delayMs = {{ (int) $modalDelayMs }};
             var storageKey = 'tf_booking_modal_shown_{{ $asset->external_id }}';
@@ -541,6 +653,7 @@
             var visitorId = getVisitorId();
 
             var track = function (eventType, eventValue, metadata) {
+                if (isPreview || !eventsUrl) return;
                 try {
                     var payload = {
                         event_type: eventType,
@@ -609,15 +722,17 @@
                     }
                 });
 
-                try {
-                    if (!sessionStorage.getItem(storageKey)) {
-                        setTimeout(function () {
-                            try { sessionStorage.setItem(storageKey, '1'); } catch (e) {}
-                            openModal('auto');
-                        }, delayMs);
+                if (!isPreview) {
+                    try {
+                        if (!sessionStorage.getItem(storageKey)) {
+                            setTimeout(function () {
+                                try { sessionStorage.setItem(storageKey, '1'); } catch (e) {}
+                                openModal('auto');
+                            }, delayMs);
+                        }
+                    } catch (e) {
+                        setTimeout(function () { openModal('auto'); }, delayMs);
                     }
-                } catch (e) {
-                    setTimeout(function () { openModal('auto'); }, delayMs);
                 }
             }
 
@@ -639,61 +754,60 @@
                 });
             }
 
-            // Scroll depth milestones (25 / 50 / 75 / 100%)
-            var firedScroll = {};
-            var checkScroll = function () {
-                var doc = document.documentElement;
-                var scrollable = Math.max(1, doc.scrollHeight - window.innerHeight);
-                var pct = Math.min(100, Math.round((window.scrollY / scrollable) * 100));
-                [25, 50, 75, 100].forEach(function (milestone) {
-                    if (pct >= milestone && !firedScroll[milestone]) {
-                        firedScroll[milestone] = true;
-                        track('scroll', milestone, null);
+            if (!isPreview) {
+                var firedScroll = {};
+                var checkScroll = function () {
+                    var doc = document.documentElement;
+                    var scrollable = Math.max(1, doc.scrollHeight - window.innerHeight);
+                    var pct = Math.min(100, Math.round((window.scrollY / scrollable) * 100));
+                    [25, 50, 75, 100].forEach(function (milestone) {
+                        if (pct >= milestone && !firedScroll[milestone]) {
+                            firedScroll[milestone] = true;
+                            track('scroll', milestone, null);
+                        }
+                    });
+                };
+                window.addEventListener('scroll', checkScroll, { passive: true });
+
+                var copyTracked = false;
+                document.addEventListener('copy', function () {
+                    if (!copyTracked) {
+                        copyTracked = true;
+                        track('copy_text', null, null);
                     }
                 });
-            };
-            window.addEventListener('scroll', checkScroll, { passive: true });
+                window.addEventListener('beforeprint', function () {
+                    track('print_save', null, { method: 'print' });
+                });
+                document.addEventListener('keydown', function (e) {
+                    if ((e.ctrlKey || e.metaKey) && String(e.key || '').toLowerCase() === 's') {
+                        track('print_save', null, { method: 'save_shortcut' });
+                    }
+                });
 
-            // Copy & print/save signals
-            var copyTracked = false;
-            document.addEventListener('copy', function () {
-                if (!copyTracked) {
-                    copyTracked = true;
-                    track('copy_text', null, null);
-                }
-            });
-            window.addEventListener('beforeprint', function () {
-                track('print_save', null, { method: 'print' });
-            });
-            document.addEventListener('keydown', function (e) {
-                if ((e.ctrlKey || e.metaKey) && String(e.key || '').toLowerCase() === 's') {
-                    track('print_save', null, { method: 'save_shortcut' });
-                }
-            });
-
-            // Active visible dwell time flushed on hide/leave
-            var visibleStart = document.visibilityState === 'hidden' ? null : Date.now();
-            var accumulatedMs = 0;
-            var lastReportedSec = 0;
-            var flushDwell = function () {
-                if (visibleStart !== null) {
-                    accumulatedMs += Math.max(0, Date.now() - visibleStart);
-                    visibleStart = null;
-                }
-                var totalSec = Math.round(accumulatedMs / 1000);
-                if (totalSec > lastReportedSec && totalSec >= 2) {
-                    lastReportedSec = totalSec;
-                    track('dwell', totalSec, null);
-                }
-            };
-            document.addEventListener('visibilitychange', function () {
-                if (document.visibilityState === 'hidden') {
-                    flushDwell();
-                } else {
-                    visibleStart = Date.now();
-                }
-            });
-            window.addEventListener('pagehide', flushDwell);
+                var visibleStart = document.visibilityState === 'hidden' ? null : Date.now();
+                var accumulatedMs = 0;
+                var lastReportedSec = 0;
+                var flushDwell = function () {
+                    if (visibleStart !== null) {
+                        accumulatedMs += Math.max(0, Date.now() - visibleStart);
+                        visibleStart = null;
+                    }
+                    var totalSec = Math.round(accumulatedMs / 1000);
+                    if (totalSec > lastReportedSec && totalSec >= 2) {
+                        lastReportedSec = totalSec;
+                        track('dwell', totalSec, null);
+                    }
+                };
+                document.addEventListener('visibilitychange', function () {
+                    if (document.visibilityState === 'hidden') {
+                        flushDwell();
+                    } else {
+                        visibleStart = Date.now();
+                    }
+                });
+                window.addEventListener('pagehide', flushDwell);
+            }
         })();
     </script>
 </body>

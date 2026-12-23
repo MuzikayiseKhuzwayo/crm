@@ -6,6 +6,8 @@ use DateTimeZone;
 use VentureDrake\LaravelCrm\Models\EmailAccount;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinTemplate;
+use VentureDrake\LaravelCrm\Services\OutreachAssetBlueprintRegistry;
+use VentureDrake\LaravelCrm\Services\OutreachAssetThemeResolver;
 
 trait HasSequenceAndSafetyForm
 {
@@ -38,6 +40,29 @@ trait HasSequenceAndSafetyForm
     public string $asset_modal_reassurance = '';
 
     public ?int $asset_modal_delay_seconds = null;
+
+    // Campaign Asset Blueprint & Brand Kit overrides
+    public string $asset_blueprint_key = '';
+
+    public string $asset_target_business_label = '';
+
+    public string $asset_kpi_labels = '';
+
+    public string $asset_offer_angle = '';
+
+    public string $brand_kit_theme_preset = '';
+
+    public string $brand_kit_accent_color = '';
+
+    public string $brand_kit_brand_name = '';
+
+    public string $brand_kit_brand_subtitle = '';
+
+    public string $brand_kit_brand_footer_left = '';
+
+    public string $brand_kit_brand_email = '';
+
+    public string $brand_kit_logo_url = '';
 
     public bool $warmup_enabled = false;
 
@@ -119,6 +144,24 @@ trait HasSequenceAndSafetyForm
         $this->asset_modal_cta = (string) ($campaign->asset_modal_cta ?? '');
         $this->asset_modal_reassurance = (string) ($campaign->asset_modal_reassurance ?? '');
         $this->asset_modal_delay_seconds = $campaign->asset_modal_delay_seconds !== null ? (int) $campaign->asset_modal_delay_seconds : null;
+
+        $blueprint = is_array($campaign->asset_blueprint_json) ? $campaign->asset_blueprint_json : [];
+        $this->asset_blueprint_key = (string) ($blueprint['blueprint_key'] ?? $blueprint['key'] ?? '');
+        $this->asset_target_business_label = (string) ($blueprint['target_business_label'] ?? '');
+        $this->asset_kpi_labels = is_array($blueprint['kpi_labels'] ?? null)
+            ? implode(', ', array_filter(array_map('strval', $blueprint['kpi_labels'])))
+            : '';
+        $this->asset_offer_angle = (string) ($blueprint['offer_angle'] ?? '');
+
+        $brandKit = is_array($campaign->brand_kit_json) ? $campaign->brand_kit_json : [];
+        $this->brand_kit_theme_preset = (string) ($brandKit['theme_preset'] ?? '');
+        $this->brand_kit_accent_color = (string) ($brandKit['accent_color'] ?? '');
+        $this->brand_kit_brand_name = (string) ($brandKit['brand_name'] ?? '');
+        $this->brand_kit_brand_subtitle = (string) ($brandKit['brand_subtitle'] ?? '');
+        $this->brand_kit_brand_footer_left = (string) ($brandKit['brand_footer_left'] ?? '');
+        $this->brand_kit_brand_email = (string) ($brandKit['brand_email'] ?? '');
+        $this->brand_kit_logo_url = (string) ($brandKit['logo_url'] ?? '');
+
         $this->warmup_enabled = (bool) $campaign->warmup_enabled;
         $this->warmup_cap_percent = (int) ($campaign->warmup_cap_percent ?: 40);
         $this->status = (string) $campaign->status;
@@ -329,6 +372,17 @@ trait HasSequenceAndSafetyForm
             'asset_modal_cta' => 'nullable|string|max:120',
             'asset_modal_reassurance' => 'nullable|string|max:255',
             'asset_modal_delay_seconds' => 'nullable|integer|min:1|max:120',
+            'asset_blueprint_key' => 'nullable|string|max:64',
+            'asset_target_business_label' => 'nullable|string|max:120',
+            'asset_kpi_labels' => 'nullable|string|max:500',
+            'asset_offer_angle' => 'nullable|string|max:1000',
+            'brand_kit_theme_preset' => 'nullable|string|in:,obsidian,paper,clean-saas,midnight',
+            'brand_kit_accent_color' => ['nullable', 'string', 'max:16', 'regex:/^(#?[0-9a-fA-F]{3}|#?[0-9a-fA-F]{6})?$/'],
+            'brand_kit_brand_name' => 'nullable|string|max:120',
+            'brand_kit_brand_subtitle' => 'nullable|string|max:160',
+            'brand_kit_brand_footer_left' => 'nullable|string|max:200',
+            'brand_kit_brand_email' => 'nullable|email|max:160',
+            'brand_kit_logo_url' => 'nullable|url|max:500',
             'warmup_enabled' => 'boolean',
             'warmup_cap_percent' => 'required|integer|min:1|max:100',
             'daily_connect_limit' => 'required|integer|min:1|max:100',
@@ -406,6 +460,76 @@ trait HasSequenceAndSafetyForm
             ['id' => LinkedinCampaign::PERSONA_DUBSTRATA, 'name' => 'Dubstrata (Quant / Market Microstructure)'],
             ['id' => LinkedinCampaign::PERSONA_TECHFUSION_AUTOMATA, 'name' => 'Techfusion Automata (Systems & Automation)'],
         ];
+    }
+
+    /**
+     * @return array<int, array{id: string, name: string}>
+     */
+    public function assetBlueprintOptions(): array
+    {
+        return OutreachAssetBlueprintRegistry::options();
+    }
+
+    /**
+     * @return array<int, array{id: string, name: string}>
+     */
+    public function themePresetOptions(): array
+    {
+        return OutreachAssetThemeResolver::presetOptions();
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    protected function normalizedBrandKitJson(): ?array
+    {
+        $kit = array_filter([
+            'theme_preset' => trim($this->brand_kit_theme_preset),
+            'accent_color' => trim($this->brand_kit_accent_color) !== ''
+                ? OutreachAssetThemeResolver::normalizeHex($this->brand_kit_accent_color, '')
+                : '',
+            'brand_name' => trim($this->brand_kit_brand_name),
+            'brand_subtitle' => trim($this->brand_kit_brand_subtitle),
+            'brand_footer_left' => trim($this->brand_kit_brand_footer_left),
+            'brand_email' => trim($this->brand_kit_brand_email),
+            'logo_url' => trim($this->brand_kit_logo_url),
+        ], static fn (string $v): bool => $v !== '');
+
+        return $kit !== [] ? $kit : null;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    protected function normalizedAssetBlueprintJson(): ?array
+    {
+        $key = trim($this->asset_blueprint_key);
+        $targetLabel = trim($this->asset_target_business_label);
+        $offerAngle = trim($this->asset_offer_angle);
+        $kpis = array_values(array_filter(
+            array_map('trim', explode(',', $this->asset_kpi_labels)),
+            static fn (string $k): bool => $k !== ''
+        ));
+
+        if ($key === '' && $targetLabel === '' && $offerAngle === '' && $kpis === []) {
+            return null;
+        }
+
+        $blueprint = [
+            'blueprint_key' => $key !== '' ? $key : OutreachAssetBlueprintRegistry::BLUEPRINT_CUSTOM,
+        ];
+
+        if ($targetLabel !== '') {
+            $blueprint['target_business_label'] = $targetLabel;
+        }
+        if ($kpis !== []) {
+            $blueprint['kpi_labels'] = $kpis;
+        }
+        if ($offerAngle !== '') {
+            $blueprint['offer_angle'] = $offerAngle;
+        }
+
+        return $blueprint;
     }
 
     /**

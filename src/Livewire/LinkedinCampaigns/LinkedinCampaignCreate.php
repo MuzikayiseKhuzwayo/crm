@@ -68,6 +68,8 @@ class LinkedinCampaignCreate extends Component
             'asset_modal_cta' => trim($this->asset_modal_cta) !== '' ? trim($this->asset_modal_cta) : null,
             'asset_modal_reassurance' => trim($this->asset_modal_reassurance) !== '' ? trim($this->asset_modal_reassurance) : null,
             'asset_modal_delay_seconds' => $this->asset_modal_delay_seconds !== null && $this->asset_modal_delay_seconds > 0 ? (int) $this->asset_modal_delay_seconds : null,
+            'brand_kit_json' => $this->normalizedBrandKitJson(),
+            'asset_blueprint_json' => $this->normalizedAssetBlueprintJson(),
             'warmup_enabled' => $this->warmup_enabled,
             'warmup_cap_percent' => $this->warmup_cap_percent,
             'status' => $this->status,
@@ -102,6 +104,8 @@ class LinkedinCampaignCreate extends Component
             'platformOptions' => $this->platformOptions(),
             'emailAccounts' => $this->emailAccounts(),
             'brandPersonaOptions' => $this->brandPersonaOptions(),
+            'assetBlueprintOptions' => $this->assetBlueprintOptions(),
+            'themePresetOptions' => $this->themePresetOptions(),
             'weekdays' => $this->weekdayOptions(),
             'timezones' => $this->timezoneOptions(),
         ]);

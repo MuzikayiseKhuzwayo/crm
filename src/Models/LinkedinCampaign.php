@@ -114,6 +114,8 @@ class LinkedinCampaign extends Model
         'replied_count' => 'integer',
         'failed_count' => 'integer',
         'asset_modal_delay_seconds' => 'integer',
+        'brand_kit_json' => 'array',
+        'asset_blueprint_json' => 'array',
     ];
 
     protected $searchable = [

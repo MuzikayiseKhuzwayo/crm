@@ -16,13 +16,17 @@ use VentureDrake\LaravelCrm\Models\OutreachAsset;
 use VentureDrake\LaravelCrm\Models\OutreachAssetEvent;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 use VentureDrake\LaravelCrm\Services\Agent\TelegramBotService;
+use VentureDrake\LaravelCrm\Services\OutreachAssetGeneratorService;
 use VentureDrake\LaravelCrm\Services\OutreachAssetModalResolver;
 
 class OutreachAssetPortalController extends Controller
 {
-    public function __construct(private ?OutreachAssetModalResolver $modalResolver = null)
-    {
+    public function __construct(
+        private ?OutreachAssetModalResolver $modalResolver = null,
+        private ?OutreachAssetGeneratorService $generator = null
+    ) {
         $this->modalResolver = $modalResolver ?? new OutreachAssetModalResolver;
+        $this->generator = $generator ?? new OutreachAssetGeneratorService;
     }
 
     public function brandLogo()
@@ -88,13 +92,13 @@ class OutreachAssetPortalController extends Controller
         }
 
         $logoFile = $this->brandLogoPath();
-        $logoDataUri = File::exists($logoFile)
+        $logoDataUri = (! empty($modal['theme']['is_legacy_persona']) && File::exists($logoFile))
             ? 'data:image/png;base64,'.base64_encode(File::get($logoFile))
             : '';
 
         $content = $asset->content_json ?? [];
         $canonicalUrl = $request->url();
-        $brandLogoUrl = route('laravel-crm.portal.outreach-assets.brand-logo');
+        $brandLogoUrl = $modal['logo_url'] ?: route('laravel-crm.portal.outreach-assets.brand-logo');
         $eventsUrl = route('laravel-crm.portal.outreach-assets.events', ['asset' => $asset->external_id]);
 
         $fullImage = $this->resolveStorageFile($asset->imagePath());
@@ -241,13 +245,87 @@ class OutreachAssetPortalController extends Controller
             }
         }
 
+        $pdfModal = $this->modalResolver->resolve($asset, $request);
+
         $pdf = Pdf::loadView('laravel-crm::portal.outreach-assets.pdf', [
             'asset' => $asset,
             'content' => $asset->content_json ?? [],
+            'modal' => $pdfModal,
             'imageDataUri' => $imageDataUri,
         ]);
 
         return $pdf->stream(($asset->slug ?: 'briefing').'.pdf');
+    }
+
+    /**
+     * Render a realistic unsaved sample asset using the campaign's current Brand Kit
+     * and Asset Blueprint so operators can inspect the exact look & feel before enrolling leads.
+     */
+    public function campaignPreview(Request $request, LinkedinCampaign $linkedinCampaign)
+    {
+        $previewCampaign = clone $linkedinCampaign;
+
+        $brandKit = is_array($previewCampaign->brand_kit_json) ? $previewCampaign->brand_kit_json : [];
+        foreach ([
+            'preset' => 'theme_preset',
+            'theme_preset' => 'theme_preset',
+            'accent' => 'accent_color',
+            'accent_color' => 'accent_color',
+            'brand_name' => 'brand_name',
+            'brand_subtitle' => 'brand_subtitle',
+            'brand_footer_left' => 'brand_footer_left',
+            'brand_email' => 'brand_email',
+            'logo_url' => 'logo_url',
+        ] as $queryKey => $kitKey) {
+            $val = trim((string) $request->query($queryKey, ''));
+            if ($val !== '') {
+                $brandKit[$kitKey] = $val;
+            }
+        }
+        if ($brandKit !== []) {
+            $previewCampaign->brand_kit_json = $brandKit;
+        }
+
+        $blueprintOverride = null;
+        $blueprintKey = trim((string) $request->query('blueprint', ''));
+        if ($blueprintKey !== '') {
+            $blueprintOverride = array_merge(
+                is_array($previewCampaign->asset_blueprint_json) ? $previewCampaign->asset_blueprint_json : [],
+                ['blueprint_key' => $blueprintKey]
+            );
+            $previewCampaign->asset_blueprint_json = $blueprintOverride;
+        }
+
+        $sampleAsset = $this->generator->buildSampleAssetForCampaign($previewCampaign, $blueprintOverride);
+        $modal = $this->modalResolver->resolve($sampleAsset, $request, $previewCampaign);
+        $content = $sampleAsset->content_json ?? [];
+        $brandName = $modal['brand_name'];
+
+        $logoFile = $this->brandLogoPath();
+        $logoDataUri = (! empty($modal['theme']['is_legacy_persona']) && File::exists($logoFile))
+            ? 'data:image/png;base64,'.base64_encode(File::get($logoFile))
+            : '';
+
+        return view('laravel-crm::portal.outreach-assets.show', [
+            'asset' => $sampleAsset,
+            'content' => $content,
+            'modal' => $modal,
+            'isPreview' => true,
+            'eventsUrl' => '',
+            'attributionQuery' => [],
+            'imageUrl' => null,
+            'hasPdfFile' => false,
+            'logoDataUri' => $logoDataUri,
+            'brandLogoUrl' => $modal['logo_url'] ?: route('laravel-crm.portal.outreach-assets.brand-logo'),
+            'canonicalUrl' => $request->url(),
+            'ogTitle' => trim((string) ($content['headline'] ?? $sampleAsset->title)).' — '.$brandName,
+            'ogDescription' => Str::limit(trim(strip_tags((string) ($content['executive_summary'] ?? ''))), 190, '...'),
+            'ogImageUrl' => $modal['logo_url'] ?: route('laravel-crm.portal.outreach-assets.brand-logo'),
+            'ogImageMime' => 'image/png',
+            'ogImageWidth' => null,
+            'ogImageHeight' => null,
+            'twitterCard' => 'summary',
+        ]);
     }
 
     public function trackEvent(Request $request, string $asset): Response
