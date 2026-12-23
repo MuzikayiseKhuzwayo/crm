@@ -24,6 +24,7 @@ class CalendarSyncService
     public const TIMEZONE_SETTING_KEY = 'calendar_sync_timezone';
 
     public const SKIP_ROUTINE_SETTING_KEY = 'calendar_sync_skip_routine';
+
     private const FREEMAIL_DOMAINS = [
         'gmail.com',
         'googlemail.com',
@@ -84,12 +85,23 @@ class CalendarSyncService
             'created' => 0,
             'updated' => 0,
             'linked' => 0,
+            'credentials_aggregated' => 0,
             'cancelled' => 0,
             'skipped' => 0,
             'errors' => [],
         ];
 
-        $contactIndex = $this->buildContactIndex();
+        $resolver = app(ContactIdentityResolver::class);
+        $indexCache = [];
+        $getIndex = function (?int $tid) use (&$indexCache, $resolver): array {
+            $key = $tid ?? 0;
+            if (! isset($indexCache[$key])) {
+                $indexCache[$key] = $resolver->buildIndex($tid);
+            }
+
+            return $indexCache[$key];
+        };
+        $contactIndex = $getIndex($teamFilter);
 
         // 1. CalDAV sync across active EmailAccounts (deduplicated per team + mailbox;
         //    Resend/API accounts store Private Email mailbox creds under imap_username/imap_password)
@@ -252,6 +264,7 @@ class CalendarSyncService
             $startAt = null;
             $finishAt = null;
             $attendees = [];
+            $attendeeNames = [];
 
             foreach ($lines as $line) {
                 $line = trim($line);
@@ -293,6 +306,9 @@ class CalendarSyncService
                         $email = strtolower(trim((string) preg_replace('/^mailto:/i', '', trim($value))));
                         if ($email !== '' && filter_var($email, FILTER_VALIDATE_EMAIL)) {
                             $attendees[] = $email;
+                            if (! empty($params['CN']) && ! isset($attendeeNames[$email])) {
+                                $attendeeNames[$email] = trim($params['CN']);
+                            }
                         }
                         break;
                 }
@@ -316,6 +332,7 @@ class CalendarSyncService
                 'start_at' => $startAt,
                 'finish_at' => $finishAt ?? $startAt->copy()->addMinutes(30),
                 'attendees' => $attendees,
+                'attendee_names' => $attendeeNames,
             ];
         }
 
@@ -341,6 +358,10 @@ class CalendarSyncService
         array &$stats,
         Carbon $nowUtc
     ): void {
+        $resolver = app(ContactIdentityResolver::class);
+        $ownContext = $resolver->workspaceOwnContext($teamId, $accountLabel);
+        $resolvedIndex = $teamId !== null ? $resolver->buildIndex($teamId) : $contactIndex;
+
         foreach ($events as $event) {
             /** @var Carbon $startAt */
             $startAt = $event['start_at'];
@@ -352,9 +373,7 @@ class CalendarSyncService
 
             $externalAttendees = array_values(array_filter(
                 $event['attendees'],
-                fn (string $email) => $email !== $accountLabel
-                    && ! str_ends_with($email, '@group.calendar.google.com')
-                    && ! str_ends_with($email, '@resource.calendar.google.com')
+                fn (string $email) => ! $resolver->isOwnOrIgnoredEmail($email, $ownContext)
             ));
 
             if ($event['status'] === 'CANCELLED') {
@@ -382,9 +401,16 @@ class CalendarSyncService
                 continue;
             }
 
-            $linked = $this->matchCrmEntity($externalAttendees, $contactIndex);
+            $signals = $resolver->extractMeetingSignals($event, $ownContext, $teamId, $accountLabel);
+            $linked = $resolver->resolveFromSignals($signals, $resolvedIndex, $ownContext);
             if ($linked !== null) {
                 $stats['linked']++;
+                if (! $dryRun) {
+                    $agg = $resolver->aggregateCredentials($linked, $signals, $teamId);
+                    if ($agg['emails_added'] !== [] || $agg['linkedin_updated']) {
+                        $stats['credentials_aggregated'] = ($stats['credentials_aggregated'] ?? 0) + 1;
+                    }
+                }
             }
 
             $existing = Meeting::withoutGlobalScopes()
@@ -945,83 +971,174 @@ class CalendarSyncService
     }
 
     /**
-     * @return array{by_email: array<string, array{type: string, id: int}>, by_domain: array<string, array{type: string, id: int}>}
+     * Retroactively re-match existing synced meetings against canonical CRM Leads/People,
+     * aggregate newly discovered credentials, and optionally create leads for unmatched business meetings.
+     *
+     * @return array{scanned: int, matched: int, updated: int, credentials_aggregated: int, leads_created: int, still_unmatched: int, details: array<int, array<string, mixed>>}
      */
-    protected function buildContactIndex(): array
+    public function rematchMeetings(?int $teamId = null, bool $createMissing = false, bool $dryRun = false): array
     {
-        $byEmail = [];
-        $byDomain = [];
+        $resolver = app(ContactIdentityResolver::class);
+        $classifier = app(CalendarMeetingClassifier::class);
 
-        $emails = Email::withoutGlobalScopes()
-            ->where('emailable_type', Person::class)
+        $meetings = Meeting::withoutGlobalScopes()
+            ->when($teamId !== null, fn ($q) => $q->where('team_id', $teamId))
+            ->orderByDesc('start_at')
             ->get();
 
-        $personIds = $emails->pluck('emailable_id')->filter()->unique()->values()->all();
-        $leadsByPerson = [];
+        $indexByTeam = [];
+        $ownByTeam = [];
 
-        if ($personIds !== []) {
-            $leads = Lead::withoutGlobalScopes()
-                ->whereIn('person_id', $personIds)
-                ->orderByDesc('id')
-                ->get(['id', 'person_id']);
+        $stats = [
+            'scanned' => $meetings->count(),
+            'matched' => 0,
+            'updated' => 0,
+            'credentials_aggregated' => 0,
+            'leads_created' => 0,
+            'still_unmatched' => 0,
+            'details' => [],
+        ];
 
-            foreach ($leads as $lead) {
-                $pid = (int) $lead->person_id;
-                if (! isset($leadsByPerson[$pid])) {
-                    $leadsByPerson[$pid] = (int) $lead->id;
-                }
+        foreach ($meetings as $meeting) {
+            $mTeamId = $meeting->team_id ? (int) $meeting->team_id : $teamId;
+            $teamKey = $mTeamId ?? 0;
+            if (! isset($indexByTeam[$teamKey])) {
+                $indexByTeam[$teamKey] = $resolver->buildIndex($mTeamId);
+                $ownByTeam[$teamKey] = $resolver->workspaceOwnContext($mTeamId);
             }
-        }
 
-        foreach ($emails as $emailModel) {
-            $addr = strtolower(trim((string) $emailModel->address));
-            $personId = (int) $emailModel->emailable_id;
-            if ($addr === '' || $personId <= 0) {
+            $own = $ownByTeam[$teamKey];
+            if (! empty($meeting->calendar_account) && filter_var($meeting->calendar_account, FILTER_VALIDATE_EMAIL)) {
+                $own['emails'][strtolower((string) $meeting->calendar_account)] = true;
+            }
+
+            $signals = $resolver->extractMeetingSignals($meeting, $own, $mTeamId, $meeting->calendar_account);
+            $match = $resolver->resolveFromSignals($signals, $indexByTeam[$teamKey], $own);
+
+            if ($match !== null) {
+                $stats['matched']++;
+                $needsUpdate = $meeting->meetingable_type !== $match['type']
+                    || (int) $meeting->meetingable_id !== (int) $match['id'];
+
+                if ($needsUpdate) {
+                    if (! $dryRun) {
+                        $meeting->forceFill([
+                            'meetingable_type' => $match['type'],
+                            'meetingable_id' => $match['id'],
+                        ])->saveQuietly();
+                    }
+                    $stats['updated']++;
+                }
+
+                $agg = ['emails_added' => [], 'linkedin_updated' => false];
+                if (! $dryRun) {
+                    $agg = $resolver->aggregateCredentials($match, $signals, $mTeamId);
+                    if ($agg['emails_added'] !== [] || $agg['linkedin_updated']) {
+                        $stats['credentials_aggregated']++;
+                    }
+                }
+
+                $stats['details'][] = [
+                    'meeting_id' => (int) $meeting->id,
+                    'name' => (string) $meeting->name,
+                    'status' => $needsUpdate ? 'relinked' : 'confirmed',
+                    'target' => class_basename($match['type']).'#'.$match['id'],
+                    'matched_by' => $match['matched_by'],
+                    'emails_added' => $agg['emails_added'],
+                    'linkedin_updated' => $agg['linkedin_updated'],
+                ];
+
                 continue;
             }
 
-            $target = isset($leadsByPerson[$personId])
-                ? ['type' => Lead::class, 'id' => $leadsByPerson[$personId]]
-                : ['type' => Person::class, 'id' => $personId];
+            // No existing CRM match: optionally create a clean Lead+Person for genuine external business meetings
+            $classification = $classifier->classify($meeting);
+            $hasActionableSignal = $signals['emails'] !== [] || $signals['linkedin_urls'] !== [];
+            $isGroupBriefing = count($signals['emails']) > 5;
 
-            $byEmail[$addr] = $target;
+            if ($createMissing && $hasActionableSignal && ! $isGroupBriefing && $classification['status'] !== 'non_call_event') {
+                if (! $dryRun) {
+                    $lead = $resolver->createLeadForMeeting($meeting, $signals, $meeting->user_owner_id ? (int) $meeting->user_owner_id : null);
+                    $meeting->forceFill([
+                        'meetingable_type' => Lead::class,
+                        'meetingable_id' => $lead->id,
+                    ])->saveQuietly();
+                    // Refresh team index so subsequent meetings with same person match this newly created lead
+                    $indexByTeam[$teamKey] = $resolver->buildIndex($mTeamId);
 
-            $parts = explode('@', $addr);
-            if (count($parts) === 2) {
-                $domain = $parts[1];
-                if (! in_array($domain, self::FREEMAIL_DOMAINS, true) && ! isset($byDomain[$domain])) {
-                    $byDomain[$domain] = $target;
+                    $stats['details'][] = [
+                        'meeting_id' => (int) $meeting->id,
+                        'name' => (string) $meeting->name,
+                        'status' => 'created_lead',
+                        'target' => 'Lead#'.$lead->id,
+                        'matched_by' => 'auto_created',
+                        'emails_added' => $signals['emails'],
+                        'linkedin_updated' => $signals['linkedin_urls'] !== [],
+                    ];
+                } else {
+                    $stats['details'][] = [
+                        'meeting_id' => (int) $meeting->id,
+                        'name' => (string) $meeting->name,
+                        'status' => 'would_create_lead',
+                        'target' => null,
+                        'matched_by' => 'dry_run',
+                        'emails_added' => $signals['emails'],
+                        'linkedin_updated' => $signals['linkedin_urls'] !== [],
+                    ];
                 }
+                $stats['leads_created']++;
+
+                continue;
             }
+
+            $stats['still_unmatched']++;
+            $stats['details'][] = [
+                'meeting_id' => (int) $meeting->id,
+                'name' => (string) $meeting->name,
+                'status' => 'unmatched',
+                'target' => null,
+                'matched_by' => $classification['status'],
+                'emails_added' => [],
+                'linkedin_updated' => false,
+            ];
         }
 
-        return [
-            'by_email' => $byEmail,
-            'by_domain' => $byDomain,
-        ];
+        return $stats;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    protected function buildContactIndex(): array
+    {
+        return app(ContactIdentityResolver::class)->buildIndex();
     }
 
     /**
      * @param  array<int, string>  $externalAttendees
-     * @param  array{by_email: array<string, array{type: string, id: int}>, by_domain: array<string, array{type: string, id: int}>}  $contactIndex
+     * @param  array<string, mixed>  $contactIndex
      * @return array{type: string, id: int}|null
      */
     protected function matchCrmEntity(array $externalAttendees, array $contactIndex): ?array
     {
-        foreach ($externalAttendees as $email) {
-            if (isset($contactIndex['by_email'][$email])) {
-                return $contactIndex['by_email'][$email];
-            }
-        }
+        $resolver = app(ContactIdentityResolver::class);
+        $signals = [
+            'emails' => $externalAttendees,
+            'domains' => array_values(array_unique(array_filter(array_map(function (string $email) {
+                $parts = explode('@', $email);
 
-        foreach ($externalAttendees as $email) {
-            $parts = explode('@', $email);
-            if (count($parts) === 2 && isset($contactIndex['by_domain'][$parts[1]])) {
-                return $contactIndex['by_domain'][$parts[1]];
-            }
-        }
+                return count($parts) === 2 && ! in_array($parts[1], ContactIdentityResolver::FREEMAIL_DOMAINS, true) ? $parts[1] : null;
+            }, $externalAttendees)))),
+            'linkedin_urls' => [],
+            'linkedin_slugs' => [],
+            'candidate_names' => [],
+            'title' => '',
+            'description' => '',
+        ];
 
-        return null;
+        $match = $resolver->resolveFromSignals($signals, $contactIndex);
+
+        return $match ? ['type' => $match['type'], 'id' => $match['id']] : null;
     }
 
     /**

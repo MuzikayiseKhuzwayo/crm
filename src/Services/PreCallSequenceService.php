@@ -6,7 +6,6 @@ use Carbon\Carbon;
 use Carbon\CarbonInterface;
 use Illuminate\Support\Facades\DB;
 use Ramsey\Uuid\Uuid;
-use VentureDrake\LaravelCrm\Models\Email;
 use VentureDrake\LaravelCrm\Models\EmailAccount;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
@@ -276,66 +275,76 @@ class PreCallSequenceService
      */
     protected function resolveOrCreateLeadForMeeting(Meeting $meeting, array $attendeeEmails, ?int $userId = null): Lead
     {
+        $resolver = app(ContactIdentityResolver::class);
+        $teamId = $meeting->team_id ? (int) $meeting->team_id : null;
+        $own = $resolver->workspaceOwnContext($teamId, $meeting->calendar_account);
+        $signals = $resolver->extractMeetingSignals($meeting, $own, $teamId, $meeting->calendar_account);
+
+        // Merge any explicit override attendee emails into signals (still excluding workspace own emails)
+        foreach ($attendeeEmails as $em) {
+            $addr = strtolower(trim($em));
+            if ($addr !== '' && filter_var($addr, FILTER_VALIDATE_EMAIL) && ! $resolver->isOwnOrIgnoredEmail($addr, $own)) {
+                $signals['emails'][] = $addr;
+            }
+        }
+        $signals['emails'] = array_values(array_unique($signals['emails']));
+
         if ($meeting->meetingable instanceof Lead) {
+            $resolver->aggregateCredentials([
+                'type' => Lead::class,
+                'id' => (int) $meeting->meetingable->id,
+                'lead_id' => (int) $meeting->meetingable->id,
+                'person_id' => $meeting->meetingable->person_id ? (int) $meeting->meetingable->person_id : null,
+            ], $signals, $teamId);
+
             return $meeting->meetingable;
         }
 
-        $person = $meeting->meetingable instanceof Person ? $meeting->meetingable : null;
+        $index = $resolver->buildIndex($teamId);
+        $match = $resolver->resolveFromSignals($signals, $index, $own);
 
-        if (! $person) {
-            $emailRecord = Email::withoutGlobalScopes()
-                ->where('emailable_type', Person::class)
-                ->whereIn('address', $attendeeEmails)
-                ->first();
+        if ($match !== null) {
+            $resolver->aggregateCredentials($match, $signals, $teamId);
 
-            if ($emailRecord) {
-                $person = Person::withoutGlobalScopes()->find($emailRecord->emailable_id);
+            if (! empty($match['lead_id'])) {
+                $lead = Lead::withoutGlobalScopes()->find((int) $match['lead_id']);
+                if ($lead) {
+                    $meeting->update([
+                        'meetingable_type' => Lead::class,
+                        'meetingable_id' => $lead->id,
+                    ]);
+
+                    return $lead;
+                }
+            }
+
+            if (! empty($match['person_id'])) {
+                $person = Person::withoutGlobalScopes()->find((int) $match['person_id']);
+                if ($person) {
+                    $lead = Lead::create([
+                        'external_id' => Uuid::uuid4()->toString(),
+                        'team_id' => $meeting->team_id,
+                        'title' => mb_substr((string) ($meeting->name ?: 'Call with '.$person->name), 0, 255),
+                        'description' => $meeting->description ? mb_substr((string) $meeting->description, 0, 2000) : null,
+                        'person_id' => $person->id,
+                        'organization_id' => $person->organization_id,
+                        'linkedin' => $person->linkedin ?? null,
+                        'user_owner_id' => $userId,
+                        'user_assigned_id' => $userId,
+                        'user_created_id' => $userId,
+                    ]);
+
+                    $meeting->update([
+                        'meetingable_type' => Lead::class,
+                        'meetingable_id' => $lead->id,
+                    ]);
+
+                    return $lead;
+                }
             }
         }
 
-        $primaryEmail = $attendeeEmails[0];
-
-        if (! $person) {
-            $localPart = ucfirst(preg_replace('/[^a-zA-Z0-9]+/', ' ', explode('@', $primaryEmail)[0]) ?: 'Prospect');
-            $parts = preg_split('/\s+/', trim($localPart)) ?: ['Prospect'];
-
-            $person = Person::create([
-                'external_id' => Uuid::uuid4()->toString(),
-                'team_id' => $meeting->team_id,
-                'first_name' => $parts[0] ?? 'Prospect',
-                'last_name' => count($parts) > 1 ? implode(' ', array_slice($parts, 1)) : '',
-                'user_owner_id' => $userId,
-                'user_created_id' => $userId,
-            ]);
-
-            Email::create([
-                'external_id' => Uuid::uuid4()->toString(),
-                'team_id' => $meeting->team_id,
-                'address' => $primaryEmail,
-                'primary' => 1,
-                'type' => 'work',
-                'emailable_type' => Person::class,
-                'emailable_id' => $person->id,
-            ]);
-        }
-
-        $lead = Lead::withoutGlobalScopes()
-            ->where('person_id', $person->id)
-            ->orderByDesc('id')
-            ->first();
-
-        if (! $lead) {
-            $lead = Lead::create([
-                'external_id' => Uuid::uuid4()->toString(),
-                'team_id' => $meeting->team_id,
-                'title' => mb_substr((string) ($meeting->name ?: 'Call with '.$person->name), 0, 255),
-                'description' => $meeting->description ? mb_substr((string) $meeting->description, 0, 2000) : null,
-                'person_id' => $person->id,
-                'user_owner_id' => $userId,
-                'user_assigned_id' => $userId,
-                'user_created_id' => $userId,
-            ]);
-        }
+        $lead = $resolver->createLeadForMeeting($meeting, $signals, $userId);
 
         $meeting->update([
             'meetingable_type' => Lead::class,

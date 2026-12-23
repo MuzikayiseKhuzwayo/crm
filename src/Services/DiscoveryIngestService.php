@@ -95,7 +95,14 @@ class DiscoveryIngestService
             );
 
             // 1. Check existing CRM Lead / Person first — never stage already-known contacts.
-            $existingTarget = $this->findExistingCrmTarget($teamId, $platform, $normalizedHandle, $email);
+            $existingTarget = $this->findExistingCrmTarget(
+                $teamId,
+                $platform,
+                $normalizedHandle,
+                $email,
+                $this->cleanString($contact['display_name'] ?? null, 191),
+                $this->cleanString($contact['profile_url'] ?? null, 500)
+            );
             if ($existingTarget['lead'] !== null || $existingTarget['person'] !== null) {
                 if ($sampleMessages !== []) {
                     $this->syncSamplesToOutreachActivity(
@@ -240,7 +247,9 @@ class DiscoveryIngestService
         ?int $teamId,
         string $platform,
         ?string $normalizedHandle,
-        ?string $email
+        ?string $email,
+        ?string $displayName = null,
+        ?string $profileUrl = null
     ): array {
         if ($platform !== OutreachActivity::PLATFORM_EMAIL && $normalizedHandle !== null) {
             $resolved = $this->activityService->resolveTargetByHandle($teamId, $platform, $normalizedHandle);
@@ -250,7 +259,22 @@ class DiscoveryIngestService
         }
 
         if ($email !== null) {
-            return $this->findCrmTargetByEmail($teamId, $email);
+            $byEmail = $this->findCrmTargetByEmail($teamId, $email);
+            if ($byEmail['lead'] !== null || $byEmail['person'] !== null) {
+                return $byEmail;
+            }
+        }
+
+        if ($displayName !== null || $profileUrl !== null) {
+            $fallback = app(ContactIdentityResolver::class)->resolveExistingBySignals(
+                $teamId,
+                $email,
+                $profileUrl,
+                $displayName
+            );
+            if ($fallback['lead'] !== null || $fallback['person'] !== null) {
+                return $fallback;
+            }
         }
 
         return ['lead' => null, 'person' => null];

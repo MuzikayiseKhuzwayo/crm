@@ -11,6 +11,7 @@ use VentureDrake\LaravelCrm\Models\Activity;
 use VentureDrake\LaravelCrm\Models\Address;
 use VentureDrake\LaravelCrm\Models\Call;
 use VentureDrake\LaravelCrm\Models\ChatConversation;
+use VentureDrake\LaravelCrm\Models\Deal;
 use VentureDrake\LaravelCrm\Models\Email;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
@@ -373,7 +374,7 @@ class LeadHygieneService
                 $stats['urn_aliases_saved'][] = $urn;
             }
 
-            // 2. Backfill non-opaque social columns onto target Lead / Person when missing.
+            // 2. Backfill non-opaque social columns and organization_id onto target Lead when missing.
             foreach (['linkedin', 'instagram', 'facebook', 'x_handle', 'skool'] as $col) {
                 if (! Schema::hasColumn($target->getTable(), $col)) {
                     continue;
@@ -383,6 +384,9 @@ class LeadHygieneService
                 if ($targetVal === '' && $dupVal !== '' && ! ($col === 'linkedin' && self::isOpaqueLinkedinHandle($dupVal))) {
                     $target->forceFill([$col => $dupVal])->saveQuietly();
                 }
+            }
+            if (empty($target->organization_id) && ! empty($duplicate->organization_id)) {
+                $target->forceFill(['organization_id' => $duplicate->organization_id])->saveQuietly();
             }
 
             // 3. Reparent OutreachActivity rows (deduplicating on content_hash if target already has same message).
@@ -491,14 +495,21 @@ class LeadHygieneService
                 }
             }
 
-            // 7. Soft-delete duplicate Lead (and orphaned placeholder/URN Person if unreferenced).
+            // 7. Soft-delete duplicate Lead, then merge duplicate Person credentials & relations into target Person.
             $dupPerson = $duplicate->person;
             if ($actorUserId !== null && Schema::hasColumn($duplicate->getTable(), 'user_deleted_id')) {
                 $duplicate->forceFill(['user_deleted_id' => $actorUserId])->saveQuietly();
             }
             $duplicate->delete();
 
-            if (
+            if ($dupPerson && $target->person && $dupPerson->id !== $target->person->id) {
+                $stillReferenced = Lead::withoutGlobalScope(BelongsToTeamsScope::class)
+                    ->where('person_id', $dupPerson->id)
+                    ->exists();
+                if (! $stillReferenced) {
+                    $this->mergePersonInto($dupPerson, $target->person, $actorUserId);
+                }
+            } elseif (
                 $dupPerson
                 && $dupPerson->id !== $target->person_id
                 && (self::isOpaqueLinkedinHandle($dupPerson->first_name) || self::isPlaceholderInboundName($dupPerson->name))
@@ -513,6 +524,347 @@ class LeadHygieneService
 
             return $stats;
         });
+    }
+
+    /**
+     * Merge a duplicate Person into a surviving target Person, aggregating all emails, phones,
+     * addresses, social handles, deals, meetings, outreach activities, notes, and tasks.
+     *
+     * @return array{emails_moved: int, phones_moved: int, deals_moved: int, meetings_moved: int}
+     */
+    public function mergePersonInto(Person $duplicate, Person $target, ?int $actorUserId = null): array
+    {
+        if ($duplicate->id === $target->id) {
+            return ['emails_moved' => 0, 'phones_moved' => 0, 'deals_moved' => 0, 'meetings_moved' => 0];
+        }
+
+        return DB::transaction(function () use ($duplicate, $target, $actorUserId): array {
+            $stats = [
+                'emails_moved' => 0,
+                'phones_moved' => 0,
+                'deals_moved' => 0,
+                'meetings_moved' => 0,
+            ];
+
+            // Backfill missing social handles & organization_id on target Person
+            foreach (['linkedin', 'instagram', 'facebook', 'x_handle', 'skool'] as $col) {
+                if (! Schema::hasColumn($target->getTable(), $col)) {
+                    continue;
+                }
+                $dupVal = trim((string) ($duplicate->{$col} ?? ''));
+                $targetVal = trim((string) ($target->{$col} ?? ''));
+                if ($targetVal === '' && $dupVal !== '' && ! ($col === 'linkedin' && self::isOpaqueLinkedinHandle($dupVal))) {
+                    $target->forceFill([$col => $dupVal])->saveQuietly();
+                }
+            }
+            if (empty($target->organization_id) && ! empty($duplicate->organization_id)) {
+                $target->forceFill(['organization_id' => $duplicate->organization_id])->saveQuietly();
+            }
+
+            // Move & deduplicate Email rows
+            if (Schema::hasTable((new Email)->getTable())) {
+                $existingEmails = Email::withoutGlobalScopes()
+                    ->where('emailable_type', Person::class)
+                    ->where('emailable_id', $target->id)
+                    ->pluck('address')
+                    ->map(fn ($a) => strtolower(trim((string) $a)))
+                    ->all();
+                $existingSet = array_flip($existingEmails);
+                $targetHasPrimary = $existingEmails !== [];
+
+                $dupEmails = Email::withoutGlobalScopes()
+                    ->where('emailable_type', Person::class)
+                    ->where('emailable_id', $duplicate->id)
+                    ->get();
+
+                foreach ($dupEmails as $email) {
+                    $addr = strtolower(trim((string) ($email->address ?? '')));
+                    if ($addr === '' || isset($existingSet[$addr])) {
+                        $email->delete();
+
+                        continue;
+                    }
+                    $email->forceFill([
+                        'emailable_id' => $target->id,
+                        'primary' => $targetHasPrimary ? 0 : 1,
+                    ])->saveQuietly();
+                    $targetHasPrimary = true;
+                    $existingSet[$addr] = true;
+                    $stats['emails_moved']++;
+                }
+            }
+
+            // Move & deduplicate Phone rows
+            if (Schema::hasTable((new Phone)->getTable())) {
+                $existingPhones = Phone::withoutGlobalScopes()
+                    ->where('phoneable_type', Person::class)
+                    ->where('phoneable_id', $target->id)
+                    ->pluck('number')
+                    ->map(fn ($n) => preg_replace('/\D+/', '', (string) $n))
+                    ->all();
+                $phoneSet = array_flip(array_filter($existingPhones));
+
+                $dupPhones = Phone::withoutGlobalScopes()
+                    ->where('phoneable_type', Person::class)
+                    ->where('phoneable_id', $duplicate->id)
+                    ->get();
+
+                foreach ($dupPhones as $phone) {
+                    $digits = preg_replace('/\D+/', '', (string) ($phone->number ?? ''));
+                    if ($digits === '' || isset($phoneSet[$digits])) {
+                        $phone->delete();
+
+                        continue;
+                    }
+                    $phone->forceFill(['phoneable_id' => $target->id])->saveQuietly();
+                    $phoneSet[$digits] = true;
+                    $stats['phones_moved']++;
+                }
+            }
+
+            // Reparent direct person_id tables
+            $personDirectTables = [
+                [Deal::class, 'person_id', 'deals_moved'],
+                [OutreachActivity::class, 'person_id', null],
+                [OutreachBackfillCursor::class, 'person_id', null],
+                [PreCallBooking::class, 'person_id', null],
+            ];
+            foreach ($personDirectTables as [$modelClass, $col, $statKey]) {
+                $instance = new $modelClass;
+                if (! Schema::hasTable($instance->getTable()) || ! Schema::hasColumn($instance->getTable(), $col)) {
+                    continue;
+                }
+                $moved = $modelClass::withoutGlobalScopes()
+                    ->where($col, $duplicate->id)
+                    ->update([$col => $target->id]);
+                if ($statKey !== null) {
+                    $stats[$statKey] = (int) $moved;
+                }
+            }
+
+            // Reparent polymorphic relations on Person
+            $personMorphSpecs = [
+                [Meeting::class, 'meetingable_type', 'meetingable_id', 'meetings_moved'],
+                [Note::class, 'noteable_type', 'noteable_id', null],
+                [Task::class, 'taskable_type', 'taskable_id', null],
+                [Call::class, 'callable_type', 'callable_id', null],
+                [Lunch::class, 'lunchable_type', 'lunchable_id', null],
+                [Activity::class, 'timelineable_type', 'timelineable_id', null],
+                [Address::class, 'addressable_type', 'addressable_id', null],
+            ];
+            $personMorph = $duplicate->getMorphClass();
+            foreach ($personMorphSpecs as [$modelClass, $typeCol, $idCol, $statKey]) {
+                $instance = new $modelClass;
+                if (! Schema::hasTable($instance->getTable())) {
+                    continue;
+                }
+                $moved = $modelClass::withoutGlobalScopes()
+                    ->where($typeCol, $personMorph)
+                    ->where($idCol, $duplicate->id)
+                    ->update([$idCol => $target->id]);
+                if ($statKey !== null) {
+                    $stats[$statKey] = (int) $moved;
+                }
+            }
+
+            if ($actorUserId !== null && Schema::hasColumn($duplicate->getTable(), 'user_deleted_id')) {
+                $duplicate->forceFill(['user_deleted_id' => $actorUserId])->saveQuietly();
+            }
+            $duplicate->delete();
+
+            return $stats;
+        });
+    }
+
+    /**
+     * Deterministically auto-merge high-confidence duplicate Leads and orphaned duplicate People
+     * into their canonical surviving record, aggregating all credentials.
+     *
+     * @return array{clusters: int, leads_merged: int, people_merged: int, actions: array<int, array<string, mixed>>}
+     */
+    public function autoMergeSafeDuplicates(?int $teamId = null, bool $dryRun = true, ?int $actorUserId = null): array
+    {
+        $flagged = $this->auditTeam($teamId, true);
+        $actions = [];
+        $clusters = 0;
+        $leadsMerged = 0;
+        $peopleMerged = 0;
+
+        // Build adjacency list of safe merge pairs
+        $adj = [];
+        $allLeadIds = [];
+        foreach ($flagged as $leadId => $item) {
+            foreach ($item['duplicate_candidates'] as $cand) {
+                $otherId = (int) $cand['lead_id'];
+                $reason = (string) $cand['reason'];
+                $isSafe = str_starts_with($reason, 'shared social handle')
+                    || str_starts_with($reason, 'shared messaging thread')
+                    || str_starts_with($reason, 'shared email')
+                    || str_starts_with($reason, 'matching contact name');
+
+                if (! $isSafe) {
+                    continue;
+                }
+                $adj[$leadId][$otherId] = $reason;
+                $adj[$otherId][$leadId] = $reason;
+                $allLeadIds[$leadId] = true;
+                $allLeadIds[$otherId] = true;
+            }
+        }
+
+        if ($allLeadIds !== []) {
+            $leadsById = Lead::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->with(['person', 'emails'])
+                ->whereIn('id', array_keys($allLeadIds))
+                ->get()
+                ->keyBy('id');
+
+            $visited = [];
+            foreach (array_keys($adj) as $startId) {
+                if (isset($visited[$startId])) {
+                    continue;
+                }
+                $component = [];
+                $queue = [$startId];
+                $visited[$startId] = true;
+                while ($queue !== []) {
+                    $cur = array_shift($queue);
+                    $component[] = $cur;
+                    foreach (array_keys($adj[$cur] ?? []) as $nbr) {
+                        if (! isset($visited[$nbr])) {
+                            $visited[$nbr] = true;
+                            $queue[] = $nbr;
+                        }
+                    }
+                }
+
+                $models = collect($component)->map(fn ($id) => $leadsById->get($id))->filter()->values();
+                if ($models->count() < 2) {
+                    continue;
+                }
+
+                // Pick canonical survivor: richest (LinkedIn + email + org + non-discovery + oldest id)
+                $sorted = $models->sort(function (Lead $a, Lead $b): int {
+                    $scoreDiff = $this->canonicalSurvivorScore($b) <=> $this->canonicalSurvivorScore($a);
+
+                    return $scoreDiff !== 0 ? $scoreDiff : $a->id <=> $b->id;
+                })->values();
+
+                /** @var Lead $survivor */
+                $survivor = $sorted->first();
+                $duplicates = $sorted->slice(1);
+                $clusters++;
+
+                foreach ($duplicates as $dup) {
+                    $reason = $adj[$dup->id][$survivor->id] ?? 'duplicate cluster';
+                    if (! $dryRun) {
+                        $this->mergeLeadInto($dup, $survivor, $actorUserId);
+                    }
+                    $leadsMerged++;
+                    $actions[] = [
+                        'kind' => 'lead_merge',
+                        'duplicate_id' => (int) $dup->id,
+                        'duplicate_title' => (string) $dup->title,
+                        'target_id' => (int) $survivor->id,
+                        'target_title' => (string) $survivor->title,
+                        'reason' => $reason,
+                    ];
+                }
+            }
+        }
+
+        // Also merge standalone duplicate People (no active Lead) into canonical Person with same full name
+        $people = Person::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->when($teamId !== null, fn (Builder $q) => $q->where('team_id', $teamId))
+            ->get(['id', 'first_name', 'last_name', 'linkedin', 'organization_id', 'team_id']);
+
+        $activeLeadPersonIds = Lead::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->when($teamId !== null, fn (Builder $q) => $q->where('team_id', $teamId))
+            ->whereNotNull('person_id')
+            ->pluck('person_id')
+            ->flip()
+            ->all();
+
+        $resolver = app(ContactIdentityResolver::class);
+        $peopleByName = [];
+        foreach ($people as $p) {
+            $norm = $resolver->normalizePersonName(trim((string) ($p->first_name ?? '')).' '.trim((string) ($p->last_name ?? '')));
+            if ($norm !== null) {
+                $peopleByName[$norm][] = $p;
+            }
+        }
+
+        foreach ($peopleByName as $normName => $group) {
+            if (count($group) < 2) {
+                continue;
+            }
+
+            // Pick canonical Person: one that has an active Lead (and oldest id)
+            usort($group, function (Person $a, Person $b) use ($activeLeadPersonIds): int {
+                $aHasLead = isset($activeLeadPersonIds[$a->id]) ? 1 : 0;
+                $bHasLead = isset($activeLeadPersonIds[$b->id]) ? 1 : 0;
+                if ($aHasLead !== $bHasLead) {
+                    return $bHasLead <=> $aHasLead;
+                }
+
+                return $a->id <=> $b->id;
+            });
+
+            $canonical = $group[0];
+            foreach (array_slice($group, 1) as $dupPerson) {
+                if (isset($activeLeadPersonIds[$dupPerson->id])) {
+                    continue;
+                }
+                if (! $dryRun) {
+                    $this->mergePersonInto($dupPerson, $canonical, $actorUserId);
+                }
+                $peopleMerged++;
+                $actions[] = [
+                    'kind' => 'person_merge',
+                    'duplicate_id' => (int) $dupPerson->id,
+                    'duplicate_title' => trim($dupPerson->first_name.' '.$dupPerson->last_name),
+                    'target_id' => (int) $canonical->id,
+                    'target_title' => trim($canonical->first_name.' '.$canonical->last_name),
+                    'reason' => 'duplicate standalone person ('.$normName.')',
+                ];
+            }
+        }
+
+        return [
+            'clusters' => $clusters,
+            'leads_merged' => $leadsMerged,
+            'people_merged' => $peopleMerged,
+            'actions' => $actions,
+        ];
+    }
+
+    protected function canonicalSurvivorScore(Lead $lead): int
+    {
+        $score = 0;
+        $title = (string) ($lead->title ?? '');
+        $desc = (string) ($lead->description ?? '');
+
+        if (! self::isOpaqueLinkedinHandle($title) && ! self::isPlaceholderInboundName($title)) {
+            $score += 30;
+        }
+        $li = trim((string) ($lead->linkedin ?? ($lead->person?->linkedin ?? '')));
+        if ($li !== '' && ! self::isOpaqueLinkedinHandle($li)) {
+            $score += 25;
+        }
+        if ($this->extractLeadEmails($lead) !== []) {
+            $score += 15;
+        }
+        if (! empty($lead->organization_id) || ! empty($lead->person?->organization_id)) {
+            $score += 15;
+        }
+        if (! empty($lead->lead_source_id)) {
+            $score += 10;
+        }
+        if (str_contains($desc, 'Auto-promoted by Zero-Touch Discovery')) {
+            $score -= 20;
+        }
+
+        return $score;
     }
 
     /**
