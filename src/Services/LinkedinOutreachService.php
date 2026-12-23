@@ -423,10 +423,30 @@ class LinkedinOutreachService
         $platforms = array_keys($statusesByPlatform);
         $allowedCampaignIds = array_keys($allowedCampaignStatuses);
 
+        // Measure fairness strictly on worker-executed outbound sends so passive inbox_sync
+        // events (accepted/replied/skipped/manual DMs) never starve a platform's worker queue.
         $eventStatsByPlatform = LinkedinOutreachEvent::withoutGlobalScope(BelongsToTeamsScope::class)
             ->when($teamId === null, fn (Builder $q) => $q->whereNull('team_id'), fn (Builder $q) => $q->where('team_id', $teamId))
             ->when($expandedAccountKeys !== null, fn (Builder $q) => $q->whereIn('account_key', $expandedAccountKeys))
             ->whereIn('platform', $platforms)
+            ->whereIn('action', [
+                LinkedinOutreachEvent::ACTION_CONNECT_SENT,
+                LinkedinOutreachEvent::ACTION_DM_SENT,
+                LinkedinOutreachEvent::ACTION_FOLLOW_SENT,
+                LinkedinOutreachEvent::ACTION_LIKES_SENT,
+                LinkedinOutreachEvent::ACTION_COMMENT_SENT,
+                LinkedinOutreachEvent::ACTION_SKIPPED,
+                LinkedinOutreachEvent::ACTION_FAILED,
+            ])
+            ->where(function (Builder $q): void {
+                $q->whereNull('payload')
+                    ->orWhere(function (Builder $sub): void {
+                        $sub->where('payload', 'not like', '%"source":"inbox_sync"%')
+                            ->where('payload', 'not like', '%"source": "inbox_sync"%')
+                            ->where('payload', 'not like', '%"source":"thread_reconcile"%')
+                            ->where('payload', 'not like', '%"source": "thread_reconcile"%');
+                    });
+            })
             ->where('occurred_at', '>=', $now->copy()->subDay())
             ->selectRaw('platform, MAX(occurred_at) as last_at, COUNT(*) as recent_count')
             ->groupBy('platform')

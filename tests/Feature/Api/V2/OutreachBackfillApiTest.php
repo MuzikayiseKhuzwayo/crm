@@ -1634,3 +1634,41 @@ test('LinkedIn Sales Navigator inbox thread URLs and lead URLs are accepted for 
 
     Bus::assertDispatched(ProcessInboundOutreachReplyJob::class);
 });
+
+test('OutreachBackfillService::seed skips synthetic name: and thread: placeholder handles', function () {
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 11,
+        'name' => 'Backfill Guard Campaign',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'techfusion_automata',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'body' => 'Hi'],
+        ],
+    ]);
+
+    $lead = Lead::create([
+        'team_id' => 11,
+        'lead_status_id' => 1,
+        'title' => 'Synthetic Placeholder Lead',
+        'linkedin' => 'name:akshay-rana',
+    ]);
+
+    LinkedinCampaignRecipient::create([
+        'team_id' => 11,
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $lead->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'linkedin_url' => 'name:akshay-rana',
+        'profile_url' => 'name:akshay-rana',
+        'normalized_linkedin_slug' => 'akshay-rana',
+        'normalized_handle' => 'akshay-rana',
+        'status' => LinkedinCampaignRecipient::STATUS_CONNECTED,
+        'connected_at' => now()->subDay(),
+    ]);
+
+    $summary = app(OutreachBackfillService::class)->seed(11, 'linkedin', 'techfusion_automata');
+
+    expect($summary['seeded'])->toBe(0)
+        ->and(OutreachBackfillCursor::withoutGlobalScopes()->where('team_id', 11)->count())->toBe(0);
+});

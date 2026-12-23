@@ -145,8 +145,14 @@ class OutreachBackfillService
         $foreignAccountHandles = [];
 
         foreach ($recipients as $recipient) {
+            $rawProfileUrl = trim((string) ($recipient->resolvedProfileUrl() ?? ''));
             $handle = $recipient->resolvedNormalizedHandle();
-            if ($handle === null || $handle === '') {
+            if (
+                $handle === null
+                || $handle === ''
+                || preg_match('/^(?:name|thread):/i', $handle) === 1
+                || preg_match('/^(?:name|thread):/i', $rawProfileUrl) === 1
+            ) {
                 $skipped++;
 
                 continue;
@@ -903,12 +909,12 @@ class OutreachBackfillService
     protected function normalizeHandle(string $platform, string $raw): ?string
     {
         $trimmed = trim($raw);
-        if ($trimmed === '') {
+        if ($trimmed === '' || preg_match('/^(?:name|thread):/i', $trimmed) === 1) {
             return null;
         }
 
         $normalized = LinkedinCampaignRecipient::normalizeProfileUrl($platform, $trimmed);
-        if ($normalized !== null && $normalized !== '') {
+        if ($normalized !== null && $normalized !== '' && preg_match('/^(?:name|thread):/i', $normalized) !== 1) {
             return $normalized;
         }
 

@@ -3370,3 +3370,103 @@ test('claimNextTask prioritizes fresh queued leads ahead of retrying leads even 
         Carbon::setTestNow();
     }
 });
+
+test('claimNextTask fairness ignores passive accepted and inbox_sync events so LinkedIn is not starved', function () {
+    $now = Carbon::parse('2026-12-23 08:00:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    try {
+        $service = new LinkedinOutreachService;
+
+        $linkedinCampaign = LinkedinCampaign::create([
+            'team_id' => 1,
+            'name' => 'LinkedIn Active',
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'account_key' => 'techfusion_automata',
+            'status' => LinkedinCampaign::STATUS_ACTIVE,
+            'active_days' => [1, 2, 3, 4, 5, 6, 7],
+            'active_start_hour' => 6,
+            'active_end_hour' => 21,
+            'timezone' => 'Africa/Johannesburg',
+            'min_delay_seconds' => 0,
+            'sequence_steps' => [
+                ['step' => 1, 'action' => 'connect', 'body' => 'Connect'],
+                ['step' => 2, 'action' => 'dm', 'body' => 'DM 1', 'delay_hours' => 0],
+            ],
+        ]);
+
+        $xCampaign = LinkedinCampaign::create([
+            'team_id' => 1,
+            'name' => 'X Active',
+            'platform' => LinkedinCampaign::PLATFORM_X,
+            'account_key' => 'techfusion_automata',
+            'status' => LinkedinCampaign::STATUS_ACTIVE,
+            'active_days' => [1, 2, 3, 4, 5, 6, 7],
+            'active_start_hour' => 6,
+            'active_end_hour' => 21,
+            'timezone' => 'Africa/Johannesburg',
+            'min_delay_seconds' => 0,
+            'sequence_steps' => [
+                ['step' => 1, 'action' => 'dm', 'body' => 'X DM 1', 'delay_hours' => 0],
+            ],
+        ]);
+
+        LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $linkedinCampaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'linkedin_url' => 'https://www.linkedin.com/in/due-li-prospect/',
+            'status' => LinkedinCampaignRecipient::STATUS_CONNECTED,
+            'current_step' => 1,
+            'next_action_at' => $now->copy()->subHour(),
+        ]);
+
+        LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $xCampaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_X,
+            'linkedin_url' => '',
+            'profile_url' => 'https://x.com/due_x_prospect',
+            'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+            'current_step' => 0,
+            'next_action_at' => $now->copy()->subHour(),
+        ]);
+
+        // X had a real worker send 10m ago; LinkedIn only had passive accepted + inbox_sync DM 1m ago.
+        LinkedinOutreachEvent::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $xCampaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_X,
+            'account_key' => 'techfusion_automata',
+            'action' => LinkedinOutreachEvent::ACTION_DM_SENT,
+            'step' => 1,
+            'payload' => ['mode' => 'autopilot'],
+            'occurred_at' => $now->copy()->subMinutes(10),
+        ]);
+        LinkedinOutreachEvent::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $linkedinCampaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'account_key' => 'techfusion_automata',
+            'action' => LinkedinOutreachEvent::ACTION_ACCEPTED,
+            'step' => 1,
+            'occurred_at' => $now->copy()->subMinute(),
+        ]);
+        LinkedinOutreachEvent::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $linkedinCampaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'account_key' => 'techfusion_automata',
+            'action' => LinkedinOutreachEvent::ACTION_DM_SENT,
+            'step' => 2,
+            'payload' => ['source' => 'inbox_sync'],
+            'occurred_at' => $now->copy()->subMinute(),
+        ]);
+
+        $claimed = $service->claimNextTask(1, 'worker-fair', 300, null, 'techfusion_automata', ['linkedin', 'x']);
+        expect($claimed)->not->toBeNull()
+            ->and($claimed['platform'])->toBe('linkedin');
+    } finally {
+        Carbon::setTestNow();
+    }
+});
