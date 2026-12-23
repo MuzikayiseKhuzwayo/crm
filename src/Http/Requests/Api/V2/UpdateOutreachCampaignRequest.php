@@ -5,6 +5,7 @@ namespace VentureDrake\LaravelCrm\Http\Requests\Api\V2;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
+use VentureDrake\LaravelCrm\Services\OutreachAssetBlueprintRegistry;
 
 class UpdateOutreachCampaignRequest extends FormRequest
 {
@@ -20,6 +21,19 @@ class UpdateOutreachCampaignRequest extends FormRequest
             'account_key' => ['sometimes', 'nullable', 'string', 'max:100'],
             'brand_persona' => ['sometimes', 'nullable', 'string', 'max:100'],
             'community_url' => ['sometimes', 'nullable', 'string', 'max:500'],
+            'reply_booking_url' => ['sometimes', 'nullable', 'string', 'max:500'],
+            'reply_knowledge_snippet' => ['sometimes', 'nullable', 'string', 'max:20000'],
+            'asset_modal_eyebrow' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'asset_modal_hook' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'asset_modal_body' => ['sometimes', 'nullable', 'string', 'max:5000'],
+            'asset_modal_cta' => ['sometimes', 'nullable', 'string', 'max:120'],
+            'asset_modal_reassurance' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'asset_modal_delay_seconds' => ['sometimes', 'nullable', 'integer', 'min:0', 'max:600'],
+            'blueprint_key' => ['sometimes', 'nullable', 'string', Rule::in(array_keys(OutreachAssetBlueprintRegistry::all()))],
+            'brand_kit_json' => ['sometimes', 'nullable', 'array'],
+            'brand_kit' => ['sometimes', 'nullable', 'array'],
+            'asset_blueprint_json' => ['sometimes', 'nullable', 'array'],
+            'asset_blueprint' => ['sometimes', 'nullable', 'array'],
             'owner' => ['sometimes', 'nullable'],
             'user_owner_id' => ['sometimes', 'nullable', 'integer', 'exists:users,id'],
             'status' => ['sometimes', 'string', Rule::in([
@@ -27,6 +41,7 @@ class UpdateOutreachCampaignRequest extends FormRequest
                 LinkedinCampaign::STATUS_ACTIVE,
                 LinkedinCampaign::STATUS_PAUSED,
             ])],
+            'priority' => ['sometimes', 'integer', 'min:-1000', 'max:1000'],
             'warmup_enabled' => ['sometimes', 'boolean'],
             'warmup_cap_percent' => ['sometimes', 'integer', 'min:1', 'max:100'],
             'daily_connect_limit' => ['sometimes', 'integer', 'min:0', 'max:200'],

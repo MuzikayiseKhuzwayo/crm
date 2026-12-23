@@ -7,6 +7,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Ramsey\Uuid\Uuid;
 use VentureDrake\LaravelCrm\Http\Requests\Api\V2\IngestOutreachLeadsRequest;
+use VentureDrake\LaravelCrm\Http\Requests\Api\V2\ResetOutreachCampaignRequest;
+use VentureDrake\LaravelCrm\Http\Requests\Api\V2\SetupOutreachCampaignRequest;
 use VentureDrake\LaravelCrm\Http\Requests\Api\V2\StoreOutreachCampaignRequest;
 use VentureDrake\LaravelCrm\Http\Requests\Api\V2\UpdateOutreachCampaignRequest;
 use VentureDrake\LaravelCrm\Models\Label;
@@ -15,12 +17,14 @@ use VentureDrake\LaravelCrm\Models\LeadSource;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\Organization;
+use VentureDrake\LaravelCrm\Models\OutreachAsset;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\Pipeline;
 use VentureDrake\LaravelCrm\Models\PipelineStage;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 use VentureDrake\LaravelCrm\Services\LinkedinOutreachService;
 use VentureDrake\LaravelCrm\Services\NumberGeneratorService;
+use VentureDrake\LaravelCrm\Services\OutreachAssetBlueprintRegistry;
 use VentureDrake\LaravelCrm\Services\SalesPlaybookService;
 use VentureDrake\LaravelCrm\Support\ApiKeyScopes;
 
@@ -208,7 +212,18 @@ class OutreachIngestController extends ApiController
             'account_key',
             'brand_persona',
             'community_url',
+            'reply_booking_url',
+            'reply_knowledge_snippet',
+            'asset_modal_eyebrow',
+            'asset_modal_hook',
+            'asset_modal_body',
+            'asset_modal_cta',
+            'asset_modal_reassurance',
+            'asset_modal_delay_seconds',
+            'brand_kit_json',
+            'asset_blueprint_json',
             'status',
+            'priority',
             'warmup_enabled',
             'warmup_cap_percent',
             'daily_connect_limit',
@@ -227,9 +242,9 @@ class OutreachIngestController extends ApiController
             'sequence_steps',
         ];
 
-        $updates = [];
+        $updates = $this->extractCampaignSpecificUpdates($validated, $model);
         foreach ($updatable as $field) {
-            if (array_key_exists($field, $validated)) {
+            if (array_key_exists($field, $validated) && ! array_key_exists($field, $updates)) {
                 $updates[$field] = $validated[$field];
             }
         }
@@ -257,6 +272,320 @@ class OutreachIngestController extends ApiController
         }
 
         return response()->json([
+            'data' => $this->formatCampaign($model->fresh()),
+        ]);
+    }
+
+    public function setupCampaign(SetupOutreachCampaignRequest $request, string $campaign): JsonResponse
+    {
+        $model = $this->findScopedCampaign($request, $campaign);
+        if (! $model) {
+            return response()->json(['message' => 'Campaign not found.'], 404);
+        }
+
+        $validated = $request->validated();
+
+        $effectiveStart = array_key_exists('active_start_hour', $validated)
+            ? (int) $validated['active_start_hour']
+            : (int) ($model->active_start_hour ?? 8);
+        $effectiveEnd = array_key_exists('active_end_hour', $validated)
+            ? (int) $validated['active_end_hour']
+            : (int) ($model->active_end_hour ?? 18);
+
+        if ($effectiveEnd <= $effectiveStart) {
+            return response()->json([
+                'message' => 'active_end_hour must be greater than active_start_hour.',
+                'errors' => [
+                    'active_end_hour' => ['active_end_hour must be greater than active_start_hour.'],
+                ],
+            ], 422);
+        }
+
+        $effectiveMinDelay = array_key_exists('min_delay_seconds', $validated)
+            ? (int) $validated['min_delay_seconds']
+            : (int) ($model->min_delay_seconds ?? 180);
+        $effectiveMaxDelay = array_key_exists('max_delay_seconds', $validated)
+            ? (int) $validated['max_delay_seconds']
+            : (int) ($model->max_delay_seconds ?? 420);
+
+        if ($effectiveMaxDelay < $effectiveMinDelay) {
+            return response()->json([
+                'message' => 'max_delay_seconds must be greater than or equal to min_delay_seconds.',
+                'errors' => [
+                    'max_delay_seconds' => ['max_delay_seconds must be greater than or equal to min_delay_seconds.'],
+                ],
+            ], 422);
+        }
+
+        $blueprintKey = isset($validated['blueprint_key']) && trim((string) $validated['blueprint_key']) !== ''
+            ? strtolower(trim((string) $validated['blueprint_key']))
+            : null;
+
+        $updates = $this->extractCampaignSpecificUpdates($validated, $model, hydrateBlueprintDefaults: true);
+
+        $passthrough = [
+            'name',
+            'account_key',
+            'brand_persona',
+            'community_url',
+            'reply_booking_url',
+            'reply_knowledge_snippet',
+            'asset_modal_eyebrow',
+            'asset_modal_hook',
+            'asset_modal_body',
+            'asset_modal_cta',
+            'asset_modal_reassurance',
+            'asset_modal_delay_seconds',
+            'status',
+            'priority',
+            'warmup_enabled',
+            'warmup_cap_percent',
+            'daily_connect_limit',
+            'daily_dm_limit',
+            'weekly_dm_limit',
+            'weekly_connect_limit',
+            'daily_follow_limit',
+            'daily_like_limit',
+            'daily_comment_limit',
+            'min_delay_seconds',
+            'max_delay_seconds',
+            'active_days',
+            'active_start_hour',
+            'active_end_hour',
+            'timezone',
+            'sequence_steps',
+        ];
+
+        foreach ($passthrough as $field) {
+            if (array_key_exists($field, $validated) && ! array_key_exists($field, $updates)) {
+                $updates[$field] = $validated[$field];
+            }
+        }
+
+        if (array_key_exists('name', $updates) && is_string($updates['name'])) {
+            $updates['name'] = trim($updates['name']);
+        }
+        if (array_key_exists('account_key', $updates) && is_string($updates['account_key'])) {
+            $updates['account_key'] = trim($updates['account_key']) ?: 'default';
+        }
+        if (array_key_exists('user_owner_id', $validated) || array_key_exists('owner', $validated)) {
+            $resolvedOwner = $this->resolveOwnerId(
+                $validated['user_owner_id'] ?? $validated['owner'] ?? null,
+                $model->user_owner_id
+            );
+            if ($resolvedOwner !== null) {
+                $updates['user_owner_id'] = $resolvedOwner;
+            }
+        }
+
+        $changes = $this->computeCampaignDiff($model, $updates);
+        $dryRun = (bool) ($validated['dry_run'] ?? false);
+
+        if ($dryRun) {
+            $preview = clone $model;
+            $preview->fill($updates);
+
+            return response()->json([
+                'dry_run' => true,
+                'blueprint_applied' => $blueprintKey,
+                'changes' => $changes,
+                'preview_campaign' => $this->formatCampaign($preview),
+                'asset_preview_url' => $this->campaignAssetPreviewUrl($model),
+            ]);
+        }
+
+        if ($updates !== []) {
+            $updates['user_updated_id'] = (int) ($request->user()?->id ?? $model->user_updated_id ?? 1);
+            $model->fill($updates);
+            $model->save();
+        }
+
+        $fresh = $model->fresh();
+
+        return response()->json([
+            'data' => $this->formatCampaign($fresh),
+            'blueprint_applied' => $blueprintKey,
+            'changes' => $changes,
+            'asset_preview_url' => $this->campaignAssetPreviewUrl($fresh),
+        ]);
+    }
+
+    public function resetCampaign(ResetOutreachCampaignRequest $request, string $campaign): JsonResponse
+    {
+        $model = $this->findScopedCampaign($request, $campaign);
+        if (! $model) {
+            return response()->json(['message' => 'Campaign not found.'], 404);
+        }
+
+        $validated = $request->validated();
+        $scope = (string) $validated['scope'];
+        $dryRun = (bool) ($validated['dry_run'] ?? false);
+        $confirm = (bool) ($validated['confirm'] ?? false);
+        $blueprintKey = isset($validated['blueprint_key']) && trim((string) $validated['blueprint_key']) !== ''
+            ? strtolower(trim((string) $validated['blueprint_key']))
+            : null;
+
+        $includesConfig = in_array($scope, ['config', 'all'], true);
+        $includesAssets = in_array($scope, ['assets', 'all'], true);
+        $includesRecipients = in_array($scope, ['recipients', 'all'], true);
+
+        $user = $request->user();
+
+        if ($includesRecipients) {
+            $hasElevated = ApiKeyScopes::tokenAllows($user, ApiKeyScopes::OUTREACH_ENROLL)
+                || ApiKeyScopes::tokenAllows($user, ApiKeyScopes::OPS_ADMIN);
+
+            if (! $hasElevated) {
+                return response()->json([
+                    'message' => 'Missing required API scope: '.ApiKeyScopes::OUTREACH_ENROLL.'. Resetting campaign recipients requires outreach:enroll or ops:admin.',
+                    'required_scope' => ApiKeyScopes::OUTREACH_ENROLL,
+                    'granted_scopes' => ApiKeyScopes::grantedScopesForUser($user),
+                ], 403);
+            }
+        }
+
+        if (($includesConfig || $includesAssets) && ! ApiKeyScopes::tokenAllows($user, ApiKeyScopes::CRM_WRITE)) {
+            return response()->json([
+                'message' => 'Missing required API scope: '.ApiKeyScopes::CRM_WRITE.'.',
+                'required_scope' => ApiKeyScopes::CRM_WRITE,
+                'granted_scopes' => ApiKeyScopes::grantedScopesForUser($user),
+            ], 403);
+        }
+
+        if ($includesRecipients && ! $dryRun && ! $confirm) {
+            return response()->json([
+                'message' => 'Pass confirm=true to reset campaign recipients',
+                'errors' => [
+                    'confirm' => ['Pass confirm=true to reset campaign recipients'],
+                ],
+            ], 422);
+        }
+
+        $configUpdates = [];
+        $configChanges = [];
+        if ($includesConfig) {
+            $configUpdates = [
+                'reply_booking_url' => null,
+                'reply_knowledge_snippet' => null,
+                'asset_modal_eyebrow' => null,
+                'asset_modal_hook' => null,
+                'asset_modal_body' => null,
+                'asset_modal_cta' => null,
+                'asset_modal_reassurance' => null,
+                'asset_modal_delay_seconds' => null,
+                'brand_kit_json' => null,
+                'asset_blueprint_json' => null,
+            ];
+
+            if ($blueprintKey !== null) {
+                $hydrated = $this->hydrateBlueprintPayload($blueprintKey);
+                $configUpdates = array_merge($configUpdates, $hydrated);
+            }
+
+            $configChanges = $this->computeCampaignDiff($model, $configUpdates);
+        }
+
+        $teamId = $this->resolveTeamId($request);
+        $assetsMarkedCount = 0;
+        if ($includesAssets) {
+            $assetsQuery = OutreachAsset::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->where('linkedin_campaign_id', $model->id);
+            if ($teamId !== null) {
+                $assetsQuery->where('team_id', $teamId);
+            }
+
+            $assetsMarkedCount = (clone $assetsQuery)->count();
+
+            if (! $dryRun && $assetsMarkedCount > 0) {
+                $assetsQuery->update([
+                    'status' => OutreachAsset::STATUS_PENDING,
+                    'rendered_html' => null,
+                    'pdf_path' => null,
+                    'last_error' => null,
+                    'generated_at' => null,
+                    'user_updated_id' => (int) ($request->user()?->id ?? $model->user_updated_id ?? 1),
+                ]);
+            }
+        }
+
+        $recipientsResetCount = 0;
+        $recipientsPreservedSentCount = 0;
+        if ($includesRecipients) {
+            $allRecipientsQuery = LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->where('linkedin_campaign_id', $model->id);
+
+            $resettableQuery = (clone $allRecipientsQuery)
+                ->whereIn('status', [
+                    LinkedinCampaignRecipient::STATUS_FAILED,
+                    LinkedinCampaignRecipient::STATUS_LEASED,
+                    LinkedinCampaignRecipient::STATUS_QUEUED,
+                    LinkedinCampaignRecipient::STATUS_SKIPPED,
+                    'pending',
+                    'error',
+                ])
+                ->whereNull('connect_sent_at')
+                ->whereNull('last_dm_sent_at')
+                ->whereNull('replied_at')
+                ->whereNull('completed_at');
+
+            $totalRecipients = (clone $allRecipientsQuery)->count();
+            $recipientsResetCount = (clone $resettableQuery)->count();
+            $recipientsPreservedSentCount = max(0, $totalRecipients - $recipientsResetCount);
+
+            if (! $dryRun && $recipientsResetCount > 0) {
+                $resettableQuery->update([
+                    'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+                    'current_step' => 0,
+                    'attempt_count' => 0,
+                    'last_error_code' => null,
+                    'last_error_message' => null,
+                    'lease_token' => null,
+                    'leased_at' => null,
+                    'lease_expires_at' => null,
+                    'worker_id' => null,
+                    'next_action_at' => null,
+                ]);
+
+                $remainingFailed = (clone $allRecipientsQuery)
+                    ->where('status', LinkedinCampaignRecipient::STATUS_FAILED)
+                    ->count();
+                $model->failed_count = $remainingFailed;
+                $model->save();
+            }
+        }
+
+        if ($dryRun) {
+            $preview = clone $model;
+            if ($configUpdates !== []) {
+                $preview->fill($configUpdates);
+            }
+
+            return response()->json([
+                'dry_run' => true,
+                'scope' => $scope,
+                'blueprint_applied' => $blueprintKey,
+                'changes' => $configChanges,
+                'assets_marked_for_regeneration' => $assetsMarkedCount,
+                'recipients_reset' => $recipientsResetCount,
+                'recipients_preserved_sent' => $recipientsPreservedSentCount,
+                'preview_campaign' => $this->formatCampaign($preview),
+            ]);
+        }
+
+        if ($configUpdates !== []) {
+            $configUpdates['user_updated_id'] = (int) ($request->user()?->id ?? $model->user_updated_id ?? 1);
+            $model->fill($configUpdates);
+            $model->save();
+        }
+
+        return response()->json([
+            'dry_run' => false,
+            'scope' => $scope,
+            'blueprint_applied' => $blueprintKey,
+            'changes' => $configChanges,
+            'assets_marked_for_regeneration' => $assetsMarkedCount,
+            'recipients_reset' => $recipientsResetCount,
+            'recipients_preserved_sent' => $recipientsPreservedSentCount,
             'data' => $this->formatCampaign($model->fresh()),
         ]);
     }
@@ -335,15 +664,27 @@ class OutreachIngestController extends ApiController
         }
 
         $defaultSteps = $this->defaultSequenceStepsForPlatform($platform);
+        $specifics = $this->extractCampaignSpecificUpdates($validated, null, hydrateBlueprintDefaults: true);
 
-        $campaign = LinkedinCampaign::create([
+        $campaign = LinkedinCampaign::create(array_merge([
             'team_id' => $teamId,
             'name' => $name,
             'platform' => $platform,
             'account_key' => $accountKey,
             'brand_persona' => $validated['brand_persona'] ?? null,
             'community_url' => $validated['community_url'] ?? null,
+            'reply_booking_url' => $validated['reply_booking_url'] ?? null,
+            'reply_knowledge_snippet' => $validated['reply_knowledge_snippet'] ?? null,
+            'asset_modal_eyebrow' => $validated['asset_modal_eyebrow'] ?? null,
+            'asset_modal_hook' => $validated['asset_modal_hook'] ?? null,
+            'asset_modal_body' => $validated['asset_modal_body'] ?? null,
+            'asset_modal_cta' => $validated['asset_modal_cta'] ?? null,
+            'asset_modal_reassurance' => $validated['asset_modal_reassurance'] ?? null,
+            'asset_modal_delay_seconds' => $validated['asset_modal_delay_seconds'] ?? null,
+            'brand_kit_json' => null,
+            'asset_blueprint_json' => null,
             'status' => $validated['status'] ?? LinkedinCampaign::STATUS_DRAFT,
+            'priority' => (int) ($validated['priority'] ?? 0),
             'warmup_enabled' => (bool) ($validated['warmup_enabled'] ?? true),
             'warmup_cap_percent' => (int) ($validated['warmup_cap_percent'] ?? 40),
             'daily_connect_limit' => (int) ($validated['daily_connect_limit'] ?? 15),
@@ -364,7 +705,7 @@ class OutreachIngestController extends ApiController
             'sequence_steps' => $validated['sequence_steps'] ?? $defaultSteps,
             'user_owner_id' => $ownerId,
             'user_created_id' => (int) ($request->user()?->id ?? $ownerId),
-        ]);
+        ], $specifics));
 
         return response()->json([
             'data' => $this->formatCampaign($campaign),
@@ -978,8 +1319,150 @@ class OutreachIngestController extends ApiController
         return $cleaned;
     }
 
+    /**
+     * @param  array<string, mixed>  $validated
+     * @return array<string, mixed>
+     */
+    protected function extractCampaignSpecificUpdates(
+        array $validated,
+        ?LinkedinCampaign $existing = null,
+        bool $hydrateBlueprintDefaults = false
+    ): array {
+        $updates = [];
+
+        $blueprintKey = isset($validated['blueprint_key']) && trim((string) $validated['blueprint_key']) !== ''
+            ? strtolower(trim((string) $validated['blueprint_key']))
+            : null;
+
+        if ($blueprintKey !== null) {
+            $hydrated = $this->hydrateBlueprintPayload($blueprintKey);
+            if ($hydrateBlueprintDefaults) {
+                $updates = array_merge($updates, $hydrated);
+            } else {
+                $updates['asset_blueprint_json'] = $hydrated['asset_blueprint_json'];
+                if ($existing === null || empty($existing->brand_kit_json)) {
+                    $updates['brand_kit_json'] = $hydrated['brand_kit_json'];
+                }
+            }
+        }
+
+        $hasBrandKit = array_key_exists('brand_kit_json', $validated) || array_key_exists('brand_kit', $validated);
+        if ($hasBrandKit) {
+            $rawBrandKit = array_key_exists('brand_kit_json', $validated)
+                ? $validated['brand_kit_json']
+                : $validated['brand_kit'];
+
+            if (is_array($rawBrandKit)) {
+                $baseBrandKit = is_array($updates['brand_kit_json'] ?? null) ? $updates['brand_kit_json'] : [];
+                $updates['brand_kit_json'] = array_merge($baseBrandKit, $rawBrandKit);
+            } else {
+                $updates['brand_kit_json'] = null;
+            }
+        }
+
+        $hasAssetBlueprint = array_key_exists('asset_blueprint_json', $validated) || array_key_exists('asset_blueprint', $validated);
+        if ($hasAssetBlueprint) {
+            $rawBlueprint = array_key_exists('asset_blueprint_json', $validated)
+                ? $validated['asset_blueprint_json']
+                : $validated['asset_blueprint'];
+
+            if (is_array($rawBlueprint)) {
+                $baseBlueprint = is_array($updates['asset_blueprint_json'] ?? null) ? $updates['asset_blueprint_json'] : [];
+                $updates['asset_blueprint_json'] = array_merge($baseBlueprint, $rawBlueprint);
+                if ($blueprintKey !== null && empty($updates['asset_blueprint_json']['blueprint_key'])) {
+                    $updates['asset_blueprint_json']['blueprint_key'] = $blueprintKey;
+                    $updates['asset_blueprint_json']['key'] = $blueprintKey;
+                }
+            } else {
+                $updates['asset_blueprint_json'] = null;
+            }
+        }
+
+        $modalFields = [
+            'asset_modal_eyebrow',
+            'asset_modal_hook',
+            'asset_modal_body',
+            'asset_modal_cta',
+            'asset_modal_reassurance',
+            'asset_modal_delay_seconds',
+            'reply_booking_url',
+            'reply_knowledge_snippet',
+        ];
+        foreach ($modalFields as $field) {
+            if (array_key_exists($field, $validated)) {
+                $updates[$field] = $validated[$field];
+            }
+        }
+
+        return $updates;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    protected function hydrateBlueprintPayload(string $blueprintKey): array
+    {
+        $blueprint = OutreachAssetBlueprintRegistry::get($blueprintKey);
+        if ($blueprint === null) {
+            return [];
+        }
+
+        $modalDefaults = is_array($blueprint['modal_defaults'] ?? null) ? $blueprint['modal_defaults'] : [];
+
+        return [
+            'asset_blueprint_json' => array_merge($blueprint, [
+                'blueprint_key' => $blueprint['key'],
+            ]),
+            'brand_kit_json' => [
+                'preset' => $blueprint['recommended_preset'] ?? 'obsidian',
+            ],
+            'asset_modal_eyebrow' => $modalDefaults['eyebrow'] ?? null,
+            'asset_modal_hook' => $modalDefaults['hook'] ?? null,
+            'asset_modal_body' => $modalDefaults['body'] ?? null,
+            'asset_modal_cta' => $modalDefaults['cta'] ?? null,
+            'asset_modal_reassurance' => $modalDefaults['reassurance'] ?? null,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $updates
+     * @return array<string, array{from: mixed, to: mixed}>
+     */
+    protected function computeCampaignDiff(LinkedinCampaign $model, array $updates): array
+    {
+        $changes = [];
+        foreach ($updates as $key => $newValue) {
+            $oldValue = $model->getAttribute($key);
+            if ($oldValue !== $newValue) {
+                $changes[$key] = [
+                    'from' => $oldValue,
+                    'to' => $newValue,
+                ];
+            }
+        }
+
+        return $changes;
+    }
+
+    protected function campaignAssetPreviewUrl(LinkedinCampaign $campaign): string
+    {
+        try {
+            return route('laravel-crm.outreach.campaigns.asset-preview', $campaign);
+        } catch (\Throwable) {
+            $base = rtrim((string) config('app.url', ''), '/');
+            $prefix = trim((string) config('laravel-crm.route_prefix', 'crm'), '/');
+
+            return $base.($prefix !== '' ? '/'.$prefix : '').'/outreach/campaigns/'.$campaign->id.'/asset-preview';
+        }
+    }
+
     protected function formatCampaign(LinkedinCampaign $campaign): array
     {
+        $blueprintJson = is_array($campaign->asset_blueprint_json) ? $campaign->asset_blueprint_json : null;
+        $blueprintKey = is_array($blueprintJson)
+            ? ($blueprintJson['blueprint_key'] ?? $blueprintJson['key'] ?? null)
+            : null;
+
         return [
             'id' => $campaign->external_id,
             'name' => $campaign->name,
@@ -987,7 +1470,20 @@ class OutreachIngestController extends ApiController
             'account_key' => $campaign->effectiveAccountKey(),
             'brand_persona' => $campaign->brand_persona,
             'community_url' => $campaign->community_url,
+            'reply_booking_url' => $campaign->reply_booking_url,
+            'reply_knowledge_snippet' => $campaign->reply_knowledge_snippet,
+            'asset_modal_eyebrow' => $campaign->asset_modal_eyebrow,
+            'asset_modal_hook' => $campaign->asset_modal_hook,
+            'asset_modal_body' => $campaign->asset_modal_body,
+            'asset_modal_cta' => $campaign->asset_modal_cta,
+            'asset_modal_reassurance' => $campaign->asset_modal_reassurance,
+            'asset_modal_delay_seconds' => $campaign->asset_modal_delay_seconds !== null ? (int) $campaign->asset_modal_delay_seconds : null,
+            'brand_kit_json' => is_array($campaign->brand_kit_json) ? $campaign->brand_kit_json : null,
+            'asset_blueprint_json' => $blueprintJson,
+            'blueprint_key' => $blueprintKey,
+            'asset_preview_url' => $this->campaignAssetPreviewUrl($campaign),
             'status' => $campaign->status,
+            'priority' => (int) ($campaign->priority ?? 0),
             'user_owner_id' => $campaign->user_owner_id,
             'active_start_hour' => (int) ($campaign->active_start_hour ?? 8),
             'active_end_hour' => (int) ($campaign->active_end_hour ?? 18),
@@ -1001,6 +1497,7 @@ class OutreachIngestController extends ApiController
             'weekly_dm_limit' => $campaign->effectiveWeeklyDmLimit(),
             'min_delay_seconds' => (int) ($campaign->min_delay_seconds ?? 180),
             'max_delay_seconds' => (int) ($campaign->max_delay_seconds ?? 420),
+            'sequence_steps' => is_array($campaign->sequence_steps) ? $campaign->sequence_steps : [],
             'total_recipients' => (int) $campaign->total_recipients,
             'connects_sent_count' => (int) $campaign->connects_sent_count,
             'accepted_count' => (int) $campaign->accepted_count,

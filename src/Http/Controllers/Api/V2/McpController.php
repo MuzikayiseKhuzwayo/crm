@@ -4,8 +4,11 @@ namespace VentureDrake\LaravelCrm\Http\Controllers\Api\V2;
 
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 use VentureDrake\LaravelCrm\Http\Requests\Api\V2\DraftOutreachCommentRequest;
 use VentureDrake\LaravelCrm\Http\Requests\Api\V2\IngestOutreachLeadsRequest;
+use VentureDrake\LaravelCrm\Http\Requests\Api\V2\ResetOutreachCampaignRequest;
+use VentureDrake\LaravelCrm\Http\Requests\Api\V2\SetupOutreachCampaignRequest;
 use VentureDrake\LaravelCrm\Http\Requests\Api\V2\UpdateOutreachCampaignRequest;
 use VentureDrake\LaravelCrm\Support\ApiKeyScopes;
 
@@ -19,7 +22,7 @@ class McpController extends ApiController
 
         return response()->json([
             'server' => 'alchemy-crm',
-            'version' => '1.2.0',
+            'version' => '1.3.0',
             'protocolVersion' => self::PROTOCOL_VERSION,
             'transport' => 'streamable-http-jsonrpc',
             'endpoint' => $request->url(),
@@ -45,7 +48,7 @@ class McpController extends ApiController
                 ],
                 'serverInfo' => [
                     'name' => 'alchemy-crm',
-                    'version' => '1.2.0',
+                    'version' => '1.3.0',
                 ],
             ]);
         }
@@ -133,7 +136,7 @@ class McpController extends ApiController
             [
                 'scope' => ApiKeyScopes::CRM_WRITE,
                 'name' => 'alchemy_update_campaign',
-                'description' => 'Update an existing outreach campaign (schedule window active_start_hour/active_end_hour, timezone, active_days, status, daily/weekly limits, warmup, delays, or sequence_steps).',
+                'description' => 'Update an existing outreach campaign (schedule window, limits, priority, status, reply grounding, asset modal copy, brand_kit_json, asset_blueprint_json, blueprint_key, or sequence_steps).',
                 'inputSchema' => [
                     'type' => 'object',
                     'required' => ['campaign_id'],
@@ -141,6 +144,18 @@ class McpController extends ApiController
                         'campaign_id' => ['type' => 'string', 'description' => 'Campaign external_id UUID (from alchemy_list_campaigns).'],
                         'name' => ['type' => 'string'],
                         'status' => ['type' => 'string', 'enum' => ['draft', 'active', 'paused']],
+                        'priority' => ['type' => 'integer'],
+                        'blueprint_key' => ['type' => 'string', 'enum' => ['skool_community_owner', 'b2b_diagnostic', 'saas_growth_audit', 'custom']],
+                        'brand_kit_json' => ['type' => 'object'],
+                        'asset_blueprint_json' => ['type' => 'object'],
+                        'reply_booking_url' => ['type' => 'string'],
+                        'reply_knowledge_snippet' => ['type' => 'string'],
+                        'asset_modal_eyebrow' => ['type' => 'string'],
+                        'asset_modal_hook' => ['type' => 'string'],
+                        'asset_modal_body' => ['type' => 'string'],
+                        'asset_modal_cta' => ['type' => 'string'],
+                        'asset_modal_reassurance' => ['type' => 'string'],
+                        'asset_modal_delay_seconds' => ['type' => 'integer'],
                         'active_start_hour' => ['type' => 'integer', 'minimum' => 0, 'maximum' => 23],
                         'active_end_hour' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 24],
                         'active_days' => ['type' => 'array', 'items' => ['type' => 'integer']],
@@ -154,6 +169,50 @@ class McpController extends ApiController
                         'min_delay_seconds' => ['type' => 'integer'],
                         'max_delay_seconds' => ['type' => 'integer'],
                         'sequence_steps' => ['type' => 'array', 'items' => ['type' => 'object']],
+                    ],
+                ],
+            ],
+            [
+                'scope' => ApiKeyScopes::CRM_WRITE,
+                'name' => 'alchemy_setup_campaign',
+                'description' => 'Declaratively configure campaign specifics (hydrate from a blueprint_key like skool_community_owner/b2b_diagnostic/saas_growth_audit/custom, set brand_kit_json, asset_blueprint_json, reply grounding, asset modal, sequence_steps, schedule, and priority). Supports dry_run=true.',
+                'inputSchema' => [
+                    'type' => 'object',
+                    'required' => ['campaign_id'],
+                    'properties' => [
+                        'campaign_id' => ['type' => 'string', 'description' => 'Campaign external_id UUID (from alchemy_list_campaigns).'],
+                        'blueprint_key' => ['type' => 'string', 'enum' => ['skool_community_owner', 'b2b_diagnostic', 'saas_growth_audit', 'custom']],
+                        'brand_kit_json' => ['type' => 'object'],
+                        'brand_kit' => ['type' => 'object'],
+                        'asset_blueprint_json' => ['type' => 'object'],
+                        'asset_blueprint' => ['type' => 'object'],
+                        'reply_booking_url' => ['type' => 'string'],
+                        'reply_knowledge_snippet' => ['type' => 'string'],
+                        'asset_modal_eyebrow' => ['type' => 'string'],
+                        'asset_modal_hook' => ['type' => 'string'],
+                        'asset_modal_body' => ['type' => 'string'],
+                        'asset_modal_cta' => ['type' => 'string'],
+                        'asset_modal_reassurance' => ['type' => 'string'],
+                        'asset_modal_delay_seconds' => ['type' => 'integer'],
+                        'priority' => ['type' => 'integer'],
+                        'sequence_steps' => ['type' => 'array', 'items' => ['type' => 'object']],
+                        'dry_run' => ['type' => 'boolean'],
+                    ],
+                ],
+            ],
+            [
+                'scope' => ApiKeyScopes::CRM_WRITE,
+                'name' => 'alchemy_reset_campaign',
+                'description' => 'Safely reset campaign specifics (config), mark assets for regeneration (assets), or requeue failed/stalled recipients while preserving sent history (recipients/all requires outreach:enroll or ops:admin and confirm=true when dry_run is false).',
+                'inputSchema' => [
+                    'type' => 'object',
+                    'required' => ['campaign_id', 'scope'],
+                    'properties' => [
+                        'campaign_id' => ['type' => 'string', 'description' => 'Campaign external_id UUID (from alchemy_list_campaigns).'],
+                        'scope' => ['type' => 'string', 'enum' => ['config', 'assets', 'recipients', 'all']],
+                        'blueprint_key' => ['type' => 'string', 'enum' => ['skool_community_owner', 'b2b_diagnostic', 'saas_growth_audit', 'custom']],
+                        'dry_run' => ['type' => 'boolean'],
+                        'confirm' => ['type' => 'boolean'],
                     ],
                 ],
             ],
@@ -234,6 +293,8 @@ class McpController extends ApiController
             'alchemy_list_tasks' => ApiKeyScopes::CRM_READ,
             'alchemy_list_campaigns' => ApiKeyScopes::OUTREACH_READ,
             'alchemy_update_campaign' => ApiKeyScopes::CRM_WRITE,
+            'alchemy_setup_campaign' => ApiKeyScopes::CRM_WRITE,
+            'alchemy_reset_campaign' => ApiKeyScopes::CRM_WRITE,
             'alchemy_outreach_analytics' => ApiKeyScopes::OUTREACH_READ,
             'alchemy_outreach_status' => ApiKeyScopes::OUTREACH_READ,
             'alchemy_list_reply_drafts' => ApiKeyScopes::OUTREACH_READ,
@@ -260,6 +321,8 @@ class McpController extends ApiController
             'alchemy_list_tasks' => app(TaskController::class)->index($this->subRequest($request, 'GET', $arguments)),
             'alchemy_list_campaigns' => app(OutreachIngestController::class)->listCampaigns($this->subRequest($request, 'GET', $arguments)),
             'alchemy_update_campaign' => $this->callUpdateCampaign($request, $arguments),
+            'alchemy_setup_campaign' => $this->callSetupCampaign($request, $arguments),
+            'alchemy_reset_campaign' => $this->callResetCampaign($request, $arguments),
             'alchemy_outreach_analytics' => app(OutreachAnalyticsController::class)->index($this->subRequest($request, 'GET', $arguments)),
             'alchemy_outreach_status' => app(LinkedinOutreachController::class)->status($this->subRequest($request, 'GET', $arguments)),
             'alchemy_list_reply_drafts' => app(OutreachReplyDraftController::class)->index($this->subRequest($request, 'GET', $arguments)),
@@ -326,6 +389,56 @@ class McpController extends ApiController
         $sub->validateResolved();
 
         return app(OutreachIngestController::class)->updateCampaign($sub, $campaignId);
+    }
+
+    protected function callSetupCampaign(Request $request, array $arguments): JsonResponse
+    {
+        $campaignId = trim((string) ($arguments['campaign_id'] ?? $arguments['id'] ?? ''));
+        if ($campaignId === '') {
+            return response()->json(['message' => 'campaign_id is required.'], 422);
+        }
+
+        unset($arguments['campaign_id'], $arguments['id']);
+
+        try {
+            $sub = SetupOutreachCampaignRequest::createFrom(
+                $this->subRequest($request, 'POST', $arguments)
+            );
+            $sub->setContainer(app())->setRedirector(app('redirect'));
+            $sub->validateResolved();
+        } catch (ValidationException $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'errors' => $e->errors(),
+            ], 422);
+        }
+
+        return app(OutreachIngestController::class)->setupCampaign($sub, $campaignId);
+    }
+
+    protected function callResetCampaign(Request $request, array $arguments): JsonResponse
+    {
+        $campaignId = trim((string) ($arguments['campaign_id'] ?? $arguments['id'] ?? ''));
+        if ($campaignId === '') {
+            return response()->json(['message' => 'campaign_id is required.'], 422);
+        }
+
+        unset($arguments['campaign_id'], $arguments['id']);
+
+        try {
+            $sub = ResetOutreachCampaignRequest::createFrom(
+                $this->subRequest($request, 'POST', $arguments)
+            );
+            $sub->setContainer(app())->setRedirector(app('redirect'));
+            $sub->validateResolved();
+        } catch (ValidationException $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'errors' => $e->errors(),
+            ], 422);
+        }
+
+        return app(OutreachIngestController::class)->resetCampaign($sub, $campaignId);
     }
 
     protected function subRequest(Request $original, string $method, array $params): Request

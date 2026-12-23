@@ -237,6 +237,11 @@ Route::middleware(['auth:sanctum', 'crm-api', 'laravel-crm.api.team'])->group(fu
     Route::match(['patch', 'put'], 'outreach/campaigns/{campaign}', [OutreachIngestController::class, 'updateCampaign'])
         ->middleware('laravel-crm.api.scope:'.ApiKeyScopes::CRM_WRITE)
         ->name('laravel-crm.api.v2.outreach.campaigns.update');
+    Route::post('outreach/campaigns/{campaign}/setup', [OutreachIngestController::class, 'setupCampaign'])
+        ->middleware('laravel-crm.api.scope:'.ApiKeyScopes::CRM_WRITE)
+        ->name('laravel-crm.api.v2.outreach.campaigns.setup');
+    Route::post('outreach/campaigns/{campaign}/reset', [OutreachIngestController::class, 'resetCampaign'])
+        ->name('laravel-crm.api.v2.outreach.campaigns.reset');
     Route::post('outreach/ingest', [OutreachIngestController::class, 'ingest'])
         ->middleware('laravel-crm.api.scope:'.ApiKeyScopes::OUTREACH_INGEST)
         ->name('laravel-crm.api.v2.outreach.ingest');

@@ -5,6 +5,7 @@ namespace VentureDrake\LaravelCrm\Http\Requests\Api\V2;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
+use VentureDrake\LaravelCrm\Services\OutreachAssetBlueprintRegistry;
 
 class StoreOutreachCampaignRequest extends FormRequest
 {
@@ -21,6 +22,19 @@ class StoreOutreachCampaignRequest extends FormRequest
             'account_key' => ['nullable', 'string', 'max:100'],
             'brand_persona' => ['nullable', 'string', 'max:100'],
             'community_url' => ['nullable', 'string', 'max:500'],
+            'reply_booking_url' => ['nullable', 'string', 'max:500'],
+            'reply_knowledge_snippet' => ['nullable', 'string', 'max:20000'],
+            'asset_modal_eyebrow' => ['nullable', 'string', 'max:255'],
+            'asset_modal_hook' => ['nullable', 'string', 'max:255'],
+            'asset_modal_body' => ['nullable', 'string', 'max:5000'],
+            'asset_modal_cta' => ['nullable', 'string', 'max:120'],
+            'asset_modal_reassurance' => ['nullable', 'string', 'max:255'],
+            'asset_modal_delay_seconds' => ['nullable', 'integer', 'min:0', 'max:600'],
+            'blueprint_key' => ['nullable', 'string', Rule::in(array_keys(OutreachAssetBlueprintRegistry::all()))],
+            'brand_kit_json' => ['nullable', 'array'],
+            'brand_kit' => ['nullable', 'array'],
+            'asset_blueprint_json' => ['nullable', 'array'],
+            'asset_blueprint' => ['nullable', 'array'],
             'owner' => ['nullable'],
             'user_owner_id' => ['nullable', 'integer', 'exists:users,id'],
             'status' => ['nullable', 'string', Rule::in([
@@ -28,6 +42,7 @@ class StoreOutreachCampaignRequest extends FormRequest
                 LinkedinCampaign::STATUS_ACTIVE,
                 LinkedinCampaign::STATUS_PAUSED,
             ])],
+            'priority' => ['nullable', 'integer', 'min:-1000', 'max:1000'],
             'warmup_enabled' => ['nullable', 'boolean'],
             'warmup_cap_percent' => ['nullable', 'integer', 'min:1', 'max:100'],
             'daily_connect_limit' => ['nullable', 'integer', 'min:0', 'max:200'],
