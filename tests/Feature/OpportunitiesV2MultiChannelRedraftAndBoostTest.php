@@ -50,8 +50,17 @@ it('discovers multi-channel opportunities across LinkedIn, Reddit, X, Facebook, 
                 'username' => 'growthfounder',
                 'shortcode' => 'C9abc123',
                 'caption' => 'Testing new cold email warmup stacks for our B2B agency.',
+                'comments_count' => 3,
             ]],
         ], 200, ['X-Treg-Call-Id' => 'call_ig', 'X-Treg-Cost-Micro' => '1880']),
+        'https://treg.to/call/treg.instagram.post.comments' => Http::response([
+            'comments' => [[
+                'id' => 'cm_101',
+                'username' => 'real_buyer_jane',
+                'full_name' => 'Jane Buyer',
+                'text' => 'What cold email warmup tool are you using? Our domains keep hitting spam.',
+            ]],
+        ], 200, ['X-Treg-Call-Id' => 'call_ig_comments', 'X-Treg-Cost-Micro' => '1200']),
         'https://hn.algolia.com/api/v1/search*' => Http::response([
             'hits' => [[
                 'objectID' => '42424242',

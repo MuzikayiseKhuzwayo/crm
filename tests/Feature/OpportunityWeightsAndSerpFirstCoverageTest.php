@@ -155,8 +155,19 @@ it('runs Serper-first before Treg, caps Reddit to SERP-only (score >= 70), fixes
                 'posts' => [[
                     'shortcode' => 'DgTest123',
                     'url' => 'https://www.instagram.com/p/DgTest123/',
-                    'caption' => 'Looking for sales automation software that actually works.',
+                    'caption' => 'Check out our sales automation software launch.',
+                    'username' => 'ig_brand_creator',
+                    'comments_count' => 4,
+                ]],
+            ],
+        ], 200),
+        'https://treg.to/call/treg.instagram.post.comments' => Http::response([
+            'output' => [
+                'comments' => [[
+                    'id' => 'ig_c_77',
                     'username' => 'ig_buyer',
+                    'full_name' => 'Alex Buyer',
+                    'text' => 'Looking for sales automation software that actually works without burning domains?',
                 ]],
             ],
         ], 200),
@@ -213,7 +224,7 @@ it('runs Serper-first before Treg, caps Reddit to SERP-only (score >= 70), fixes
         ->and($redditRows->first()->source_provider)->toBe('serper')
         ->and($found->firstWhere('platform', 'facebook')->source_url)->toBe('https://www.facebook.com/groups/saasfounders/posts/buyer1/')
         ->and($found->firstWhere('platform', 'x')->source_url)->toBe('https://x.com/founder_x/status/9001')
-        ->and($found->firstWhere('platform', 'instagram')->source_url)->toBe('https://www.instagram.com/p/DgTest123/');
+        ->and($found->firstWhere('platform', 'instagram')->source_url)->toBe('https://www.instagram.com/p/DgTest123/#comment-ig_c_77');
 
     Http::assertNotSent(fn ($req) => str_contains($req->url(), 'treg.reddit.search.posts')
         || str_contains($req->url(), 'reddit.com/search.json')

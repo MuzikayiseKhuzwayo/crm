@@ -64,12 +64,18 @@ class OpportunitiesIndex extends Component
 
     public string $icpKeywordsText = '';
 
+    public string $instagramTargetHandlesText = '';
+
     public function mount(): void
     {
         $profile = WorkspaceProfile::forCurrentWorkspace();
         $keywords = $profile->resolvedSearchKeywords();
         $this->platformWeights = $profile->resolvedPlatformWeights();
         $this->icpKeywordsText = implode("\n", $keywords);
+        $this->instagramTargetHandlesText = implode(
+            "\n",
+            array_map(static fn (string $h): string => '@'.$h, $profile->resolvedInstagramTargetHandles())
+        );
         if (! empty($keywords[0])) {
             $this->searchQuery = (string) $keywords[0];
         }
@@ -128,20 +134,31 @@ class OpportunitiesIndex extends Component
             return;
         }
 
+        $instagramHandles = WorkspaceProfile::sanitizeInstagramHandles($this->instagramTargetHandlesText);
+
         $profile = WorkspaceProfile::forCurrentWorkspace();
         $icp = is_array($profile->icp_structured_json) ? $profile->icp_structured_json : [];
         $icp['platform_weights'] = $sanitizedWeights;
         $icp['search_keywords'] = $keywords;
+        $icp['instagram_target_handles'] = $instagramHandles;
 
         $profile->update(['icp_structured_json' => $icp]);
 
         $this->platformWeights = $profile->resolvedPlatformWeights();
         $this->icpKeywordsText = implode("\n", $keywords);
+        $this->instagramTargetHandlesText = implode(
+            "\n",
+            array_map(static fn (string $h): string => '@'.$h, $profile->resolvedInstagramTargetHandles())
+        );
         if (trim($this->searchQuery) === '') {
             $this->searchQuery = $keywords[0];
         }
 
-        $this->success('Saved platform weights and '.count($keywords).' ICP '.Str::plural('keyword', count($keywords)).'.');
+        $handleSummary = count($instagramHandles) > 0
+            ? ' and '.count($instagramHandles).' IG '.Str::plural('handle', count($instagramHandles))
+            : '';
+
+        $this->success('Saved platform weights, '.count($keywords).' ICP '.Str::plural('keyword', count($keywords)).$handleSummary.'.');
     }
 
     public function discover(): void

@@ -133,7 +133,7 @@ class OpportunityDiscoveryService
                     'linkedin' => $this->fetchTregLinkedIn($treg, $profile->team_id, $query, $remaining),
                     'facebook' => $this->fetchTregFacebook($treg, $profile->team_id, $query, $remaining),
                     'x' => $this->fetchTregX($treg, $profile->team_id, $query, $remaining),
-                    'instagram' => $this->fetchTregInstagram($treg, $profile->team_id, $query, $remaining),
+                    'instagram' => $this->fetchTregInstagram($treg, $profile->team_id, $query, $remaining, $profile->resolvedInstagramTargetHandles()),
                     'hackernews' => $this->fetchHackerNews($query, $remaining),
                     default => [],
                 };
@@ -757,82 +757,434 @@ class OpportunityDiscoveryService
     }
 
     /**
-     * Public Instagram hashtag post search via Treg (default: treg.instagram.hashtag.posts).
+     * 2-hop Instagram comment mining via Treg:
+     * Hop 1 collects recent posts from configured target creator/competitor handles
+     * (`treg.instagram.user.posts`) with fallback to niche hashtag posts (`treg.instagram.hashtag.posts`).
+     * Hop 2 extracts normal-user buyer comments (`treg.instagram.post.comments`) and strips author,
+     * emoji/short, and promotional/company noise, capped by `instagram_max_comment_calls_per_run`.
      *
+     * @param  array<int, string>  $targetHandles
      * @return array<int, array<string, mixed>>
      */
-    protected function fetchTregInstagram(TregClient $treg, ?int $teamId, string $query, int $maxPerSource): array
-    {
-        $igEndpoint = $this->resolveTregEndpoint('laravel-crm.treg.instagram_endpoint', 'treg.instagram.hashtag.posts');
-        if (! $treg->isConfigured() || $igEndpoint === '') {
+    protected function fetchTregInstagram(
+        TregClient $treg,
+        ?int $teamId,
+        string $query,
+        int $maxPerSource,
+        array $targetHandles = []
+    ): array {
+        $userPostsEndpoint = $this->resolveTregEndpoint('laravel-crm.treg.instagram_user_posts_endpoint', 'treg.instagram.user.posts');
+        $hashtagEndpoint = $this->resolveTregEndpoint('laravel-crm.treg.instagram_endpoint', 'treg.instagram.hashtag.posts');
+        $commentsEndpoint = $this->resolveTregEndpoint('laravel-crm.treg.instagram_post_comments_endpoint', 'treg.instagram.post.comments');
+        $maxCommentCalls = max(1, (int) config('laravel-crm.treg.instagram_max_comment_calls_per_run', 5));
+
+        if (! $treg->isConfigured() || $commentsEndpoint === '') {
             $this->sourceHealth['instagram'] = [
                 'status' => 'skipped',
                 'count' => 0,
-                'message' => $treg->isConfigured() ? 'Treg Instagram endpoint disabled' : 'TREG_TOKEN not configured',
+                'message' => $treg->isConfigured() ? 'Treg Instagram comments endpoint disabled' : 'TREG_TOKEN not configured',
             ];
 
             return [];
         }
 
+        $cleanHandles = WorkspaceProfile::sanitizeInstagramHandles($targetHandles);
+        $posts = [];
+        $seenPostKeys = [];
+        $usedTargetHandles = false;
         $hashtag = $this->deriveHashtag($query);
-        if ($hashtag === '') {
-            $this->sourceHealth['instagram'] = ['status' => 'skipped', 'count' => 0, 'message' => 'Empty hashtag'];
+
+        // Hop 1a: Collect recent posts from configured target creator/competitor handles.
+        if ($cleanHandles !== [] && $userPostsEndpoint !== '') {
+            $handleLimit = max($maxCommentCalls, 5);
+            foreach (array_slice($cleanHandles, 0, $handleLimit) as $handle) {
+                try {
+                    $res = $treg->call($userPostsEndpoint, 'POST', [
+                        'username' => $handle,
+                        'limit' => 5,
+                    ], $teamId);
+
+                    foreach ($this->extractInstagramPostsFromResponse($res['data'], $handle, 'target_handles', $res['call_id'], $res['cost_micro']) as $post) {
+                        $postKey = strtolower($post['shortcode'] !== '' ? $post['shortcode'] : $post['url']);
+                        if ($postKey === '' || isset($seenPostKeys[$postKey])) {
+                            continue;
+                        }
+                        $seenPostKeys[$postKey] = true;
+                        $posts[] = $post;
+                        $usedTargetHandles = true;
+                    }
+                } catch (\Throwable $e) {
+                    Log::warning('OpportunityDiscoveryService::fetchTregInstagram user posts call failed.', [
+                        'handle' => $handle,
+                        'error' => $e->getMessage(),
+                    ]);
+                }
+            }
+        }
+
+        // Hop 1b: Fall back to hashtag post search ONLY as a post source for Hop 2 (never return captions directly).
+        if ($posts === [] && $hashtagEndpoint !== '' && $hashtag !== '') {
+            try {
+                $res = $treg->call($hashtagEndpoint, 'POST', [
+                    'hashtag' => $hashtag,
+                    'limit' => max($maxPerSource, $maxCommentCalls),
+                ], $teamId);
+
+                foreach ($this->extractInstagramPostsFromResponse($res['data'], '', 'hashtag', $res['call_id'], $res['cost_micro']) as $post) {
+                    $postKey = strtolower($post['shortcode'] !== '' ? $post['shortcode'] : $post['url']);
+                    if ($postKey === '' || isset($seenPostKeys[$postKey])) {
+                        continue;
+                    }
+                    $seenPostKeys[$postKey] = true;
+                    $posts[] = $post;
+                }
+            } catch (\Throwable $e) {
+                $this->sourceHealth['instagram'] = ['status' => 'error', 'count' => 0, 'message' => $e->getMessage()];
+
+                return [];
+            }
+        }
+
+        if ($posts === []) {
+            $this->sourceHealth['instagram'] = [
+                'status' => 'empty',
+                'count' => 0,
+                'message' => $cleanHandles !== []
+                    ? 'No recent posts found for target IG handles or hashtag fallback'
+                    : 'No matching Instagram posts to mine comments from',
+            ];
 
             return [];
         }
 
-        try {
-            $res = $treg->call($igEndpoint, 'POST', [
-                'hashtag' => $hashtag,
-                'limit' => $maxPerSource,
-            ], $teamId);
+        // Prioritize posts with explicit comments_count > 0; skip posts explicitly reporting 0 comments.
+        $eligiblePosts = array_values(array_filter(
+            $posts,
+            static fn (array $post): bool => $post['comments_count'] === null || $post['comments_count'] > 0
+        ));
 
-            $posts = $res['data']['output']['posts']
-                ?? $res['data']['posts']
-                ?? $res['data']['output']['data']['posts']
-                ?? $res['data']['data']['posts']
-                ?? $res['data']['items']
-                ?? [];
+        usort($eligiblePosts, static function (array $a, array $b): int {
+            $aKnown = $a['comments_count'] !== null ? 1 : 0;
+            $bKnown = $b['comments_count'] !== null ? 1 : 0;
+            if ($aKnown !== $bKnown) {
+                return $bKnown <=> $aKnown;
+            }
 
-            $candidates = [];
-            foreach (array_slice((array) $posts, 0, $maxPerSource) as $post) {
-                if (! is_array($post)) {
+            return (int) ($b['comments_count'] ?? 0) <=> (int) ($a['comments_count'] ?? 0);
+        });
+
+        $selectedPosts = array_slice($eligiblePosts, 0, $maxCommentCalls);
+
+        // Hop 2: Mine buyer-intent comments under each selected post (capped by $maxCommentCalls).
+        $candidates = [];
+        $seenCommentUrls = [];
+        $commentCallsMade = 0;
+
+        foreach ($selectedPosts as $post) {
+            if (count($candidates) >= $maxPerSource) {
+                break;
+            }
+
+            $commentPayload = array_filter([
+                'shortcode' => $post['shortcode'] !== '' ? $post['shortcode'] : null,
+                'url' => $post['url'] !== '' ? $post['url'] : null,
+                'limit' => 25,
+            ], static fn ($v): bool => $v !== null);
+
+            if ($commentPayload === []) {
+                continue;
+            }
+
+            $commentCallsMade++;
+
+            try {
+                $cRes = $treg->call($commentsEndpoint, 'POST', $commentPayload, $teamId);
+            } catch (\Throwable $e) {
+                Log::warning('OpportunityDiscoveryService::fetchTregInstagram post comments call failed.', [
+                    'shortcode' => $post['shortcode'],
+                    'url' => $post['url'],
+                    'error' => $e->getMessage(),
+                ]);
+                continue;
+            }
+
+            $comments = $this->extractInstagramCommentsFromResponse($cRes['data']);
+            $parentAuthorTag = $post['author_handle'] !== '' ? '@'.$post['author_handle'] : 'Instagram post';
+            $parentCaptionSummary = mb_substr(trim((string) preg_replace('/\s+/', ' ', $post['caption'])), 0, 160);
+
+            foreach ($comments as $comment) {
+                $commentText = $comment['text'];
+                $commenterHandle = $comment['username'];
+
+                if (! $this->isWithinRecencyWindow($comment['created_at'], 14)) {
                     continue;
                 }
-                $caption = trim((string) ($post['caption'] ?? $post['text'] ?? ($post['caption']['text'] ?? '')));
-                $shortcode = (string) ($post['shortcode'] ?? $post['code'] ?? '');
-                $url = (string) ($post['url'] ?? ($shortcode !== '' ? "https://www.instagram.com/p/{$shortcode}/" : ''));
-                if ($url === '' || $caption === '') {
+
+                if ($this->isLowSignalInstagramComment($commentText, $commenterHandle, $post['author_handle'])) {
                     continue;
                 }
-                $username = ltrim((string) ($post['username'] ?? $post['ownerUsername'] ?? ($post['owner']['username'] ?? '')), '@');
+
+                $fragment = $comment['id'] !== ''
+                    ? '#comment-'.$comment['id']
+                    : ($commenterHandle !== '' ? '#comment-'.$commenterHandle : '');
+                $sourceUrl = rtrim($post['url'], '/').'/'.$fragment;
+                $urlKey = strtolower($sourceUrl);
+                if (isset($seenCommentUrls[$urlKey])) {
+                    continue;
+                }
+                $seenCommentUrls[$urlKey] = true;
+
+                $authorName = $comment['full_name'] !== ''
+                    ? $comment['full_name']
+                    : ($commenterHandle !== '' ? '@'.$commenterHandle : 'Instagram Commenter');
+
+                $commentOneLine = trim((string) preg_replace('/\s+/', ' ', $commentText));
+                $title = mb_substr($commentOneLine, 0, 95)." (comment on {$parentAuthorTag})";
+
+                $snippetParts = ["Comment: {$commentText}"];
+                $snippetParts[] = $parentCaptionSummary !== ''
+                    ? "Parent post by {$parentAuthorTag}: {$parentCaptionSummary}"
+                    : "Parent post by {$parentAuthorTag}";
+                $snippet = mb_substr(implode("\n\n", $snippetParts), 0, 800);
+
+                $matchedKeyword = $post['source_mode'] === 'target_handles'
+                    ? "{$parentAuthorTag} · {$query}"
+                    : ($hashtag !== '' ? "#{$hashtag} · {$parentAuthorTag}" : $query);
+
                 $candidates[] = [
                     'platform' => 'instagram',
                     'source_provider' => 'treg',
-                    'treg_call_id' => $res['call_id'],
-                    'cost_micro_usd' => $res['cost_micro'],
-                    'source_url' => $url,
-                    'author_name' => $username !== '' ? '@'.$username : 'Instagram Creator',
-                    'author_handle' => $username !== '' ? '@'.$username : null,
-                    'author_url' => $username !== '' ? 'https://www.instagram.com/'.$username.'/' : null,
-                    'title' => mb_substr(trim((string) preg_replace('/\s+/', ' ', $caption)), 0, 110),
-                    'snippet' => mb_substr($caption, 0, 800),
-                    'matched_keyword' => '#'.$hashtag,
+                    'treg_call_id' => $cRes['call_id'] ?? $post['call_id'],
+                    'cost_micro_usd' => (int) ($cRes['cost_micro'] ?? 0),
+                    'source_url' => $sourceUrl,
+                    'author_name' => $authorName,
+                    'author_handle' => $commenterHandle !== '' ? '@'.$commenterHandle : null,
+                    'author_url' => $commenterHandle !== '' ? 'https://www.instagram.com/'.$commenterHandle.'/' : null,
+                    'title' => mb_substr($title, 0, 200),
+                    'snippet' => $snippet,
+                    'matched_keyword' => mb_substr($matchedKeyword, 0, 120),
+                    'metadata' => [
+                        'comment_text' => $commentText,
+                        'comment_id' => $comment['id'] !== '' ? $comment['id'] : null,
+                        'parent_post_url' => $post['url'],
+                        'parent_post_shortcode' => $post['shortcode'] !== '' ? $post['shortcode'] : null,
+                        'parent_post_author' => $post['author_handle'] !== '' ? '@'.$post['author_handle'] : null,
+                        'parent_post_caption' => $parentCaptionSummary,
+                        'source_mode' => $post['source_mode'],
+                    ],
                 ];
+
+                if (count($candidates) >= $maxPerSource) {
+                    break 2;
+                }
+            }
+        }
+
+        $modeLabel = $usedTargetHandles ? 'target handles' : 'hashtag fallback';
+        $this->sourceHealth['instagram'] = [
+            'status' => count($candidates) > 0 ? 'ok' : 'empty',
+            'count' => count($candidates),
+            'message' => count($candidates) > 0
+                ? "Treg Instagram 2-hop comments ({$modeLabel}, {$commentCallsMade} posts mined)"
+                : "No buyer-intent comments found ({$modeLabel}, {$commentCallsMade} posts mined)",
+        ];
+
+        return $candidates;
+    }
+
+    /**
+     * Normalize Instagram post payloads across flexible Treg response envelopes.
+     *
+     * @param  array<string, mixed>  $responseData
+     * @return array<int, array{shortcode: string, url: string, author_handle: string, caption: string, comments_count: ?int, source_mode: string, call_id: ?string, cost_micro: int}>
+     */
+    protected function extractInstagramPostsFromResponse(
+        array $responseData,
+        string $fallbackAuthor,
+        string $sourceMode,
+        ?string $callId,
+        int $costMicro
+    ): array {
+        $rawPosts = $responseData['output']['posts']
+            ?? $responseData['output']['items']
+            ?? $responseData['output']['edges']
+            ?? $responseData['output']['data']['posts']
+            ?? $responseData['output']['data']['items']
+            ?? $responseData['output']['data']['edges']
+            ?? $responseData['data']['posts']
+            ?? $responseData['data']['items']
+            ?? $responseData['data']['edges']
+            ?? $responseData['posts']
+            ?? $responseData['items']
+            ?? $responseData['edges']
+            ?? [];
+
+        $normalized = [];
+        foreach ((array) $rawPosts as $entry) {
+            if (! is_array($entry)) {
+                continue;
             }
 
-            $this->sourceHealth['instagram'] = [
-                'status' => count($candidates) > 0 ? 'ok' : 'empty',
-                'count' => count($candidates),
-                'message' => count($candidates) > 0 ? 'Treg Instagram live' : 'No matching Instagram posts',
+            $post = isset($entry['node']) && is_array($entry['node']) ? $entry['node'] : $entry;
+            $shortcode = trim((string) ($post['shortcode'] ?? $post['code'] ?? ''));
+            $url = trim((string) ($post['url'] ?? $post['permalink'] ?? ''));
+
+            if ($shortcode === '' && $url !== '' && preg_match('#instagram\.com/(?:p|reel|tv)/([^/?\#]+)#i', $url, $m) === 1) {
+                $shortcode = $m[1];
+            }
+            if ($url === '' && $shortcode !== '') {
+                $url = "https://www.instagram.com/p/{$shortcode}/";
+            }
+            if ($url === '' && $shortcode === '') {
+                continue;
+            }
+
+            $captionRaw = $post['caption'] ?? $post['text'] ?? '';
+            if (is_array($captionRaw)) {
+                $caption = trim((string) ($captionRaw['text'] ?? ($captionRaw['edges'][0]['node']['text'] ?? '')));
+            } else {
+                $caption = trim((string) $captionRaw);
+            }
+            if ($caption === '' && isset($post['edge_media_to_caption']['edges'][0]['node']['text'])) {
+                $caption = trim((string) $post['edge_media_to_caption']['edges'][0]['node']['text']);
+            }
+
+            $author = strtolower(ltrim(trim((string) (
+                $post['username']
+                ?? $post['ownerUsername']
+                ?? $post['author_handle']
+                ?? ($post['owner']['username'] ?? $post['user']['username'] ?? $fallbackAuthor)
+            )), '@'));
+
+            $commentsCount = null;
+            foreach (['comments_count', 'comment_count', 'commentsCount'] as $countKey) {
+                if (array_key_exists($countKey, $post) && is_numeric($post[$countKey])) {
+                    $commentsCount = max(0, (int) $post[$countKey]);
+                    break;
+                }
+            }
+            if ($commentsCount === null && isset($post['edge_media_to_comment']['count']) && is_numeric($post['edge_media_to_comment']['count'])) {
+                $commentsCount = max(0, (int) $post['edge_media_to_comment']['count']);
+            }
+
+            $normalized[] = [
+                'shortcode' => $shortcode,
+                'url' => $url,
+                'author_handle' => $author,
+                'caption' => $caption,
+                'comments_count' => $commentsCount,
+                'source_mode' => $sourceMode,
+                'call_id' => $callId,
+                'cost_micro' => $costMicro,
             ];
-
-            return $candidates;
-        } catch (\Throwable $e) {
-            $this->sourceHealth['instagram'] = ['status' => 'error', 'count' => 0, 'message' => $e->getMessage()];
-
-            return [];
         }
+
+        return $normalized;
+    }
+
+    /**
+     * Normalize Instagram comment payloads across flexible Treg response envelopes.
+     *
+     * @param  array<string, mixed>  $responseData
+     * @return array<int, array{id: string, username: string, full_name: string, text: string, created_at: mixed}>
+     */
+    protected function extractInstagramCommentsFromResponse(array $responseData): array
+    {
+        $rawComments = $responseData['output']['comments']
+            ?? $responseData['output']['items']
+            ?? $responseData['output']['edges']
+            ?? $responseData['output']['data']['comments']
+            ?? $responseData['output']['data']['items']
+            ?? $responseData['output']['data']['edges']
+            ?? $responseData['data']['comments']
+            ?? $responseData['data']['items']
+            ?? $responseData['data']['edges']
+            ?? $responseData['comments']
+            ?? $responseData['items']
+            ?? $responseData['edges']
+            ?? [];
+
+        $normalized = [];
+        foreach ((array) $rawComments as $entry) {
+            if (! is_array($entry)) {
+                continue;
+            }
+
+            $comment = isset($entry['node']) && is_array($entry['node']) ? $entry['node'] : $entry;
+            $text = trim((string) ($comment['text'] ?? $comment['comment'] ?? $comment['body'] ?? ''));
+            if ($text === '') {
+                continue;
+            }
+
+            $username = strtolower(ltrim(trim((string) (
+                $comment['username']
+                ?? $comment['ownerUsername']
+                ?? $comment['authorUsername']
+                ?? $comment['author_handle']
+                ?? ($comment['user']['username'] ?? $comment['owner']['username'] ?? '')
+            )), '@'));
+
+            $fullName = trim((string) (
+                $comment['full_name']
+                ?? $comment['authorName']
+                ?? ($comment['user']['full_name'] ?? $comment['owner']['full_name'] ?? '')
+            ));
+
+            $normalized[] = [
+                'id' => trim((string) ($comment['id'] ?? $comment['pk'] ?? $comment['comment_id'] ?? '')),
+                'username' => $username,
+                'full_name' => $fullName,
+                'text' => $text,
+                'created_at' => $comment['created_at_utc'] ?? $comment['created_at'] ?? $comment['createdAt'] ?? $comment['timestamp'] ?? null,
+            ];
+        }
+
+        return $normalized;
+    }
+
+    /**
+     * Filter out post-author self-replies, emoji-only/ultra-short comments, and promotional/company spam.
+     */
+    public function isLowSignalInstagramComment(string $commentText, string $commenterHandle, string $postAuthorHandle = ''): bool
+    {
+        $normCommenter = strtolower(ltrim(trim($commenterHandle), '@'));
+        $normPostAuthor = strtolower(ltrim(trim($postAuthorHandle), '@'));
+
+        // 1. Post author's own comment.
+        if ($normPostAuthor !== '' && $normCommenter !== '' && $normCommenter === $normPostAuthor) {
+            return true;
+        }
+
+        // 2. Emoji-only or ultra-short comments (< 15 chars after stripping mentions, emojis, and excess whitespace).
+        $withoutMentions = (string) preg_replace('/@[a-zA-Z0-9._]+/', ' ', $commentText);
+        $withoutEmojis = (string) preg_replace('/[\p{So}\p{Sk}\x{FE0E}\x{FE0F}\x{200D}]+/u', '', $withoutMentions);
+        $meaningful = trim((string) preg_replace('/\s+/', ' ', $withoutEmojis));
+        if (mb_strlen($meaningful, 'UTF-8') < 15) {
+            return true;
+        }
+
+        // 3. Promotional / spam / company self-promo patterns.
+        if (preg_match(
+            '/\b(dm me|dm us|message me|check (out )?(my|our) bio|link in bio|click (the )?link|follow (me|us)|follow back|f4f|collab|dm for collab|promote it|promo|send it to|check out our|visit our|we help |we build |we scale |book a call|free audit|official page|giveaway|(?:my|our) agency (?:helps|builds|scales|specializes|offers))\b/iu',
+            $commentText
+        ) === 1) {
+            return true;
+        }
+
+        // 4. Company/brand-looking handles combined with promotional/pitchy language.
+        $looksLikeBrandHandle = $normCommenter !== '' && preg_match(
+            '/(^|[._])(official|agency|media|studio|studios|labs|hq|marketing|digital|solutions|consulting|brand|shop|store|group|team|inc|llc)$|(agency|official|marketing|solutions|consulting|digital|studios?)$/i',
+            $normCommenter
+        ) === 1;
+
+        if ($looksLikeBrandHandle && preg_match(
+            '/\b(our team|we offer|we specialize|our clients|our service|check out|free|discount|offer|scale your|grow your|reach out|message us|visit|website)\b/iu',
+            $commentText
+        ) === 1) {
+            return true;
+        }
+
+        return false;
     }
 
     /**
@@ -1256,7 +1608,7 @@ class OpportunityDiscoveryService
         AiProviderInterface $ai,
         CommentDraftingEngine $drafter
     ): array {
-        $snippetText = (string) $item['snippet'];
+        $snippetText = (string) ($item['metadata']['comment_text'] ?? $item['snippet']);
         $snippetLower = mb_strtolower($snippetText, 'UTF-8');
         $isArticleOrPromo = $this->isPromotionalOrArticleText($snippetText);
         $isHighIntent = ! $isArticleOrPromo && (

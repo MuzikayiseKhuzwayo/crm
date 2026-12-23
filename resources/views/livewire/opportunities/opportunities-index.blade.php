@@ -123,10 +123,24 @@
                     <textarea
                         id="opp-icp-keywords"
                         wire:model="icpKeywordsText"
-                        rows="7"
+                        rows="5"
                         placeholder="sales automation&#10;cold email deliverability&#10;outbound CRM alternatives"
-                        class="textarea textarea-bordered w-full text-xs leading-relaxed flex-1"
+                        class="textarea textarea-bordered w-full text-xs leading-relaxed"
                     ></textarea>
+
+                    <label for="opp-ig-target-handles" class="text-xs font-medium text-base-content pt-1">
+                        Instagram Target Creator / Competitor Handles (comma or newline separated)
+                    </label>
+                    <textarea
+                        id="opp-ig-target-handles"
+                        wire:model="instagramTargetHandlesText"
+                        rows="3"
+                        placeholder="@hormozi&#10;@hubspot, @apolloio"
+                        class="textarea textarea-bordered w-full text-xs leading-relaxed"
+                    ></textarea>
+                    <span class="text-[11px] text-base-content/60">
+                        Mines buyer-intent comments under these accounts' recent posts (falls back to niche hashtags when blank).
+                    </span>
                     <div class="flex items-center justify-between gap-2 pt-1">
                         <span class="text-[11px] text-base-content/60">
                             Used by both manual Discover and 6h Auto-Scan.

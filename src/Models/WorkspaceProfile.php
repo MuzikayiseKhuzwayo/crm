@@ -330,4 +330,67 @@ class WorkspaceProfile extends Model
 
         return $clean;
     }
+
+    /**
+     * Sanitize and deduplicate a list of Instagram handles (from array or comma/newline string).
+     *
+     * @param  array<int, mixed>|string  $raw
+     * @return array<int, string>
+     */
+    public static function sanitizeInstagramHandles(array|string $raw, int $max = 15): array
+    {
+        $items = is_string($raw)
+            ? (preg_split('/[\r\n,\s]+/', $raw) ?: [])
+            : $raw;
+
+        $seen = [];
+        $clean = [];
+
+        foreach ($items as $item) {
+            $val = trim((string) $item);
+            if ($val === '') {
+                continue;
+            }
+
+            // Strip instagram.com URL wrapper if pasted directly.
+            if (preg_match('#(?:https?://)?(?:www\.)?instagram\.com/([^/?\#]+)#i', $val, $m) === 1) {
+                $val = $m[1];
+            }
+
+            $val = strtolower(trim(ltrim($val, '@/'), '/'));
+            if ($val === '' || in_array($val, ['p', 'reel', 'reels', 'stories', 'explore'], true)) {
+                continue;
+            }
+
+            if (preg_match('/^[a-z0-9._]{1,30}$/', $val) !== 1) {
+                continue;
+            }
+
+            if (isset($seen[$val])) {
+                continue;
+            }
+
+            $seen[$val] = true;
+            $clean[] = $val;
+
+            if (count($clean) >= $max) {
+                break;
+            }
+        }
+
+        return $clean;
+    }
+
+    /**
+     * Return cleaned, deduplicated target Instagram creator/competitor handles for 2-hop comment mining.
+     *
+     * @return array<int, string>
+     */
+    public function resolvedInstagramTargetHandles(): array
+    {
+        $icp = is_array($this->icp_structured_json) ? $this->icp_structured_json : [];
+        $raw = $icp['instagram_target_handles'] ?? [];
+
+        return self::sanitizeInstagramHandles(is_array($raw) || is_string($raw) ? $raw : []);
+    }
 }
