@@ -413,7 +413,7 @@
                         <x-mary-button icon="o-pencil-square" link="{{ route('laravel-crm.linkedin-campaigns.edit', $campaign) }}" aria-label="Edit {{ $campaign->name }}" class="btn-sm btn-square btn-outline" tooltip="{{ ucfirst(__('laravel-crm::lang.edit')) }}" />
                     @endcan
                     @can('delete', $campaign)
-                        <x-mary-button wire:click="delete({{ $campaign->id }})" wire:confirm="Delete this LinkedIn campaign?" icon="o-trash" aria-label="Delete {{ $campaign->name }}" class="btn-sm btn-square btn-error text-white" spinner tooltip="{{ ucfirst(__('laravel-crm::lang.delete')) }}" />
+                        <x-mary-button wire:click="delete({{ $campaign->id }})" wire:confirm="Delete this outreach campaign?" icon="o-trash" aria-label="Delete {{ $campaign->name }}" class="btn-sm btn-square btn-error text-white" spinner tooltip="{{ ucfirst(__('laravel-crm::lang.delete')) }}" />
                     @endcan
                 </div>
             @endscope
@@ -421,7 +421,7 @@
     </x-mary-card>
 
     {{-- API Token Quick-Copy Modal --}}
-    <x-mary-modal wire:model="showTokenModal" title="Connect LinkedIn Chrome Extension" subtitle="10-second Sanctum API setup" box-class="max-w-2xl">
+    <x-mary-modal wire:model="showTokenModal" title="Connect Alchemy Chrome Extension" subtitle="10-second Sanctum API setup" box-class="max-w-2xl">
         @include('laravel-crm::livewire.linkedin-campaigns._api-token-panel')
         <x-slot:actions>
             <x-mary-button label="{{ ucfirst(__('laravel-crm::lang.close')) }}" wire:click="$set('showTokenModal', false)" />

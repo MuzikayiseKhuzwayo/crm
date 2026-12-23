@@ -1124,10 +1124,10 @@ return [
 
     // Multichannel Outreach
     'linkedin_outreach' => 'Multichannel Outreach',
-    'linkedin_campaigns' => 'LinkedIn campaigns',
-    'linkedin_campaign' => 'LinkedIn campaign',
-    'linkedin_templates' => 'LinkedIn templates',
-    'linkedin_template' => 'LinkedIn template',
+    'linkedin_campaigns' => 'Outreach campaigns',
+    'linkedin_campaign' => 'Outreach campaign',
+    'linkedin_templates' => 'Outreach templates',
+    'linkedin_template' => 'Outreach template',
     'linkedin_template_type_connect_note' => 'connect note',
     'linkedin_template_type_dm' => 'direct message',
     'linkedin_template_type_follow_up' => 'follow-up',

@@ -305,7 +305,7 @@
                         @empty
                             <tr>
                                 <td colspan="6" class="text-center py-8 text-base-content/60">
-                                    No recipients match this filter yet. Click <strong>Bulk Enroll Leads</strong> to add Apify/LinkedIn leads.
+                                    No recipients match this filter yet. Click <strong>Bulk Enroll Leads</strong> to enroll matching leads into this campaign.
                                 </td>
                             </tr>
                         @endforelse
@@ -354,7 +354,7 @@
     @endif
 
     {{-- Bulk Enroll Leads Modal --}}
-    <x-mary-modal wire:model="showEnrollModal" title="Bulk Enroll Leads into {{ $campaign->name }}" subtitle="Pre-filtered to leads with a LinkedIn profile URL on Lead or Contact Person" box-class="max-w-3xl">
+    <x-mary-modal wire:model="showEnrollModal" title="Bulk Enroll Leads into {{ $campaign->name }}" subtitle="Pre-filtered to leads with a matching channel handle/URL on Lead or Contact Person" box-class="max-w-3xl">
         <div class="space-y-4">
             <div class="grid sm:grid-cols-2 gap-3">
                 <x-mary-select
@@ -362,7 +362,7 @@
                     :options="$leadSources"
                     option-value="id"
                     option-label="name"
-                    placeholder="All Lead Sources (e.g. Apify / LinkedIn)"
+                    placeholder="All Lead Sources (e.g. Opportunities, Apify, CSV)"
                     placeholder-value=""
                     label="Lead Source"
                 />
@@ -385,7 +385,7 @@
                 <x-mary-input
                     wire:model.live.debounce.300ms="enrollSearch"
                     label="Search"
-                    placeholder="Title, company, or LinkedIn slug..."
+                    placeholder="Title, company, email, or social handle..."
                     icon="o-magnifying-glass"
                     clearable
                 />

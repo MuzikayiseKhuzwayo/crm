@@ -129,13 +129,17 @@ Route::group(['prefix' => 'sms-templates', 'middleware' => 'auth.laravel-crm'], 
         ->middleware(['can:update,smsTemplate']);
 });
 
-/* LinkedIn Outreach Campaigns */
+/* Multichannel Outreach Campaigns */
 
 Route::get('outreach-analytics', 'VentureDrake\LaravelCrm\Http\Controllers\LinkedinCampaignController@analytics')
     ->name('laravel-crm.outreach-analytics.index')
     ->middleware(['auth.laravel-crm', 'can:viewAny,VentureDrake\LaravelCrm\Models\LinkedinCampaign']);
 
-Route::group(['prefix' => 'linkedin-campaigns', 'middleware' => 'auth.laravel-crm'], function () {
+Route::get('outreach/asset-preview/draft', 'VentureDrake\LaravelCrm\Http\Controllers\Portal\OutreachAssetPortalController@draftPreview')
+    ->name('laravel-crm.outreach.asset-preview.draft')
+    ->middleware(['auth.laravel-crm']);
+
+Route::group(['prefix' => 'outreach/campaigns', 'middleware' => 'auth.laravel-crm'], function () {
     Route::get('', 'VentureDrake\LaravelCrm\Http\Controllers\LinkedinCampaignController@index')
         ->name('laravel-crm.linkedin-campaigns.index')
         ->middleware(['can:viewAny,VentureDrake\LaravelCrm\Models\LinkedinCampaign']);
@@ -144,22 +148,26 @@ Route::group(['prefix' => 'linkedin-campaigns', 'middleware' => 'auth.laravel-cr
         ->name('laravel-crm.linkedin-campaigns.create')
         ->middleware(['can:create,VentureDrake\LaravelCrm\Models\LinkedinCampaign']);
 
-    Route::get('{linkedinCampaign}', 'VentureDrake\LaravelCrm\Http\Controllers\LinkedinCampaignController@show')
-        ->name('laravel-crm.linkedin-campaigns.show')
+    Route::get('{linkedinCampaign}/asset-preview', 'VentureDrake\LaravelCrm\Http\Controllers\Portal\OutreachAssetPortalController@campaignPreview')
+        ->name('laravel-crm.outreach.campaigns.asset-preview')
         ->middleware(['can:view,linkedinCampaign']);
 
     Route::get('{linkedinCampaign}/edit', 'VentureDrake\LaravelCrm\Http\Controllers\LinkedinCampaignController@edit')
         ->name('laravel-crm.linkedin-campaigns.edit')
         ->middleware(['can:update,linkedinCampaign']);
+
+    Route::get('{linkedinCampaign}', 'VentureDrake\LaravelCrm\Http\Controllers\LinkedinCampaignController@show')
+        ->name('laravel-crm.linkedin-campaigns.show')
+        ->middleware(['can:view,linkedinCampaign']);
 });
 
-Route::get('outreach/asset-preview/draft', 'VentureDrake\LaravelCrm\Http\Controllers\Portal\OutreachAssetPortalController@draftPreview')
-    ->name('laravel-crm.outreach.asset-preview.draft')
-    ->middleware(['auth.laravel-crm']);
-
-Route::get('outreach/campaigns/{linkedinCampaign}/asset-preview', 'VentureDrake\LaravelCrm\Http\Controllers\Portal\OutreachAssetPortalController@campaignPreview')
-    ->name('laravel-crm.outreach.campaigns.asset-preview')
-    ->middleware(['auth.laravel-crm', 'can:view,linkedinCampaign']);
+/* Legacy /linkedin-campaigns redirects -> /outreach/campaigns */
+Route::group(['prefix' => 'linkedin-campaigns', 'middleware' => 'auth.laravel-crm'], function () {
+    Route::get('', fn () => redirect()->route('laravel-crm.linkedin-campaigns.index', request()->query(), 301));
+    Route::get('create', fn () => redirect()->route('laravel-crm.linkedin-campaigns.create', request()->query(), 301));
+    Route::get('{linkedinCampaign}/edit', fn (string $linkedinCampaign) => redirect()->route('laravel-crm.linkedin-campaigns.edit', array_merge(['linkedinCampaign' => $linkedinCampaign], request()->query()), 301));
+    Route::get('{linkedinCampaign}', fn (string $linkedinCampaign) => redirect()->route('laravel-crm.linkedin-campaigns.show', array_merge(['linkedinCampaign' => $linkedinCampaign], request()->query()), 301));
+});
 
 /* Scheduled Outreach Posts */
 

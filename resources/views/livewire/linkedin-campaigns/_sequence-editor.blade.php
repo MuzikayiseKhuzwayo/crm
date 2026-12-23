@@ -95,7 +95,7 @@
                         option-label="name"
                         placeholder="— Inline message below —"
                         placeholder-value=""
-                        label="LinkedIn Template (optional)"
+                        label="Message Template (optional)"
                     />
                 </div>
 
