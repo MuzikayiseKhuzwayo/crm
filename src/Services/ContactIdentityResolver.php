@@ -129,6 +129,60 @@ class ContactIdentityResolver
         'clients',
         'project',
         'management',
+        'contact',
+        'centre',
+        'center',
+        'service',
+        'provider',
+        'solution',
+        'network',
+        'media',
+        'ventures',
+        'capital',
+        'holdings',
+        'enterprise',
+        'enterprises',
+        'systems',
+        'tech',
+        'technology',
+        'technologies',
+        'digital',
+        'international',
+        'global',
+        'africa',
+        'south',
+        'north',
+        'east',
+        'west',
+        'marketing',
+        'sales',
+        'finance',
+        'legal',
+        'office',
+        'company',
+        'business',
+        'startup',
+        'venture',
+        'studio',
+        'design',
+        'works',
+        'labs',
+        'point',
+        'first',
+        'prime',
+        'direct',
+        'smart',
+        'future',
+        'growth',
+        'value',
+        'trust',
+        'core',
+        'edge',
+        'peak',
+        'link',
+        'hub',
+        'box',
+        'one',
     ];
 
     /**
@@ -224,12 +278,50 @@ class ContactIdentityResolver
             }
         }
 
+        // Also collect emails belonging to any CRM Person whose name matches a workspace User
+        // (e.g. personal Gmail or secondary work email stored on an internal owner Person row)
+        if ($names !== [] && Schema::hasTable((new Person)->getTable())) {
+            try {
+                $ownerPersonIds = [];
+                $people = Person::withoutGlobalScopes()
+                    ->when($teamId !== null, fn (Builder $q) => $q->where('team_id', $teamId))
+                    ->get(['id', 'first_name', 'last_name']);
+                foreach ($people as $p) {
+                    $pFull = $this->normalizeText(trim((string) ($p->first_name ?? '')).' '.trim((string) ($p->last_name ?? '')));
+                    if ($pFull === '') {
+                        continue;
+                    }
+                    foreach (array_keys($names) as $ownFullName) {
+                        if ($pFull === $ownFullName || str_starts_with($pFull, $ownFullName.' ')) {
+                            $ownerPersonIds[] = (int) $p->id;
+                            break;
+                        }
+                    }
+                }
+                if ($ownerPersonIds !== [] && Schema::hasTable((new Email)->getTable())) {
+                    $ownerEmails = Email::withoutGlobalScopes()
+                        ->where('emailable_type', Person::class)
+                        ->whereIn('emailable_id', $ownerPersonIds)
+                        ->pluck('address');
+                    foreach ($ownerEmails as $oe) {
+                        $addr = strtolower(trim((string) $oe));
+                        if ($addr !== '' && filter_var($addr, FILTER_VALIDATE_EMAIL)) {
+                            $emails[$addr] = true;
+                        }
+                    }
+                }
+            } catch (\Throwable) {
+                // Ignore in minimal test schemas
+            }
+        }
+
         return [
             'emails' => $emails,
             'names' => $names,
             'first_names' => $firstNames,
             'linkedin_slugs' => $linkedinSlugs,
             'org_names' => $orgNames,
+            'owner_person_ids' => $ownerPersonIds ?? [],
         ];
     }
 
@@ -444,10 +536,17 @@ class ContactIdentityResolver
             }
         };
 
+        $ownContext = $this->workspaceOwnContext($teamId);
+        $ownerPersonIdSet = array_flip($ownContext['owner_person_ids'] ?? []);
+        $ownerEmailSet = $ownContext['emails'] ?? [];
+
         // Index all leads
         foreach ($leads as $lead) {
             $lid = (int) $lead->id;
             $pid = $lead->person_id ? (int) $lead->person_id : null;
+            if ($pid !== null && isset($ownerPersonIdSet[$pid])) {
+                continue;
+            }
             $registerTarget([
                 'type' => Lead::class,
                 'id' => $lid,
@@ -456,10 +555,14 @@ class ContactIdentityResolver
             ], $leadScores[$lid]);
         }
 
-        // Index standalone people (without a lead)
+        // Index standalone people (without a lead), excluding workspace owner Person records
         foreach ($people as $person) {
             $pid = (int) $person->id;
-            if (isset($canonicalLeadByPerson[$pid])) {
+            if (isset($canonicalLeadByPerson[$pid]) || isset($ownerPersonIdSet[$pid])) {
+                continue;
+            }
+            $pEmails = $emailsByPerson[$pid] ?? [];
+            if ($pEmails !== [] && count(array_diff($pEmails, array_keys($ownerEmailSet))) === 0) {
                 continue;
             }
             $score = 10
@@ -687,7 +790,7 @@ class ContactIdentityResolver
             }
         }
 
-        // Tier 5: Unique or org/domain-disambiguated First Name (80)
+        // Tier 5: Unique or org/last-name-disambiguated First Name (80)
         foreach ($signals['candidate_names'] ?? [] as $cand) {
             $tokens = explode(' ', $cand);
             $first = $tokens[0] ?? '';
@@ -696,10 +799,17 @@ class ContactIdentityResolver
             }
             $matches = array_values($index['by_first_name'][$first] ?? []);
             if (count($matches) === 1) {
+                // If candidate_name has a different explicit last name, do NOT force-match a different person with the same first name
+                $candLast = count($tokens) >= 2 ? $tokens[count($tokens) - 1] : '';
+                $meta = ($matches[0]['person_id'] ?? null) ? ($index['people_meta'][$matches[0]['person_id']] ?? null) : null;
+                if ($candLast !== '' && ! empty($meta['last_name']) && ! str_contains($meta['last_name'], $candLast) && ! str_contains($candLast, $meta['last_name'])) {
+                    continue;
+                }
+
                 return $this->formatMatch($matches[0], 'unique_first_name', 80);
             }
             if (count($matches) > 1) {
-                $disambiguated = $this->disambiguateCandidatesStrict($matches, $signals, $index['people_meta'] ?? []);
+                $disambiguated = $this->disambiguateCandidatesStrict($matches, $signals, $index['people_meta'] ?? [], false);
                 if ($disambiguated !== null) {
                     return $this->formatMatch($disambiguated, 'disambiguated_first_name', 82);
                 }
@@ -1112,7 +1222,7 @@ class ContactIdentityResolver
      * @param  array<int, array<string, mixed>>  $peopleMeta
      * @return array<string, mixed>|null
      */
-    protected function disambiguateCandidatesStrict(array $candidates, array $signals, array $peopleMeta): ?array
+    protected function disambiguateCandidatesStrict(array $candidates, array $signals, array $peopleMeta, bool $allowFirstNameEmailMatch = true): ?array
     {
         $haystack = $this->normalizeText(
             ($signals['title'] ?? '').' '.mb_substr(strip_tags((string) ($signals['description'] ?? '')), 0, 500).' '.implode(' ', $signals['emails'] ?? [])
@@ -1133,7 +1243,7 @@ class ContactIdentityResolver
             if (! empty($meta['organization_name']) && mb_strlen($meta['organization_name']) >= 4 && str_contains($haystack, $meta['organization_name'])) {
                 $hits += 2;
             }
-            if (! empty($meta['first_name']) && mb_strlen($meta['first_name']) >= 3) {
+            if ($allowFirstNameEmailMatch && ! empty($meta['first_name']) && mb_strlen($meta['first_name']) >= 3) {
                 foreach ($signals['emails'] ?? [] as $em) {
                     if (str_contains(explode('@', $em)[0], $meta['first_name'])) {
                         $hits += 2;
@@ -1198,6 +1308,16 @@ class ContactIdentityResolver
         }
         foreach (self::IGNORED_EMAIL_PREFIXES as $prefix) {
             if (str_starts_with($email, $prefix)) {
+                return true;
+            }
+        }
+
+        // Exclude personal emails whose local-part concatenates the workspace owner's full name (e.g. khuzwayomuzikayise@gmail.com)
+        [$local] = explode('@', $email, 2);
+        $localAlpha = preg_replace('/[^a-z]/', '', $local) ?? '';
+        foreach (array_keys($own['names'] ?? []) as $ownFullName) {
+            $tokens = array_values(array_filter(explode(' ', $ownFullName), fn ($t) => mb_strlen($t) >= 4));
+            if (count($tokens) >= 2 && str_contains($localAlpha, $tokens[0]) && str_contains($localAlpha, $tokens[count($tokens) - 1])) {
                 return true;
             }
         }

@@ -294,3 +294,92 @@ test('crm:sync-calendars --rematch --create-missing-leads links unmatched busine
     expect($lead)->not->toBeNull()
         ->and($lead->person?->first_name)->toBe('Chris');
 });
+
+test('ContactIdentityResolver never cross-matches common first names or generic org names like Contact or owner personal emails', function () {
+    User::create([
+        'name' => 'Muzikayise Khuzwayo',
+        'email' => 'sales@techfusion-alchemy.xyz',
+        'password' => bcrypt('secret'),
+        'crm_access' => true,
+        'current_team_id' => 1,
+    ]);
+
+    $contactOrg = Organization::create([
+        'external_id' => Uuid::uuid4()->toString(),
+        'team_id' => 1,
+        'name' => 'Contact',
+    ]);
+    $mohamed = Person::create([
+        'external_id' => Uuid::uuid4()->toString(),
+        'team_id' => 1,
+        'first_name' => 'Mohamed',
+        'last_name' => 'Hassanein',
+        'organization_id' => $contactOrg->id,
+    ]);
+    Lead::create([
+        'external_id' => Uuid::uuid4()->toString(),
+        'team_id' => 1,
+        'title' => 'Contact - Commercial Director',
+        'person_id' => $mohamed->id,
+        'organization_id' => $contactOrg->id,
+    ]);
+
+    foreach (['Ragsdale', 'Smith'] as $last) {
+        $p = Person::create([
+            'external_id' => Uuid::uuid4()->toString(),
+            'team_id' => 1,
+            'first_name' => 'Andrew',
+            'last_name' => $last,
+        ]);
+        Lead::create([
+            'external_id' => Uuid::uuid4()->toString(),
+            'team_id' => 1,
+            'title' => "Andrew {$last}",
+            'person_id' => $p->id,
+        ]);
+    }
+
+    // Meeting for a brand-new Andrew Morizio must NOT match Andrew Ragsdale
+    $andrewMeeting = Meeting::create([
+        'external_id' => Uuid::uuid4()->toString(),
+        'team_id' => 1,
+        'name' => 'Boardy Intro: Andrew Morizio and Muzikayise Khuzwayo',
+        'start_at' => Carbon::parse('2026-12-27 14:00:00', 'UTC'),
+        'finish_at' => Carbon::parse('2026-12-27 14:30:00', 'UTC'),
+        'attendees' => ['andrew@heirloom.run', 'boardy@boardy.ai'],
+    ]);
+
+    // Postbank Cloud Contact Centre deadline must NOT match org named "Contact"
+    $rfpMeeting = Meeting::create([
+        'external_id' => Uuid::uuid4()->toString(),
+        'team_id' => 1,
+        'name' => 'CLOSING DEADLINE: Postbank Cloud Contact Centre (RFP)',
+        'start_at' => Carbon::parse('2027-01-15 07:00:00', 'UTC'),
+        'finish_at' => Carbon::parse('2027-01-15 07:30:00', 'UTC'),
+        'attendees' => [],
+    ]);
+
+    // Personal Gmail containing owner's name must NOT match or create a lead
+    $startupMeeting = Meeting::create([
+        'external_id' => Uuid::uuid4()->toString(),
+        'team_id' => 1,
+        'name' => 'Startup Session',
+        'start_at' => Carbon::parse('2026-12-16 12:00:00', 'UTC'),
+        'finish_at' => Carbon::parse('2026-12-16 12:45:00', 'UTC'),
+        'attendees' => ['khuzwayomuzikayise@gmail.com'],
+    ]);
+
+    $stats = app(CalendarSyncService::class)->rematchMeetings(1, true, false);
+
+    $andrewMeeting->refresh();
+    $rfpMeeting->refresh();
+    $startupMeeting->refresh();
+
+    expect($rfpMeeting->meetingable_id)->toBeNull()
+        ->and($startupMeeting->meetingable_id)->toBeNull()
+        ->and($andrewMeeting->meetingable_type)->toBe(Lead::class);
+
+    $createdAndrew = Lead::find($andrewMeeting->meetingable_id);
+    expect($createdAndrew->person?->first_name)->toBe('Andrew')
+        ->and($createdAndrew->person?->last_name)->toBe('Morizio');
+});
