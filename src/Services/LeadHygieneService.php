@@ -75,7 +75,7 @@ class LeadHygieneService
         }
 
         return (bool) preg_match(
-            '/^(?:inbound\s+prospect(?:\s*\([^)]*inbound\))?|(?:linkedin|facebook|instagram|x|skool)\s+inbound(?:\s+lead)?|unknown\s+contact)$/i',
+            '/^(?:inbound\s+prospect(?:\s*\([^)]*inbound\))?|(?:linkedin|facebook|instagram|x|skool)\s+inbound(?:\s+lead)?|unknown\s+contact|conversation\s+list(?:\s*\([^)]*\))?|(?:linkedin\s+)?messaging(?:\s*\([^)]*\))?|inbox(?:\s*\([^)]*\))?)$/i',
             $clean
         );
     }

@@ -17,6 +17,7 @@ use VentureDrake\LaravelCrm\Models\OutreachBackfillCursor;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\Task;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
+use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityReconciliationService;
 
 class OutreachActivityService
 {
@@ -160,7 +161,7 @@ class OutreachActivityService
         }
 
         if (in_array($activityType, [OutreachActivity::TYPE_MESSAGE_SENT, OutreachActivity::TYPE_MESSAGE_RECEIVED], true)) {
-            app(\VentureDrake\LaravelCrm\Services\Opportunities\OpportunityReconciliationService::class)->reconcileForAuthor(
+            app(OpportunityReconciliationService::class)->reconcileForAuthor(
                 $effectiveTeamId !== null ? (int) $effectiveTeamId : null,
                 (string) ($metadata['post_author_url'] ?? $metadata['profile_url'] ?? ''),
                 $senderHandle,
@@ -628,6 +629,10 @@ class OutreachActivityService
             $msgStep = isset($msg['step']) && is_numeric($msg['step'])
                 ? (int) $msg['step']
                 : ($recipient ? (int) $recipient->current_step : null);
+
+            if ($isInbound && $resolveOutreachService()->isSystemPlaceholderSnippet($body)) {
+                continue;
+            }
 
             if ($recipient && $campaign) {
                 $this->recordLegacyMessageIfUnseen(

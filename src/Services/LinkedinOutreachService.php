@@ -1320,6 +1320,58 @@ class LinkedinOutreachService
                     ? ($metadata['reply_snippet'] ?? $metadata['snippet'] ?? '')
                     : ($errorMessage ?? '')));
 
+                // Reject LinkedIn/platform deleted-message placeholders (e.g. "This message has been deleted.")
+                if ($snippet !== '' && $this->isSystemPlaceholderSnippet($snippet)) {
+                    $recipient->update(array_merge($clearLease, [
+                        'status' => (int) $recipient->current_step >= 1
+                            ? LinkedinCampaignRecipient::STATUS_IN_SEQUENCE
+                            : LinkedinCampaignRecipient::STATUS_QUEUED,
+                        'next_action_at' => $now->copy()->addMinutes(15),
+                        'last_error_code' => 'ignored_system_placeholder',
+                        'last_error_message' => 'Ignored deleted/system message placeholder in reply_detected.',
+                    ]));
+
+                    return;
+                }
+
+                // Resolve the true inbound message timestamp from thread_messages or metadata.replied_at
+                // so historical replies (e.g. 11-day-old connection notes) do not inflate today's reply count.
+                $replyOccurredAt = $now;
+                if (! empty($metadata['replied_at'])) {
+                    try {
+                        $replyOccurredAt = Carbon::parse((string) $metadata['replied_at'])->utc();
+                    } catch (Throwable) {
+                        $replyOccurredAt = $now;
+                    }
+                } elseif (! empty($metadata['thread_messages']) && is_array($metadata['thread_messages'])) {
+                    $latestInboundTs = null;
+                    foreach ($metadata['thread_messages'] as $tm) {
+                        if (! is_array($tm)) {
+                            continue;
+                        }
+                        if (strtolower(trim((string) ($tm['direction'] ?? ''))) !== 'inbound') {
+                            continue;
+                        }
+                        $tmBody = trim((string) ($tm['body'] ?? ''));
+                        if ($tmBody !== '' && $this->isSystemPlaceholderSnippet($tmBody)) {
+                            continue;
+                        }
+                        if (! empty($tm['occurred_at'])) {
+                            try {
+                                $ts = Carbon::parse((string) $tm['occurred_at'])->utc();
+                                if ($latestInboundTs === null || $ts->greaterThan($latestInboundTs)) {
+                                    $latestInboundTs = $ts;
+                                }
+                            } catch (Throwable) {
+                                // ignore unparseable timestamp
+                            }
+                        }
+                    }
+                    if ($latestInboundTs !== null) {
+                        $replyOccurredAt = $latestInboundTs;
+                    }
+                }
+
                 if ($snippet !== '') {
                     $this->recordMessageIfUnseen(
                         $recipient,
@@ -1328,13 +1380,13 @@ class LinkedinOutreachService
                         LinkedinOutreachMessage::SOURCE_THREAD_RECONCILE,
                         $snippet,
                         (int) $recipient->current_step,
-                        $now
+                        $replyOccurredAt
                     );
                 }
 
                 $recipient->update(array_merge($clearLease, [
                     'status' => LinkedinCampaignRecipient::STATUS_REPLIED,
-                    'replied_at' => $now,
+                    'replied_at' => $recipient->replied_at ?? $replyOccurredAt,
                     'next_action_at' => null,
                     'attempt_count' => 0,
                     'last_error_code' => null,
@@ -1355,7 +1407,7 @@ class LinkedinOutreachService
                         'error_code' => $code,
                         'snippet' => $snippet,
                     ]),
-                    'occurred_at' => $now,
+                    'occurred_at' => $replyOccurredAt,
                 ]);
 
                 if (! empty($metadata['thread_messages']) && is_array($metadata['thread_messages'])) {
@@ -1509,20 +1561,18 @@ class LinkedinOutreachService
                     || str_contains($lowerStage, 'disqualif')
                     || str_contains($lowerStage, 'lost');
 
+                // Manual Co-Pilot stage updates halt outreach without faking an inbound reply_received event
+                $preserveReplied = ! $isExitColdStage && $recipient->replied_at !== null;
                 $recipient->update(array_merge($clearLease, [
-                    'status' => $isExitColdStage
-                        ? LinkedinCampaignRecipient::STATUS_SKIPPED
-                        : LinkedinCampaignRecipient::STATUS_REPLIED,
-                    'replied_at' => $isExitColdStage ? $recipient->replied_at : ($recipient->replied_at ?? $now),
+                    'status' => $preserveReplied
+                        ? LinkedinCampaignRecipient::STATUS_REPLIED
+                        : LinkedinCampaignRecipient::STATUS_SKIPPED,
+                    'replied_at' => $recipient->replied_at,
                     'next_action_at' => null,
                     'attempt_count' => 0,
                     'last_error_code' => $code,
                     'last_error_message' => $errorMessage,
                 ]));
-
-                if (! $isExitColdStage) {
-                    $campaign->increment('replied_count');
-                }
 
                 LinkedinOutreachEvent::create([
                     'team_id' => $recipient->team_id ?? $campaign->team_id,
@@ -1530,9 +1580,7 @@ class LinkedinOutreachService
                     'linkedin_campaign_recipient_id' => $recipient->id,
                     'platform' => $campaign->effectivePlatform(),
                     'account_key' => $campaign->effectiveAccountKey(),
-                    'action' => $isExitColdStage
-                        ? LinkedinOutreachEvent::ACTION_SKIPPED
-                        : LinkedinOutreachEvent::ACTION_REPLY_RECEIVED,
+                    'action' => LinkedinOutreachEvent::ACTION_SKIPPED,
                     'step' => (int) $recipient->current_step,
                     'payload' => array_merge($metadata, [
                         'error_code' => $code,
@@ -2061,6 +2109,10 @@ class LinkedinOutreachService
                         continue;
                     }
 
+                    if ($snippet !== '' && $this->isSystemPlaceholderSnippet($snippet)) {
+                        continue;
+                    }
+
                     if ($snippet !== '' && $this->isOutboundEchoSnippet($recipient, $campaign, $snippet)) {
                         continue;
                     }
@@ -2121,6 +2173,10 @@ class LinkedinOutreachService
                     );
 
                     if ($alreadyReplied) {
+                        if ($snippet !== '' && $this->isLikelyAutomatedReply($snippet)) {
+                            continue;
+                        }
+
                         if ($recordedMessage || $activityRes['status'] === 'created') {
                             LinkedinOutreachEvent::create([
                                 'team_id' => $recipient->team_id ?? $campaign->team_id,
@@ -4653,11 +4709,35 @@ class LinkedinOutreachService
     }
 
     /**
+     * Identify platform system placeholders (e.g. LinkedIn's "This message has been deleted.")
+     * that must never be recorded as human inbound replies.
+     */
+    public function isSystemPlaceholderSnippet(?string $snippet): bool
+    {
+        $normalized = trim((string) preg_replace('/\s+/u', ' ', (string) $snippet));
+        if ($normalized === '') {
+            return false;
+        }
+
+        // Strip optional "FirstName: " prefix added by inbox list previews
+        $withoutSender = trim((string) preg_replace('/^[^:]{1,40}:\s+/u', '', $normalized));
+
+        return preg_match(
+            '/^(?:this\s+message\s+(?:has\s+been|was)\s+(?:deleted|removed|unsent)|message\s+(?:deleted|removed|unsent)|you\s+(?:deleted|unsent)\s+(?:this|a)\s+message|deleted\s+message)\.?$/i',
+            $withoutSender
+        ) === 1;
+    }
+
+    /**
      * Identify common Facebook Page / Instagram Business / LinkedIn automated greetings and
      * out-of-office responders so outreach sequences do not halt prematurely waiting for a human reply.
      */
     public function isLikelyAutomatedReply(?string $snippet): bool
     {
+        if ($this->isSystemPlaceholderSnippet($snippet)) {
+            return true;
+        }
+
         $normalized = trim((string) preg_replace('/\s+/u', ' ', (string) $snippet));
         if ($normalized === '') {
             return false;
