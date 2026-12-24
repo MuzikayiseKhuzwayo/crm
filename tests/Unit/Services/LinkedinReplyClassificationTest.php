@@ -1,10 +1,13 @@
 <?php
 
 use Carbon\Carbon;
+use Illuminate\Support\Facades\Validator;
+use VentureDrake\LaravelCrm\Http\Requests\Api\V2\ClaimLinkedinTaskRequest;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachEvent;
+use VentureDrake\LaravelCrm\Models\LinkedinOutreachMessage;
 use VentureDrake\LaravelCrm\Models\OutreachActivity;
 use VentureDrake\LaravelCrm\Services\LeadHygieneService;
 use VentureDrake\LaravelCrm\Services\LinkedinOutreachService;
@@ -174,4 +177,76 @@ test('failTask reply_detected stamps historical inbound thread timestamp instead
     } finally {
         Carbon::setTestNow();
     }
+});
+
+it('ignores outbound deleted-message placeholders in thread transcript and inbox sync', function () {
+    $service = app(LinkedinOutreachService::class);
+    $activityService = app(OutreachActivityService::class);
+    $lead = Lead::create([
+        'team_id' => 1,
+        'title' => 'Gun Clawvuthinan',
+        'linkedin' => 'https://www.linkedin.com/in/gun-clawvuthinan/',
+    ]);
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Outbound Placeholder Test',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'techfusion_automata',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'body' => 'Hi'],
+            ['step' => 2, 'action' => 'dm', 'delay_hours' => 4, 'body' => 'Hello'],
+        ],
+    ]);
+
+    $recipient = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'lead_id' => $lead->id,
+        'linkedin_url' => 'https://www.linkedin.com/in/gun-clawvuthinan/',
+        'normalized_linkedin_slug' => 'gun-clawvuthinan',
+        'normalized_handle' => 'gun-clawvuthinan',
+        'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+        'current_step' => 2,
+    ]);
+
+    $activityService->syncThreadTranscript(
+        $campaign->team_id,
+        LinkedinCampaign::PLATFORM_LINKEDIN,
+        'techfusion_automata',
+        [
+            ['direction' => 'outbound', 'body' => 'This message has been deleted.', 'occurred_at' => '2026-12-22T11:22:00Z'],
+            ['direction' => 'outbound', 'body' => 'You unsent a message', 'occurred_at' => '2026-12-22T11:23:00Z'],
+        ],
+        ['recipient' => $recipient, 'campaign' => $campaign]
+    );
+
+    $service->syncInboxEvents(
+        $campaign->team_id,
+        [],
+        [],
+        [
+            ['slug' => 'gun-clawvuthinan', 'snippet' => 'You: This message has been deleted.', 'sent_at' => '2026-12-22T11:24:00Z'],
+        ],
+        LinkedinCampaign::PLATFORM_LINKEDIN,
+        'techfusion_automata'
+    );
+
+    expect(LinkedinOutreachMessage::where('linkedin_campaign_recipient_id', $recipient->id)->count())->toBe(0)
+        ->and(OutreachActivity::where('linkedin_campaign_recipient_id', $recipient->id)->count())->toBe(0);
+});
+
+it('accepts up to 3600s Co-Pilot lease_seconds in ClaimLinkedinTaskRequest', function () {
+    $rules = (new ClaimLinkedinTaskRequest)->rules();
+
+    expect(Validator::make([
+        'worker_id' => 'worker-copilot',
+        'lease_seconds' => 3600,
+    ], $rules)->passes())->toBeTrue();
+
+    expect(Validator::make([
+        'worker_id' => 'worker-copilot',
+        'lease_seconds' => 3601,
+    ], $rules)->fails())->toBeTrue();
 });

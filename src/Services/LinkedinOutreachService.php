@@ -2288,7 +2288,11 @@ class LinkedinOutreachService
                 $rawSnippet = (string) ($item['snippet'] ?? '');
                 $cleanSnippet = LinkedinOutreachMessage::stripSenderPrefix($rawSnippet);
 
-                if (($slug === null && $participantName === '') || ! $this->hasSubstantiveInboxSnippet($cleanSnippet)) {
+                if (
+                    ($slug === null && $participantName === '')
+                    || ! $this->hasSubstantiveInboxSnippet($cleanSnippet)
+                    || $this->isSystemPlaceholderSnippet($cleanSnippet)
+                ) {
                     continue;
                 }
 

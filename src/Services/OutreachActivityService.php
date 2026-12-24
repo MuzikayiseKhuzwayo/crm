@@ -630,7 +630,7 @@ class OutreachActivityService
                 ? (int) $msg['step']
                 : ($recipient ? (int) $recipient->current_step : null);
 
-            if ($isInbound && $resolveOutreachService()->isSystemPlaceholderSnippet($body)) {
+            if ($resolveOutreachService()->isSystemPlaceholderSnippet($body)) {
                 continue;
             }
 
