@@ -3,8 +3,10 @@
 namespace VentureDrake\LaravelCrm\Console;
 
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Schema;
 use VentureDrake\LaravelCrm\Models\Opportunity;
+use VentureDrake\LaravelCrm\Models\Setting;
 use VentureDrake\LaravelCrm\Models\WorkspaceProfile;
 use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityDiscoveryService;
 
@@ -59,6 +61,15 @@ class DiscoverOpportunitiesCommand extends Command
             if ($keywords === []) {
                 $fallbackKeyword = trim((string) ($profile->company_name ?? ''));
                 if ($fallbackKeyword === '') {
+                    $this->recordAutoScanStatus($profile->team_id, [
+                        'ran_at' => now()->toIso8601String(),
+                        'status' => 'skipped_no_keywords',
+                        'inserted' => 0,
+                        'processed' => 0,
+                        'auto_dismissed' => 0,
+                        'keywords' => [],
+                    ]);
+
                     continue;
                 }
                 $keywords = [$fallbackKeyword];
@@ -66,13 +77,24 @@ class DiscoverOpportunitiesCommand extends Command
 
             $selectedKeywords = $this->selectRotatingKeywords($keywords, $keywordsPerRun, $slot);
             $workspacesScanned++;
+            $workspaceProcessed = 0;
+            $workspaceInserted = 0;
+            $workspaceDismissed = 0;
+            $workspaceErrors = 0;
 
             foreach ($selectedKeywords as $keyword) {
                 $keywordsScanned++;
 
                 try {
                     $found = $discoveryService->discoverForWorkspace($profile, $keyword, $maxPerSource);
+                    $workspaceProcessed += $found->count();
                     $discoveredTotal += $found->count();
+
+                    foreach ($found as $opp) {
+                        if ($opp->wasRecentlyCreated) {
+                            $workspaceInserted++;
+                        }
+                    }
 
                     if ($minIntentScore > 0) {
                         foreach ($found as $opp) {
@@ -83,14 +105,38 @@ class DiscoverOpportunitiesCommand extends Command
                             ) {
                                 $opp->update(['status' => Opportunity::STATUS_DISMISSED]);
                                 $autoDismissed++;
+                                $workspaceDismissed++;
                             }
                         }
                     }
                 } catch (\Throwable $e) {
+                    $workspaceErrors++;
                     $this->warn("Workspace #{$profile->id} keyword \"{$keyword}\" failed: {$e->getMessage()}");
                 }
             }
+
+            $status = match (true) {
+                $workspaceInserted > 0 => 'ok',
+                $workspaceErrors > 0 && $workspaceProcessed === 0 => 'error',
+                default => 'empty',
+            };
+
+            $this->recordAutoScanStatus($profile->team_id, [
+                'ran_at' => now()->toIso8601String(),
+                'status' => $status,
+                'inserted' => $workspaceInserted,
+                'processed' => $workspaceProcessed,
+                'auto_dismissed' => $workspaceDismissed,
+                'keywords' => $selectedKeywords,
+            ]);
         }
+
+        $this->recordGlobalHeartbeat([
+            'ran_at' => now()->toIso8601String(),
+            'workspaces' => $workspacesScanned,
+            'keywords' => $keywordsScanned,
+            'processed' => $discoveredTotal,
+        ]);
 
         $this->info(sprintf(
             'Opportunity discovery complete: workspaces=%d keywords=%d processed=%d auto_dismissed=%d min_score=%d',
@@ -125,5 +171,74 @@ class DiscoverOpportunitiesCommand extends Command
         }
 
         return array_values(array_unique($selected));
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    protected function recordAutoScanStatus(?int $teamId, array $payload): void
+    {
+        $name = self::teamSettingKey($teamId);
+        $encoded = json_encode($payload, JSON_UNESCAPED_SLASHES) ?: '{}';
+
+        Cache::put('laravel-crm.'.$name, $payload, now()->addDays(7));
+
+        if (! Schema::hasTable((new Setting)->getTable())) {
+            return;
+        }
+
+        $existing = Setting::withoutGlobalScopes()
+            ->where('name', $name)
+            ->when($teamId !== null, fn ($q) => $q->where('team_id', $teamId), fn ($q) => $q->whereNull('team_id'))
+            ->first();
+
+        if ($existing) {
+            $existing->value = $encoded;
+            $existing->save();
+        } else {
+            Setting::withoutGlobalScopes()->create([
+                'team_id' => $teamId,
+                'name' => $name,
+                'value' => $encoded,
+                'global' => 1,
+            ]);
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    protected function recordGlobalHeartbeat(array $payload): void
+    {
+        $name = 'opportunities_scheduler_heartbeat';
+        $encoded = json_encode($payload, JSON_UNESCAPED_SLASHES) ?: '{}';
+
+        Cache::put('laravel-crm.'.$name, $payload, now()->addDays(7));
+
+        if (! Schema::hasTable((new Setting)->getTable())) {
+            return;
+        }
+
+        $existing = Setting::withoutGlobalScopes()
+            ->where('name', $name)
+            ->whereNull('team_id')
+            ->first();
+
+        if ($existing) {
+            $existing->value = $encoded;
+            $existing->save();
+        } else {
+            Setting::withoutGlobalScopes()->create([
+                'team_id' => null,
+                'name' => $name,
+                'value' => $encoded,
+                'global' => 1,
+            ]);
+        }
+    }
+
+    public static function teamSettingKey(?int $teamId): string
+    {
+        return 'opportunities_last_autoscan_team_'.($teamId !== null ? $teamId : 'global');
     }
 }

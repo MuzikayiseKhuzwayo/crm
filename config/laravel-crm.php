@@ -548,6 +548,9 @@ return [
         'auto_discover_max_per_source' => (int) env('OPPORTUNITIES_AUTO_DISCOVER_MAX_PER_SOURCE', 5),
         'auto_discover_min_intent' => (int) env('OPPORTUNITIES_AUTO_DISCOVER_MIN_INTENT', 55),
         'auto_discover_keywords_per_run' => (int) env('OPPORTUNITIES_AUTO_DISCOVER_KEYWORDS_PER_RUN', 2),
+        'max_post_age_days' => (int) env('LARAVEL_CRM_OPPORTUNITIES_MAX_AGE_DAYS', 7),
+        'reddit_prune_days' => (int) env('LARAVEL_CRM_OPPORTUNITIES_REDDIT_PRUNE_DAYS', 14),
+        'reject_undated_serp' => (bool) env('LARAVEL_CRM_OPPORTUNITIES_REJECT_UNDATED_SERP', true),
         'daily_discovery_limits' => [
             'ignition' => (int) env('OPPORTUNITIES_DAILY_LIMIT_IGNITION', 5),
             'velocity' => (int) env('OPPORTUNITIES_DAILY_LIMIT_VELOCITY', 25),

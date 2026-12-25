@@ -34,10 +34,29 @@
                 class="btn-outline btn-sm"
             />
             @if ($autoDiscoverEnabled)
-                <x-mary-badge
-                    value="Auto-Scan · Every {{ $autoDiscoverIntervalHours }}h{{ $lastDiscoveredAt ? ' · Last '.$lastDiscoveredAt->diffForHumans() : '' }}"
-                    class="badge-info badge-soft"
-                />
+                @php
+                    $scanTimestamp = $autoScanMeta['ran_at'] ?? $lastDiscoveredAt;
+                    $scanBadgeClass = match (true) {
+                        $autoScanMeta['status'] === 'skipped_no_keywords' => 'badge-warning badge-soft',
+                        $autoScanMeta['status'] === 'error' || $autoScanMeta['is_stale'] => 'badge-warning badge-soft',
+                        default => 'badge-info badge-soft',
+                    };
+                    $scanLabel = 'Auto-Scan · Every '.$autoDiscoverIntervalHours.'h';
+                    if ($autoScanMeta['status'] === 'skipped_no_keywords') {
+                        $scanLabel .= ' · Needs ICP keywords';
+                    } elseif ($scanTimestamp) {
+                        $scanLabel .= ' · Last run '.$scanTimestamp->diffForHumans();
+                        if ($autoScanMeta['inserted'] > 0) {
+                            $scanLabel .= ' (+'.$autoScanMeta['inserted'].')';
+                        }
+                    }
+                @endphp
+                <span
+                    class="badge {{ $scanBadgeClass }} tabular-nums"
+                    title="{{ $autoScanMeta['tooltip'] }}"
+                >
+                    {{ $scanLabel }}
+                </span>
             @endif
         </div>
     </div>
@@ -262,12 +281,14 @@
     {{-- Filters & Criteria Bar --}}
     <div class="rounded-2xl border border-base-content/10 bg-base-100 p-4 space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-3">
-            <div class="tabs tabs-boxed bg-base-200/60 border border-base-content/10">
+            <div class="tabs tabs-boxed bg-base-200/60 border border-base-content/10 flex-wrap">
                 <button type="button" wire:click="$set('statusFilter', 'new')" class="tab {{ $statusFilter === 'new' ? 'tab-active' : '' }}">New ({{ $counts['new'] }})</button>
                 <button type="button" wire:click="$set('statusFilter', 'attempted')" class="tab {{ $statusFilter === 'attempted' ? 'tab-active' : '' }}">Attempted ({{ $counts['attempted'] }})</button>
                 <button type="button" wire:click="$set('statusFilter', 'pending_access')" class="tab {{ $statusFilter === 'pending_access' ? 'tab-active' : '' }}">Pending Access ({{ $counts['pending_access'] }})</button>
                 <button type="button" wire:click="$set('statusFilter', 'acted')" class="tab {{ $statusFilter === 'acted' ? 'tab-active' : '' }}">Engaged ({{ $counts['acted'] }})</button>
+                <button type="button" wire:click="$set('statusFilter', 'replied')" class="tab {{ $statusFilter === 'replied' ? 'tab-active' : '' }}">Replied ({{ $counts['replied'] }})</button>
                 <button type="button" wire:click="$set('statusFilter', 'promoted')" class="tab {{ $statusFilter === 'promoted' ? 'tab-active' : '' }}">Promoted ({{ $counts['promoted'] }})</button>
+                <button type="button" wire:click="$set('statusFilter', 'dead')" class="tab {{ $statusFilter === 'dead' ? 'tab-active' : '' }}">Dead ({{ $counts['dead'] }})</button>
                 <button type="button" wire:click="$set('statusFilter', 'all')" class="tab {{ $statusFilter === 'all' ? 'tab-active' : '' }}">All</button>
             </div>
 
@@ -282,6 +303,56 @@
                         class="input input-bordered input-sm w-full"
                     />
                 </div>
+                @php
+                    $totalCleanable = $staleCounts['7d'] + $staleCounts['dead'];
+                @endphp
+                <details class="dropdown dropdown-end">
+                    <summary class="btn btn-outline btn-sm list-none tabular-nums {{ $totalCleanable > 0 ? 'border-error/40 text-error hover:bg-error/10' : 'text-base-content/70' }}">
+                        <x-mary-icon name="o-trash" class="w-4 h-4" />
+                        <span>Clean Up Stale</span>
+                        @if ($totalCleanable > 0)
+                            <span class="badge badge-xs badge-error badge-soft tabular-nums">{{ $totalCleanable }}</span>
+                        @endif
+                    </summary>
+                    <ul class="dropdown-content z-30 menu p-1.5 shadow-lg bg-base-100 rounded-xl border border-base-content/15 w-64 text-xs mt-1">
+                        <li>
+                            <button
+                                type="button"
+                                wire:click="deleteStaleOpportunities('7d')"
+                                wire:confirm="Delete {{ $staleCounts['7d'] }} non-promoted opportunities older than {{ $maxAgeDays }} days?"
+                                onclick="this.closest('details')?.removeAttribute('open')"
+                                class="flex items-center justify-between"
+                            >
+                                <span>Delete older than {{ $maxAgeDays }} days</span>
+                                <span class="badge badge-xs badge-ghost tabular-nums">{{ $staleCounts['7d'] }}</span>
+                            </button>
+                        </li>
+                        <li>
+                            <button
+                                type="button"
+                                wire:click="deleteStaleOpportunities('14d')"
+                                wire:confirm="Delete {{ $staleCounts['14d'] }} non-promoted opportunities older than 14 days?"
+                                onclick="this.closest('details')?.removeAttribute('open')"
+                                class="flex items-center justify-between"
+                            >
+                                <span>Delete older than 14 days</span>
+                                <span class="badge badge-xs badge-ghost tabular-nums">{{ $staleCounts['14d'] }}</span>
+                            </button>
+                        </li>
+                        <li>
+                            <button
+                                type="button"
+                                wire:click="deleteStaleOpportunities('dead')"
+                                wire:confirm="Delete {{ $staleCounts['dead'] }} dead opportunities?"
+                                onclick="this.closest('details')?.removeAttribute('open')"
+                                class="flex items-center justify-between text-error"
+                            >
+                                <span>Delete all Dead opportunities</span>
+                                <span class="badge badge-xs badge-error badge-soft tabular-nums">{{ $staleCounts['dead'] }}</span>
+                            </button>
+                        </li>
+                    </ul>
+                </details>
                 @if ($activeFilterCount > 0)
                     <button type="button" wire:click="resetFilters" class="btn btn-ghost btn-sm text-base-content/70">
                         Reset ({{ $activeFilterCount }})
@@ -340,7 +411,112 @@
         </div>
     </div>
 
+    {{-- Staged Radar Sweep & Pipeline Loader (CLS = 0) --}}
+    <div
+        wire:loading.delay.short
+        wire:target="discover,reconcileOpportunities"
+        class="w-full space-y-4"
+        role="status"
+        aria-live="polite"
+    >
+        <div
+            x-data="{
+                step: 0,
+                activePlatform: 0,
+                platforms: {{ \Illuminate\Support\Js::from(! empty($previewOrder) ? array_map('ucfirst', $previewOrder) : ['LinkedIn', 'Facebook', 'X', 'Hacker News', 'Instagram', 'Reddit']) }},
+                steps: [
+                    'Scanning configured platform feeds & Google SERP',
+                    'Enforcing {{ $maxAgeDays }}-day freshness window & deduplicating threads',
+                    'Scoring buyer intent against your ICP profile',
+                    'Drafting Voice DNA replies & 1:1 DM bridges'
+                ],
+                init() {
+                    const stepTimer = setInterval(() => {
+                        this.step = (this.step + 1) % this.steps.length;
+                    }, 3200);
+                    const platTimer = setInterval(() => {
+                        this.activePlatform = (this.activePlatform + 1) % this.platforms.length;
+                    }, 1100);
+                    this.$cleanup = () => { clearInterval(stepTimer); clearInterval(platTimer); };
+                }
+            }"
+            class="rounded-2xl border border-base-content/10 bg-base-100 p-6 space-y-5"
+        >
+            <div class="flex flex-col sm:flex-row items-center gap-5">
+                {{-- Concentric Instrument Radar --}}
+                <div class="relative flex h-20 w-20 shrink-0 items-center justify-center" aria-hidden="true">
+                    <svg viewBox="0 0 80 80" class="h-20 w-20 text-primary">
+                        <circle cx="40" cy="40" r="36" fill="none" stroke="currentColor" stroke-opacity="0.14" stroke-width="1" />
+                        <circle cx="40" cy="40" r="24" fill="none" stroke="currentColor" stroke-opacity="0.2" stroke-width="1" />
+                        <circle cx="40" cy="40" r="12" fill="none" stroke="currentColor" stroke-opacity="0.28" stroke-width="1" />
+                        <line x1="40" y1="4" x2="40" y2="76" stroke="currentColor" stroke-opacity="0.1" stroke-width="1" />
+                        <line x1="4" y1="40" x2="76" y2="40" stroke="currentColor" stroke-opacity="0.1" stroke-width="1" />
+                        <g class="origin-center animate-spin motion-reduce:animate-none" style="animation-duration: 2.8s;">
+                            <path d="M40 40 L40 4 A36 36 0 0 1 71.18 22 Z" fill="currentColor" fill-opacity="0.22" />
+                            <line x1="40" y1="40" x2="40" y2="4" stroke="currentColor" stroke-width="1.5" />
+                        </g>
+                        <circle cx="40" cy="40" r="3" fill="currentColor" />
+                        <circle cx="56" cy="26" r="2.2" fill="currentColor" class="animate-ping motion-reduce:animate-none" style="animation-duration: 2.2s;" />
+                        <circle cx="25" cy="52" r="2" fill="currentColor" class="animate-pulse motion-reduce:animate-none" />
+                    </svg>
+                </div>
+
+                <div class="flex-1 min-w-0 space-y-2 text-center sm:text-left">
+                    <div class="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                        <span class="text-sm font-semibold text-base-content">Scanning for live buyer conversations</span>
+                        <span class="badge badge-sm badge-primary badge-soft tabular-nums">{{ $maxAgeDays }}d freshness guard</span>
+                    </div>
+                    <p class="text-xs text-base-content/70" x-text="steps[step]"></p>
+                    <div class="flex flex-wrap items-center justify-center sm:justify-start gap-1.5 pt-1">
+                        <template x-for="(plat, idx) in platforms" :key="plat">
+                            <span
+                                class="badge badge-xs transition-colors duration-200"
+                                :class="idx === activePlatform ? 'badge-primary' : 'badge-ghost text-base-content/60'"
+                                x-text="plat"
+                            ></span>
+                        </template>
+                    </div>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-3 border-t border-base-content/10">
+                <template x-for="(label, idx) in ['1. Fetch', '2. Freshness', '3. Intent AI', '4. Voice Drafts']" :key="label">
+                    <div
+                        class="rounded-lg border px-2.5 py-1.5 text-xs transition-colors duration-200 flex items-center gap-2"
+                        :class="idx <= step ? 'border-primary/40 bg-primary/5 text-base-content font-medium' : 'border-base-content/10 text-base-content/50'"
+                    >
+                        <span
+                            class="h-1.5 w-1.5 rounded-full shrink-0"
+                            :class="idx === step ? 'bg-primary animate-pulse motion-reduce:animate-none' : (idx < step ? 'bg-success' : 'bg-base-content/25')"
+                        ></span>
+                        <span x-text="label"></span>
+                    </div>
+                </template>
+            </div>
+        </div>
+
+        {{-- Geometry-matched Skeleton Cards (CLS = 0) --}}
+        <div class="space-y-4" aria-hidden="true">
+            @for ($s = 0; $s < 2; $s++)
+                <div class="rounded-2xl border border-base-content/10 bg-base-100 p-5 space-y-4">
+                    <div class="flex items-center gap-2">
+                        <div class="h-5 w-16 rounded-full bg-base-200 animate-pulse motion-reduce:animate-none"></div>
+                        <div class="h-5 w-28 rounded-full bg-base-200 animate-pulse motion-reduce:animate-none"></div>
+                        <div class="h-5 w-20 rounded-full bg-base-200 animate-pulse motion-reduce:animate-none"></div>
+                    </div>
+                    <div class="h-5 w-2/3 rounded bg-base-200 animate-pulse motion-reduce:animate-none"></div>
+                    <div class="space-y-2">
+                        <div class="h-3.5 w-full rounded bg-base-200 animate-pulse motion-reduce:animate-none"></div>
+                        <div class="h-3.5 w-5/6 rounded bg-base-200 animate-pulse motion-reduce:animate-none"></div>
+                    </div>
+                    <div class="h-24 w-full rounded-xl bg-base-200/70 animate-pulse motion-reduce:animate-none"></div>
+                </div>
+            @endfor
+        </div>
+    </div>
+
     {{-- Opportunity Feed --}}
+    <div wire:loading.remove wire:target="discover">
     @if ($opportunities->isEmpty())
         <div class="rounded-2xl border border-base-content/10 bg-base-100 p-10 text-center space-y-3">
             <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">
@@ -361,11 +537,13 @@
                     $boostDelta = ($opp->base_intent_score !== null && $opp->intent_score > $opp->base_intent_score)
                         ? ($opp->intent_score - $opp->base_intent_score)
                         : 0;
+                    $effectivePostedAt = $opp->effectivePostedAt();
+                    $vitality = $opp->vitalityState();
                 @endphp
                 <article
                     wire:key="opp-{{ $opp->id }}"
                     x-data="{ copiedReply: false, copiedDm: false, showHistory: false }"
-                    class="rounded-2xl border border-base-content/10 bg-base-100 p-5 space-y-4"
+                    class="rounded-2xl border {{ $opp->status === 'dead' ? 'border-error/25 bg-base-100/80' : 'border-base-content/10 bg-base-100' }} p-5 space-y-4"
                 >
                     {{-- Header Badges --}}
                     <div class="flex flex-wrap items-start justify-between gap-3">
@@ -381,7 +559,33 @@
                                         (+{{ $boostDelta }} repeat)
                                     @endif
                                 </span>
-                                @if ($opp->status === 'attempted')
+                                @if ($effectivePostedAt)
+                                    <span
+                                        class="badge badge-ghost badge-sm tabular-nums"
+                                        title="Posted: {{ $opp->posted_at ? $opp->posted_at->toDateTimeString().' UTC' : 'Estimated from discovery' }} · Discovered: {{ $opp->discovered_at?->toDateTimeString() }} UTC"
+                                    >
+                                        {{ $opp->posted_at ? 'Posted' : 'Found' }} {{ $effectivePostedAt->diffForHumans() }}
+                                    </span>
+                                @endif
+                                @if ($opp->comment_count !== null)
+                                    <span class="badge badge-ghost badge-sm tabular-nums">
+                                        {{ $opp->comment_count }} {{ \Illuminate\Support\Str::plural('comment', $opp->comment_count) }}
+                                    </span>
+                                @endif
+                                @if ($opp->comment_reply_count > 0)
+                                    <span class="badge badge-success badge-sm font-medium tabular-nums">
+                                        {{ $opp->comment_reply_count }} {{ \Illuminate\Support\Str::plural('Reply', $opp->comment_reply_count) }} Received
+                                    </span>
+                                @endif
+                                @if ($opp->status === 'dead')
+                                    <span class="badge badge-error badge-soft badge-sm font-medium">
+                                        Dead{{ $opp->deadReasonLabel() ? ' · '.$opp->deadReasonLabel() : '' }}
+                                    </span>
+                                @elseif ($vitality === 'cooling')
+                                    <span class="badge badge-warning badge-soft badge-sm font-medium">
+                                        Cooling Activity
+                                    </span>
+                                @elseif ($opp->status === 'attempted')
                                     <span class="badge badge-info badge-soft badge-sm font-medium">
                                         Attempted · Awaiting Confirmation
                                     </span>
@@ -427,6 +631,47 @@
                         <p class="text-xs text-base-content/60">
                             <strong>Why it matched:</strong> {{ $opp->intent_reason }}
                         </p>
+                    @endif
+
+                    {{-- Comment Reply Tracking Banner & Permalink Input --}}
+                    @if ($opp->comment_reply_count > 0)
+                        <div class="rounded-xl border border-success/30 bg-success/10 p-3.5 space-y-1.5">
+                            <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <span class="font-semibold text-success">
+                                    Latest Comment Reply · {{ $opp->last_reply_author ?: 'Prospect' }}
+                                </span>
+                                @if ($opp->last_reply_at)
+                                    <span class="text-base-content/60 tabular-nums">{{ $opp->last_reply_at->diffForHumans() }}</span>
+                                @endif
+                            </div>
+                            @if ($opp->last_reply_snippet)
+                                <p class="text-sm text-base-content/90 whitespace-pre-line">{{ $opp->last_reply_snippet }}</p>
+                            @endif
+                        </div>
+                    @endif
+
+                    @if (in_array($opp->status, ['attempted', 'acted', 'promoted'], true))
+                        <div class="flex flex-wrap items-center gap-2 rounded-xl border border-base-content/10 bg-base-200/30 px-3 py-2">
+                            <label for="opp-comment-url-{{ $opp->id }}" class="text-xs font-medium text-base-content/70 shrink-0">
+                                Comment permalink (reply tracking):
+                            </label>
+                            <input
+                                id="opp-comment-url-{{ $opp->id }}"
+                                type="url"
+                                wire:model="commentUrls.{{ $opp->id }}"
+                                placeholder="Paste your comment URL to track replies automatically..."
+                                class="input input-bordered input-xs flex-1 min-w-[200px] bg-base-100"
+                            />
+                            <button
+                                type="button"
+                                wire:click="saveCommentUrl({{ $opp->id }})"
+                                wire:loading.attr="disabled"
+                                aria-label="Save comment permalink for opportunity {{ $opp->id }}"
+                                class="btn btn-outline btn-xs"
+                            >
+                                Track Replies
+                            </button>
+                        </div>
                     @endif
 
                     {{-- Step 1: Public Reply Draft + Redraft Angle Switcher --}}
@@ -645,8 +890,28 @@
                             @endif
                         </div>
 
-                        @if ($opp->status !== 'dismissed')
-                            <div class="flex items-center gap-1">
+                        <div class="flex flex-wrap items-center gap-1">
+                            @if ($opp->status === 'dead')
+                                <button
+                                    type="button"
+                                    wire:click="reviveOpportunity({{ $opp->id }})"
+                                    aria-label="Restore dead opportunity {{ $opp->id }}"
+                                    class="btn btn-ghost btn-xs text-primary"
+                                >
+                                    Restore
+                                </button>
+                            @elseif ($opp->status !== 'promoted')
+                                <button
+                                    type="button"
+                                    wire:click="flagDead({{ $opp->id }})"
+                                    aria-label="Flag opportunity {{ $opp->id }} as dead"
+                                    class="btn btn-ghost btn-xs text-warning"
+                                >
+                                    Flag Dead
+                                </button>
+                            @endif
+
+                            @if ($opp->status !== 'dismissed' && $opp->status !== 'dead')
                                 @if (in_array($opp->status, ['new', 'attempted', 'pending_access', 'saved'], true))
                                     <button
                                         type="button"
@@ -657,16 +922,32 @@
                                         Comments Locked
                                     </button>
                                 @endif
-                                <x-mary-button
-                                    label="Dismiss"
-                                    class="btn-ghost btn-xs text-base-content/50"
+                                <button
+                                    type="button"
                                     wire:click="dismiss({{ $opp->id }})"
-                                />
-                            </div>
-                        @endif
+                                    aria-label="Dismiss opportunity {{ $opp->id }}"
+                                    class="btn btn-ghost btn-xs text-base-content/50"
+                                >
+                                    Dismiss
+                                </button>
+                            @endif
+
+                            @if ($opp->status !== 'promoted')
+                                <button
+                                    type="button"
+                                    wire:click="deleteOpportunity({{ $opp->id }})"
+                                    wire:confirm="Delete opportunity #{{ $opp->id }}?"
+                                    aria-label="Delete opportunity {{ $opp->id }}"
+                                    class="btn btn-ghost btn-xs text-error/80 hover:text-error"
+                                >
+                                    Delete
+                                </button>
+                            @endif
+                        </div>
                     </div>
                 </article>
             @endforeach
         </div>
     @endif
+    </div>
 </div>

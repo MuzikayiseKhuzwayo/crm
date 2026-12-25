@@ -24,10 +24,8 @@ use Livewire\Livewire;
 use VentureDrake\LaravelCrm\Console\AnalyzeConversations;
 use VentureDrake\LaravelCrm\Console\BackfillEmailHistory;
 use VentureDrake\LaravelCrm\Console\ChannelWarmupTickCommand;
-use VentureDrake\LaravelCrm\Console\DiscoverOpportunitiesCommand;
-use VentureDrake\LaravelCrm\Console\ReconcileOpportunitiesCommand;
-use VentureDrake\LaravelCrm\Console\SendEmailDigestsCommand;
 use VentureDrake\LaravelCrm\Console\Commands\IssueApiToken;
+use VentureDrake\LaravelCrm\Console\DiscoverOpportunitiesCommand;
 use VentureDrake\LaravelCrm\Console\DispatchPreCallTouchpoints;
 use VentureDrake\LaravelCrm\Console\EmailCrossWarmupCommand;
 use VentureDrake\LaravelCrm\Console\EmailHealthCheck;
@@ -39,10 +37,10 @@ use VentureDrake\LaravelCrm\Console\LaravelCrmAgentTelegramPoll;
 use VentureDrake\LaravelCrm\Console\LaravelCrmAgentTelegramWebhook;
 use VentureDrake\LaravelCrm\Console\LaravelCrmArchive;
 use VentureDrake\LaravelCrm\Console\LaravelCrmAssignUnassignedLeads;
+use VentureDrake\LaravelCrm\Console\LaravelCrmAuditLeadHygiene;
 use VentureDrake\LaravelCrm\Console\LaravelCrmContactTypes;
 use VentureDrake\LaravelCrm\Console\LaravelCrmDecrypt;
 use VentureDrake\LaravelCrm\Console\LaravelCrmEmailCampaignsDispatch;
-use VentureDrake\LaravelCrm\Console\LaravelCrmAuditLeadHygiene;
 use VentureDrake\LaravelCrm\Console\LaravelCrmEncrypt;
 use VentureDrake\LaravelCrm\Console\LaravelCrmFields;
 use VentureDrake\LaravelCrm\Console\LaravelCrmGeneratePlaybookTasks;
@@ -71,6 +69,9 @@ use VentureDrake\LaravelCrm\Console\LaravelCrmUpgrade;
 use VentureDrake\LaravelCrm\Console\LaravelCrmV2;
 use VentureDrake\LaravelCrm\Console\LaravelCrmXero;
 use VentureDrake\LaravelCrm\Console\PayPalSyncTransactions;
+use VentureDrake\LaravelCrm\Console\PruneOpportunitiesCommand;
+use VentureDrake\LaravelCrm\Console\ReconcileOpportunitiesCommand;
+use VentureDrake\LaravelCrm\Console\SendEmailDigestsCommand;
 use VentureDrake\LaravelCrm\Console\SyncCalendars;
 use VentureDrake\LaravelCrm\Contracts\DnsResolverInterface;
 use VentureDrake\LaravelCrm\Contracts\OutreachCommentDrafterInterface;
@@ -144,6 +145,7 @@ use VentureDrake\LaravelCrm\Livewire\BusinessDevelopment\CommercialIntelligenceD
 use VentureDrake\LaravelCrm\Livewire\BusinessDevelopment\ContractTelemetryCard;
 use VentureDrake\LaravelCrm\Livewire\BusinessDevelopment\DeriskingPlaybookWidget;
 use VentureDrake\LaravelCrm\Livewire\BusinessDevelopment\HandoffGateModal;
+use VentureDrake\LaravelCrm\Livewire\Calendar\CalendarIndex;
 use VentureDrake\LaravelCrm\Livewire\Calls\CallItem;
 use VentureDrake\LaravelCrm\Livewire\Calls\CallRelated;
 use VentureDrake\LaravelCrm\Livewire\Channels\ChannelHub;
@@ -282,9 +284,8 @@ use VentureDrake\LaravelCrm\Livewire\Settings\CustomFields\CustomFieldShow;
 use VentureDrake\LaravelCrm\Livewire\Settings\Features\FeatureStatusCreate;
 use VentureDrake\LaravelCrm\Livewire\Settings\Features\FeatureStatusEdit;
 use VentureDrake\LaravelCrm\Livewire\Settings\Features\FeatureStatusIndex;
-use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\ClickSend\ClickSendConnect;
-use VentureDrake\LaravelCrm\Livewire\Calendar\CalendarIndex;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\Calendar\CalendarConnect;
+use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\ClickSend\ClickSendConnect;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\PayPal\PayPalConnect;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\Sms\SmsProviderConnect;
 use VentureDrake\LaravelCrm\Livewire\Settings\Labels\LabelCreate;
@@ -1037,6 +1038,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
                 EmailCrossWarmupCommand::class,
                 ChannelWarmupTickCommand::class,
                 DiscoverOpportunitiesCommand::class,
+                PruneOpportunitiesCommand::class,
                 ReconcileOpportunitiesCommand::class,
                 SendEmailDigestsCommand::class,
                 EmailWarmupTick::class,
@@ -1434,6 +1436,11 @@ class LaravelCrmServiceProvider extends ServiceProvider
                 $schedule->command('laravelcrm:reconcile-opportunities')
                     ->name('laravelCrmReconcileOpportunities')
                     ->hourly()
+                    ->withoutOverlapping();
+
+                $schedule->command('laravelcrm:prune-opportunities --backfill-reddit-dates')
+                    ->name('laravelCrmPruneOpportunities')
+                    ->dailyAt('03:15')
                     ->withoutOverlapping();
 
                 if (! is_array(config('laravel-crm.modules')) || in_array('monitoring', config('laravel-crm.modules'))) {

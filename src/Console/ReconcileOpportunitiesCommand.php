@@ -30,11 +30,13 @@ class ReconcileOpportunitiesCommand extends Command
         $summary = $reconciliationService->reconcileForTeam($teamId, $limit);
 
         $this->info(sprintf(
-            'Opportunity reconciliation complete: checked=%d promoted_lead=%d promoted_conversation=%d leads_created=%d verified_only=%d',
+            'Opportunity reconciliation complete: checked=%d promoted_lead=%d promoted_conversation=%d leads_created=%d replies_detected=%d dead_flagged=%d verified_only=%d',
             $summary['checked'],
             $summary['promoted_from_lead'],
             $summary['promoted_from_conversation'],
             $summary['leads_created'],
+            $summary['replies_detected'] ?? 0,
+            $summary['dead_flagged'] ?? 0,
             $summary['verified_only']
         ));
 

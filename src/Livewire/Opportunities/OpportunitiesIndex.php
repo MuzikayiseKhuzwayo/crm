@@ -3,16 +3,24 @@
 namespace VentureDrake\LaravelCrm\Livewire\Opportunities;
 
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Livewire\Component;
 use Mary\Traits\Toast;
+use VentureDrake\LaravelCrm\Console\DiscoverOpportunitiesCommand;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\Opportunity;
+use VentureDrake\LaravelCrm\Models\Setting;
+use VentureDrake\LaravelCrm\Models\SocialAccountHealth;
 use VentureDrake\LaravelCrm\Models\WorkspaceProfile;
 use VentureDrake\LaravelCrm\Services\Ai\CommentDraftingEngine;
 use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityDiscoveryService;
 use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityReconciliationService;
+use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityReplyTrackerService;
 use VentureDrake\LaravelCrm\Services\PlanEntitlementService;
+use VentureDrake\LaravelCrm\Services\SocialWarmupService;
 
 class OpportunitiesIndex extends Component
 {
@@ -53,6 +61,9 @@ class OpportunitiesIndex extends Component
 
     /** @var array<int, string> */
     public array $editableDmDrafts = [];
+
+    /** @var array<int, string> */
+    public array $commentUrls = [];
 
     /** @var array<string, array{status: string, count: int, message: string}> */
     public array $lastSourceStatus = [];
@@ -363,14 +374,14 @@ class OpportunitiesIndex extends Component
             ]);
         }
 
-        $platform = \VentureDrake\LaravelCrm\Services\SocialWarmupService::normalizePlatform((string) ($opp->platform ?: 'linkedin'));
+        $platform = SocialWarmupService::normalizePlatform((string) ($opp->platform ?: 'linkedin'));
         $teamId = $opp->team_id !== null ? (int) $opp->team_id : null;
-        $accountKey = \VentureDrake\LaravelCrm\Models\SocialAccountHealth::withoutGlobalScopes()
+        $accountKey = SocialAccountHealth::withoutGlobalScopes()
             ->where('platform', $platform)
             ->when($teamId !== null, fn ($q) => $q->where('team_id', $teamId), fn ($q) => $q->whereNull('team_id'))
             ->value('account_key') ?: 'default';
 
-        app(\VentureDrake\LaravelCrm\Services\SocialWarmupService::class)->recordHumanEngagement(
+        app(SocialWarmupService::class)->recordHumanEngagement(
             $platform,
             (string) $accountKey,
             $teamId,
@@ -378,7 +389,7 @@ class OpportunitiesIndex extends Component
                 'source' => 'opportunity',
                 'opportunity_id' => $opp->id,
                 'post_url' => $opp->source_url,
-                'comment_preview' => \Illuminate\Support\Str::limit((string) ($this->editableDrafts[$opportunityId] ?? $opp->ai_draft ?? ''), 160),
+                'comment_preview' => Str::limit((string) ($this->editableDrafts[$opportunityId] ?? $opp->ai_draft ?? ''), 160),
             ]
         );
 
@@ -401,14 +412,131 @@ class OpportunitiesIndex extends Component
 
         $summary = app(OpportunityReconciliationService::class)->reconcileForTeam($teamId, 200);
         $promoted = $summary['promoted_from_lead'] + $summary['promoted_from_conversation'];
+        $replies = (int) ($summary['replies_detected'] ?? 0);
+        $deadFlagged = (int) ($summary['dead_flagged'] ?? 0);
 
+        $highlights = [];
         if ($promoted > 0) {
-            $this->success("Verified {$summary['checked']} opportunities: auto-promoted {$promoted} ({$summary['promoted_from_lead']} Lead, {$summary['promoted_from_conversation']} Conversation).");
+            $highlights[] = "auto-promoted {$promoted}";
+        }
+        if ($replies > 0) {
+            $highlights[] = "{$replies} comment ".Str::plural('reply', $replies).' detected';
+        }
+        if ($deadFlagged > 0) {
+            $highlights[] = "{$deadFlagged} flagged dead";
+        }
+
+        if ($highlights !== []) {
+            $this->success("Verified {$summary['checked']} opportunities: ".implode(', ', $highlights).'.');
 
             return;
         }
 
-        $this->info("Verified {$summary['checked']} opportunities — all synced, no new Lead or conversation matches yet.");
+        $this->info("Verified {$summary['checked']} opportunities — all synced, no new replies or Lead matches yet.");
+    }
+
+    public function saveCommentUrl(int $opportunityId): void
+    {
+        $this->authorize('viewAny', Lead::class);
+
+        $opp = Opportunity::findOrFail($opportunityId);
+        $rawUrl = trim((string) ($this->commentUrls[$opportunityId] ?? ''));
+
+        if ($rawUrl !== '' && ! filter_var($rawUrl, FILTER_VALIDATE_URL)) {
+            $this->warning('Enter a valid comment permalink URL (https://...).');
+
+            return;
+        }
+
+        $opp->update([
+            'comment_url' => $rawUrl !== '' ? Str::limit($rawUrl, 1000, '') : null,
+            'status' => $opp->status === Opportunity::STATUS_NEW ? Opportunity::STATUS_ACTED : $opp->status,
+            'acted_at' => $opp->acted_at ?? now(),
+        ]);
+
+        if ($rawUrl !== '' && in_array($opp->platform, ['reddit', 'hackernews'], true)) {
+            $check = app(OpportunityReplyTrackerService::class)->checkOpportunityReplies($opp->fresh());
+            if ($check['new_replies'] > 0) {
+                $this->success("Comment URL saved & {$check['new_replies']} ".Str::plural('reply', $check['new_replies']).' detected!');
+
+                return;
+            }
+        }
+
+        $this->success($rawUrl !== '' ? 'Comment permalink saved for reply tracking.' : 'Comment permalink cleared.');
+    }
+
+    public function flagDead(int $opportunityId, string $reason = Opportunity::DEAD_REASON_MANUAL): void
+    {
+        $this->authorize('viewAny', Lead::class);
+
+        $opp = Opportunity::findOrFail($opportunityId);
+        $validReason = array_key_exists($reason, Opportunity::DEAD_REASONS)
+            ? $reason
+            : Opportunity::DEAD_REASON_MANUAL;
+
+        $opp->update([
+            'status' => Opportunity::STATUS_DEAD,
+            'dead_flagged_at' => now(),
+            'dead_reason' => $validReason,
+        ]);
+
+        $this->info('Opportunity flagged as dead ('.Opportunity::DEAD_REASONS[$validReason].').');
+    }
+
+    public function reviveOpportunity(int $opportunityId): void
+    {
+        $this->authorize('viewAny', Lead::class);
+
+        $opp = Opportunity::findOrFail($opportunityId);
+        $opp->update([
+            'status' => Opportunity::STATUS_NEW,
+            'dead_flagged_at' => null,
+            'dead_reason' => null,
+        ]);
+
+        $this->success('Opportunity restored to active feed.');
+    }
+
+    public function deleteOpportunity(int $opportunityId): void
+    {
+        $this->authorize('viewAny', Lead::class);
+
+        $opp = Opportunity::findOrFail($opportunityId);
+        $opp->delete();
+
+        $this->info('Opportunity deleted.');
+    }
+
+    public function deleteStaleOpportunities(string $scope = '7d'): void
+    {
+        $this->authorize('viewAny', Lead::class);
+
+        $query = Opportunity::query()
+            ->where('status', '!=', Opportunity::STATUS_PROMOTED)
+            ->whereNull('lead_id');
+
+        if ($scope === 'dead') {
+            $query->where('status', Opportunity::STATUS_DEAD);
+            $label = 'dead';
+        } elseif ($scope === '14d') {
+            $query->whereRaw('COALESCE(posted_at, discovered_at) < ?', [now()->subDays(14)->toDateTimeString()]);
+            $label = 'older than 14 days';
+        } else {
+            $maxDays = max(1, (int) config('laravel-crm.opportunities.max_post_age_days', 7));
+            $query->whereRaw('COALESCE(posted_at, discovered_at) < ?', [now()->subDays($maxDays)->toDateTimeString()]);
+            $label = "older than {$maxDays} days";
+        }
+
+        $deleted = $query->delete();
+
+        if ($deleted > 0) {
+            $this->success("Deleted {$deleted} stale ".Str::plural('opportunity', $deleted)." ({$label}).");
+
+            return;
+        }
+
+        $this->info("No stale opportunities ({$label}) to delete.");
     }
 
     public function dismiss(int $opportunityId, ?string $reason = null): void
@@ -497,10 +625,12 @@ class OpportunitiesIndex extends Component
             default => $query->orderByDesc('intent_score')->orderByDesc('author_touchpoint_count')->orderByDesc('discovered_at'),
         };
 
-        if ($this->statusFilter !== 'all') {
+        if ($this->statusFilter === 'replied') {
+            $query->where('comment_reply_count', '>', 0);
+        } elseif ($this->statusFilter !== 'all') {
             $query->where('status', $this->statusFilter);
         } else {
-            $query->where('status', '!=', Opportunity::STATUS_DISMISSED);
+            $query->whereNotIn('status', [Opportunity::STATUS_DISMISSED, Opportunity::STATUS_DEAD]);
         }
 
         if ($this->platformFilter !== 'all') {
@@ -531,7 +661,7 @@ class OpportunitiesIndex extends Component
                 default => null,
             };
             if ($cutoff !== null) {
-                $query->where('discovered_at', '>=', $cutoff);
+                $query->whereRaw('COALESCE(posted_at, discovered_at) >= ?', [$cutoff->toDateTimeString()]);
             }
         }
 
@@ -566,15 +696,36 @@ class OpportunitiesIndex extends Component
             if (! array_key_exists($opp->id, $this->editableDmDrafts)) {
                 $this->editableDmDrafts[$opp->id] = (string) ($opp->dm_draft ?? '');
             }
+            if (! array_key_exists($opp->id, $this->commentUrls)) {
+                $this->commentUrls[$opp->id] = (string) ($opp->comment_url ?? '');
+            }
         }
+
+        $maxAgeDays = max(1, (int) config('laravel-crm.opportunities.max_post_age_days', 7));
 
         $counts = [
             'new' => Opportunity::query()->where('status', Opportunity::STATUS_NEW)->count(),
             'attempted' => Opportunity::query()->where('status', Opportunity::STATUS_ATTEMPTED)->count(),
             'pending_access' => Opportunity::query()->where('status', Opportunity::STATUS_PENDING_ACCESS)->count(),
             'acted' => Opportunity::query()->where('status', Opportunity::STATUS_ACTED)->count(),
+            'replied' => Opportunity::query()->where('comment_reply_count', '>', 0)->count(),
             'promoted' => Opportunity::query()->where('status', Opportunity::STATUS_PROMOTED)->count(),
-            'warming' => Opportunity::query()->where('status', '!=', Opportunity::STATUS_DISMISSED)->where('author_touchpoint_count', '>', 0)->count(),
+            'dead' => Opportunity::query()->where('status', Opportunity::STATUS_DEAD)->count(),
+            'warming' => Opportunity::query()->whereNotIn('status', [Opportunity::STATUS_DISMISSED, Opportunity::STATUS_DEAD])->where('author_touchpoint_count', '>', 0)->count(),
+        ];
+
+        $staleCounts = [
+            '7d' => Opportunity::query()
+                ->where('status', '!=', Opportunity::STATUS_PROMOTED)
+                ->whereNull('lead_id')
+                ->whereRaw('COALESCE(posted_at, discovered_at) < ?', [now()->subDays($maxAgeDays)->toDateTimeString()])
+                ->count(),
+            '14d' => Opportunity::query()
+                ->where('status', '!=', Opportunity::STATUS_PROMOTED)
+                ->whereNull('lead_id')
+                ->whereRaw('COALESCE(posted_at, discovered_at) < ?', [now()->subDays(14)->toDateTimeString()])
+                ->count(),
+            'dead' => $counts['dead'],
         ];
 
         $activeFilterCount = collect([
@@ -594,14 +745,18 @@ class OpportunitiesIndex extends Component
             'icp_structured_json' => ['platform_weights' => $this->platformWeights],
         ]);
         $savedProfile = WorkspaceProfile::forCurrentWorkspace();
+        $autoScanMeta = $this->resolveAutoScanTelemetry($savedProfile->team_id);
 
         return view('laravel-crm::livewire.opportunities.opportunities-index', [
             'opportunities' => $opportunities,
             'counts' => $counts,
+            'staleCounts' => $staleCounts,
+            'maxAgeDays' => $maxAgeDays,
             'activeFilterCount' => $activeFilterCount,
             'autoDiscoverEnabled' => (bool) config('laravel-crm.opportunities.auto_discover_enabled', true),
             'autoDiscoverIntervalHours' => max(1, (int) config('laravel-crm.opportunities.auto_discover_interval_hours', 6)),
-            'lastDiscoveredAt' => $lastDiscoveredAt ? \Illuminate\Support\Carbon::parse($lastDiscoveredAt) : null,
+            'lastDiscoveredAt' => $lastDiscoveredAt ? Carbon::parse($lastDiscoveredAt) : null,
+            'autoScanMeta' => $autoScanMeta,
             'discoveryUsage' => $entitlements->opportunityDiscoveryUsage(),
             'checkoutUrls' => $entitlements->checkoutUrls(),
             'modeOptions' => CommentDraftingEngine::modeOptions(),
@@ -612,5 +767,71 @@ class OpportunitiesIndex extends Component
             'savedKeywords' => $savedProfile->resolvedSearchKeywords(),
             'pendingAccessReasons' => Opportunity::PENDING_ACCESS_REASONS,
         ]);
+    }
+
+    /**
+     * Resolve the true background scheduler run timestamp & status for this workspace
+     * (never conflating a 0-insert scan with a dead scheduler).
+     *
+     * @return array{ran_at: ?Carbon, status: ?string, inserted: int, is_stale: bool, tooltip: string}
+     */
+    protected function resolveAutoScanTelemetry(?int $teamId): array
+    {
+        $intervalHours = max(1, (int) config('laravel-crm.opportunities.auto_discover_interval_hours', 6));
+        $key = DiscoverOpportunitiesCommand::teamSettingKey($teamId);
+        $data = Cache::get('laravel-crm.'.$key);
+
+        if (! is_array($data) && Schema::hasTable((new Setting)->getTable())) {
+            $raw = Setting::withoutGlobalScopes()
+                ->where('name', $key)
+                ->when($teamId !== null, fn ($q) => $q->where('team_id', $teamId), fn ($q) => $q->whereNull('team_id'))
+                ->value('value');
+            if (is_string($raw) && $raw !== '') {
+                $decoded = json_decode($raw, true);
+                if (is_array($decoded)) {
+                    $data = $decoded;
+                }
+            }
+        }
+
+        if (! is_array($data)) {
+            $heartbeat = Cache::get('laravel-crm.opportunities_scheduler_heartbeat');
+            if (! is_array($heartbeat) && Schema::hasTable((new Setting)->getTable())) {
+                $rawHb = Setting::withoutGlobalScopes()
+                    ->where('name', 'opportunities_scheduler_heartbeat')
+                    ->whereNull('team_id')
+                    ->value('value');
+                if (is_string($rawHb) && $rawHb !== '') {
+                    $decodedHb = json_decode($rawHb, true);
+                    if (is_array($decodedHb)) {
+                        $heartbeat = $decodedHb;
+                    }
+                }
+            }
+            if (is_array($heartbeat)) {
+                $data = $heartbeat;
+            }
+        }
+
+        $ranAt = ! empty($data['ran_at']) ? Carbon::parse((string) $data['ran_at']) : null;
+        $status = isset($data['status']) ? (string) $data['status'] : null;
+        $inserted = (int) ($data['inserted'] ?? 0);
+        $isStale = $ranAt !== null && $ranAt->lessThan(now()->subHours($intervalHours + 1));
+
+        $tooltip = match ($status) {
+            'skipped_no_keywords' => 'Background scheduler ran, but this workspace has no ICP keywords saved yet. Add keywords in Targeting & Weights.',
+            'error' => 'Last background scan encountered an upstream provider error.',
+            'empty' => 'Background scheduler ran on time (0 new opportunities after 7-day freshness & deduplication).',
+            'ok' => "Background scheduler ran on time (+{$inserted} new).",
+            default => $ranAt ? 'Background scheduler heartbeat verified.' : 'Waiting for next scheduled background scan.',
+        };
+
+        return [
+            'ran_at' => $ranAt,
+            'status' => $status,
+            'inserted' => $inserted,
+            'is_stale' => $isStale,
+            'tooltip' => $tooltip,
+        ];
     }
 }

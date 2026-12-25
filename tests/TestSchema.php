@@ -2273,6 +2273,18 @@ class TestSchema
                 $table->timestamp('verified_at')->nullable();
                 $table->timestamp('auto_promoted_at')->nullable();
                 $table->timestamp('discovered_at')->nullable();
+                $table->timestamp('posted_at')->nullable()->index();
+                $table->timestamp('last_activity_at')->nullable();
+                $table->unsignedInteger('comment_count')->nullable();
+                $table->unsignedInteger('engagement_score')->nullable();
+                $table->timestamp('dead_flagged_at')->nullable()->index();
+                $table->string('dead_reason', 64)->nullable();
+                $table->string('comment_url', 1000)->nullable();
+                $table->unsignedInteger('comment_reply_count')->default(0);
+                $table->timestamp('last_reply_at')->nullable()->index();
+                $table->string('last_reply_author', 255)->nullable();
+                $table->text('last_reply_snippet')->nullable();
+                $table->timestamp('reply_checked_at')->nullable();
                 $table->timestamps();
                 $table->softDeletes();
             });

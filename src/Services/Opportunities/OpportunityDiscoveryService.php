@@ -2,6 +2,7 @@
 
 namespace VentureDrake\LaravelCrm\Services\Opportunities;
 
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -122,6 +123,7 @@ class OpportunityDiscoveryService
                         : $serpResult['message'],
                 ];
                 $candidatesByPlatform[$platform] = $platformCandidates;
+
                 continue;
             }
 
@@ -206,17 +208,31 @@ class OpportunityDiscoveryService
             if ($existing) {
                 $baseScore = (int) ($existing->base_intent_score ?? $existing->intent_score);
                 $effectiveScore = $this->applyRelationshipBoost($baseScore, $relationship['boost']);
+                $updates = [];
                 if (
                     $existing->author_touchpoint_count !== $relationship['touchpoints']
                     || $existing->relationship_stage !== $relationship['stage']
                     || $existing->intent_score !== $effectiveScore
                 ) {
-                    $existing->update([
-                        'base_intent_score' => $baseScore,
-                        'intent_score' => $effectiveScore,
-                        'author_touchpoint_count' => $relationship['touchpoints'],
-                        'relationship_stage' => $relationship['stage'],
-                    ]);
+                    $updates['base_intent_score'] = $baseScore;
+                    $updates['intent_score'] = $effectiveScore;
+                    $updates['author_touchpoint_count'] = $relationship['touchpoints'];
+                    $updates['relationship_stage'] = $relationship['stage'];
+                }
+                if ($existing->posted_at === null && ! empty($item['posted_at'])) {
+                    $updates['posted_at'] = $item['posted_at'];
+                }
+                if (array_key_exists('comment_count', $item) && $item['comment_count'] !== null) {
+                    $updates['comment_count'] = (int) $item['comment_count'];
+                }
+                if (array_key_exists('engagement_score', $item) && $item['engagement_score'] !== null) {
+                    $updates['engagement_score'] = (int) $item['engagement_score'];
+                }
+                if (! empty($item['last_activity_at'])) {
+                    $updates['last_activity_at'] = $item['last_activity_at'];
+                }
+                if ($updates !== []) {
+                    $existing->update($updates);
                 }
 
                 $created->push($existing);
@@ -267,6 +283,10 @@ class OpportunityDiscoveryService
                 'draft_size' => 'medium',
                 'status' => Opportunity::STATUS_NEW,
                 'discovered_at' => now(),
+                'posted_at' => $item['posted_at'] ?? null,
+                'last_activity_at' => $item['last_activity_at'] ?? ($item['posted_at'] ?? null),
+                'comment_count' => isset($item['comment_count']) ? (int) $item['comment_count'] : null,
+                'engagement_score' => isset($item['engagement_score']) ? (int) $item['engagement_score'] : null,
             ]);
 
             $created->push($opp);
@@ -449,11 +469,17 @@ class OpportunityDiscoveryService
                 ?? $res['data']['posts']
                 ?? [];
 
+            $maxAgeDays = $this->maxPostAgeDays();
             $candidates = [];
             foreach (array_slice((array) $posts, 0, $maxPerSource) as $post) {
                 if (! is_array($post) || empty($post['url']) || empty($post['text'])) {
                     continue;
                 }
+                $rawDate = $post['postedAt'] ?? $post['posted_at'] ?? $post['createdAt'] ?? $post['created_at'] ?? $post['date'] ?? null;
+                if (! $this->isWithinRecencyWindow($rawDate, $maxAgeDays)) {
+                    continue;
+                }
+                $postedAt = $this->parsePostedAt($rawDate);
                 $candidates[] = [
                     'platform' => 'linkedin',
                     'source_provider' => 'treg',
@@ -466,6 +492,10 @@ class OpportunityDiscoveryService
                     'title' => mb_substr(trim((string) preg_replace('/\s+/', ' ', (string) $post['text'])), 0, 110),
                     'snippet' => mb_substr(trim((string) $post['text']), 0, 800),
                     'matched_keyword' => $query,
+                    'posted_at' => $postedAt,
+                    'last_activity_at' => $postedAt,
+                    'comment_count' => isset($post['commentsCount']) ? (int) $post['commentsCount'] : (isset($post['numComments']) ? (int) $post['numComments'] : null),
+                    'engagement_score' => isset($post['likesCount']) ? (int) $post['likesCount'] : (isset($post['reactionsCount']) ? (int) $post['reactionsCount'] : null),
                 ];
             }
 
@@ -500,7 +530,8 @@ class OpportunityDiscoveryService
         }
 
         try {
-            $sinceDate = now()->subDays(14)->toDateString();
+            $maxAgeDays = $this->maxPostAgeDays();
+            $sinceDate = now()->subDays($maxAgeDays)->toDateString();
             $corePhrase = $this->deriveCorePhrase($query);
             $quotedQuery = str_contains($corePhrase, ' ') && ! str_contains($corePhrase, '"')
                 ? '"'.$corePhrase.'"'
@@ -553,9 +584,10 @@ class OpportunityDiscoveryService
                         ?? $tweet['createdAt']
                         ?? $tweet['date']
                         ?? null;
-                    if (! $this->isWithinRecencyWindow($tweetDate, 14)) {
+                    if (! $this->isWithinRecencyWindow($tweetDate, $maxAgeDays)) {
                         continue;
                     }
+                    $postedAt = $this->parsePostedAt($tweetDate);
                     $text = trim((string) ($tweet['text'] ?? $tweet['full_text'] ?? $tweet['content'] ?? ''));
                     if ($text === '') {
                         continue;
@@ -592,6 +624,10 @@ class OpportunityDiscoveryService
                         'title' => mb_substr((string) preg_replace('/\s+/', ' ', $text), 0, 110),
                         'snippet' => mb_substr($text, 0, 800),
                         'matched_keyword' => $query,
+                        'posted_at' => $postedAt,
+                        'last_activity_at' => $postedAt,
+                        'comment_count' => isset($tweet['replyCount']) ? (int) $tweet['replyCount'] : (isset($tweet['reply_count']) ? (int) $tweet['reply_count'] : null),
+                        'engagement_score' => isset($tweet['likeCount']) ? (int) $tweet['likeCount'] : (isset($tweet['favorite_count']) ? (int) $tweet['favorite_count'] : null),
                     ];
 
                     if (count($candidates) >= $maxPerSource) {
@@ -698,9 +734,10 @@ class OpportunityDiscoveryService
         }
 
         try {
+            $maxAgeDays = $this->maxPostAgeDays();
             $res = $treg->call($fbEndpoint, 'GET', [
                 'keyword' => $query,
-                'startDate' => now()->subDays(14)->toDateString(),
+                'startDate' => now()->subDays($maxAgeDays)->toDateString(),
                 'endDate' => now()->toDateString(),
             ], $teamId, '0.05');
 
@@ -717,6 +754,11 @@ class OpportunityDiscoveryService
                 if (! is_array($post)) {
                     continue;
                 }
+                $rawDate = $post['created_time'] ?? $post['created_at'] ?? $post['timestamp'] ?? $post['date'] ?? $post['publish_time'] ?? null;
+                if (! $this->isWithinRecencyWindow($rawDate, $maxAgeDays)) {
+                    continue;
+                }
+                $postedAt = $this->parsePostedAt($rawDate);
                 $text = trim((string) ($post['text'] ?? $post['message'] ?? $post['message_rich'] ?? $post['content'] ?? ''));
                 $url = (string) ($post['url'] ?? $post['post_url'] ?? $post['permalink'] ?? '');
                 if ($url === '' || $text === '' || $this->isJobOrHiringPost($url, $text)) {
@@ -736,6 +778,10 @@ class OpportunityDiscoveryService
                     'title' => mb_substr(trim((string) preg_replace('/\s+/', ' ', $text)), 0, 110),
                     'snippet' => mb_substr($text, 0, 800),
                     'matched_keyword' => $query,
+                    'posted_at' => $postedAt,
+                    'last_activity_at' => $postedAt,
+                    'comment_count' => isset($post['comments_count']) ? (int) $post['comments_count'] : (isset($post['comment_count']) ? (int) $post['comment_count'] : null),
+                    'engagement_score' => isset($post['likes_count']) ? (int) $post['likes_count'] : (isset($post['reactions_count']) ? (int) $post['reactions_count'] : null),
                 ];
                 if (count($candidates) >= $maxPerSource) {
                     break;
@@ -905,6 +951,7 @@ class OpportunityDiscoveryService
                     'url' => $post['url'],
                     'error' => $e->getMessage(),
                 ]);
+
                 continue;
             }
 
@@ -916,9 +963,11 @@ class OpportunityDiscoveryService
                 $commentText = $comment['text'];
                 $commenterHandle = $comment['username'];
 
-                if (! $this->isWithinRecencyWindow($comment['created_at'], 14)) {
+                $maxAgeDays = $this->maxPostAgeDays();
+                if (! $this->isWithinRecencyWindow($comment['created_at'], $maxAgeDays)) {
                     continue;
                 }
+                $postedAt = $this->parsePostedAt($comment['created_at']);
 
                 if ($this->isLowSignalInstagramComment($commentText, $commenterHandle, $post['author_handle'])) {
                     continue;
@@ -963,6 +1012,10 @@ class OpportunityDiscoveryService
                     'title' => mb_substr($title, 0, 200),
                     'snippet' => $snippet,
                     'matched_keyword' => mb_substr($matchedKeyword, 0, 120),
+                    'posted_at' => $postedAt,
+                    'last_activity_at' => $postedAt,
+                    'comment_count' => $post['comments_count'],
+                    'engagement_score' => null,
                     'metadata' => [
                         'comment_text' => $commentText,
                         'comment_id' => $comment['id'] !== '' ? $comment['id'] : null,
@@ -1196,7 +1249,8 @@ class OpportunityDiscoveryService
     protected function fetchHackerNews(string $query, int $maxPerSource): array
     {
         try {
-            $sinceTs = now()->subDays(14)->timestamp;
+            $maxAgeDays = $this->maxPostAgeDays();
+            $sinceTs = now()->subDays($maxAgeDays)->timestamp;
             $corePhrase = $this->deriveCorePhrase($query);
             $attempts = [
                 [
@@ -1250,6 +1304,7 @@ class OpportunityDiscoveryService
                     }
                     $seenUrls[$url] = true;
                     $author = trim((string) ($hit['author'] ?? 'hn_user'));
+                    $postedAt = $this->parsePostedAt($hit['created_at_i'] ?? ($hit['created_at'] ?? null));
                     $candidates[] = [
                         'platform' => 'hackernews',
                         'source_provider' => 'hn_algolia',
@@ -1262,6 +1317,10 @@ class OpportunityDiscoveryService
                         'title' => mb_substr($title ?: $snippet, 0, 200),
                         'snippet' => mb_substr($snippet, 0, 800),
                         'matched_keyword' => $query,
+                        'posted_at' => $postedAt,
+                        'last_activity_at' => $postedAt,
+                        'comment_count' => isset($hit['num_comments']) ? (int) $hit['num_comments'] : null,
+                        'engagement_score' => isset($hit['points']) ? (int) $hit['points'] : null,
                     ];
 
                     if (count($candidates) >= $maxPerSource) {
@@ -1277,7 +1336,7 @@ class OpportunityDiscoveryService
             $this->sourceHealth['hackernews'] = [
                 'status' => count($candidates) > 0 ? 'ok' : 'empty',
                 'count' => count($candidates),
-                'message' => count($candidates) > 0 ? 'HN Algolia live (14d)' : 'No matching HN threads in 14d',
+                'message' => count($candidates) > 0 ? "HN Algolia live ({$maxAgeDays}d)" : "No matching HN threads in {$maxAgeDays}d",
             ];
 
             return $candidates;
@@ -1296,7 +1355,8 @@ class OpportunityDiscoveryService
      */
     protected function fetchPlatformViaSerp(string $platform, TregClient $treg, ?int $teamId, string $query, int $limit): array
     {
-        $afterDate = now()->subDays(14)->toDateString();
+        $maxAgeDays = $this->maxPostAgeDays();
+        $afterDate = now()->subDays($maxAgeDays)->toDateString();
         $corePhrase = $this->deriveCorePhrase($query);
         $dork = $this->buildSerpDork($platform, $corePhrase, $afterDate);
         if ($dork === '') {
@@ -1313,7 +1373,7 @@ class OpportunityDiscoveryService
                 ])->timeout(10)->post('https://google.serper.dev/search', [
                     'q' => $dork,
                     'num' => min(10, max($limit + 2, 5)),
-                    'tbs' => 'qdr:m',
+                    'tbs' => $maxAgeDays <= 7 ? 'qdr:w' : 'qdr:m',
                 ]);
 
                 if ($res->successful()) {
@@ -1371,7 +1431,7 @@ class OpportunityDiscoveryService
                     'count' => count($candidates),
                     'provider' => count($candidates) > 0 ? 'treg_serp' : null,
                     'status' => count($candidates) > 0 ? 'ok' : 'empty',
-                    'message' => count($candidates) > 0 ? 'Treg Google SERP live' : 'No recent SERP matches (14d)',
+                    'message' => count($candidates) > 0 ? 'Treg Google SERP live' : "No recent SERP matches ({$maxAgeDays}d)",
                 ];
             } catch (\Throwable $e) {
                 return [
@@ -1389,7 +1449,7 @@ class OpportunityDiscoveryService
             'count' => 0,
             'provider' => null,
             'status' => $serperKey !== '' ? 'empty' : 'skipped',
-            'message' => $serperKey !== '' ? 'No recent SERP matches (14d)' : 'Set SERPER_API_KEY or TREG_TOKEN for SERP',
+            'message' => $serperKey !== '' ? "No recent SERP matches ({$maxAgeDays}d)" : 'Set SERPER_API_KEY or TREG_TOKEN for SERP',
         ];
     }
 
@@ -1406,12 +1466,11 @@ class OpportunityDiscoveryService
         string $matchedKeyword,
         int $limit
     ): array {
+        $maxAgeDays = $this->maxPostAgeDays();
+        $rejectUndated = (bool) config('laravel-crm.opportunities.reject_undated_serp', true);
         $candidates = [];
         foreach ($hits as $hit) {
             if (! is_array($hit)) {
-                continue;
-            }
-            if (! $this->isWithinRecencyWindow($hit['date'] ?? null, 14)) {
                 continue;
             }
             $link = (string) ($hit['url'] ?? $hit['link'] ?? '');
@@ -1422,6 +1481,46 @@ class OpportunityDiscoveryService
             if ($detected !== $expectedPlatform) {
                 continue;
             }
+
+            $rawDate = $hit['date'] ?? null;
+            $postedAt = $this->parsePostedAt($rawDate);
+            $commentCount = null;
+            $engagementScore = null;
+            $authorName = $expectedPlatform === 'reddit' ? 'Reddit Thread' : ucfirst($expectedPlatform).' Thread';
+            $authorHandle = null;
+            $authorUrl = null;
+
+            if ($expectedPlatform === 'reddit') {
+                $redditMeta = $this->fetchRedditThreadMetadata($link);
+                if ($redditMeta !== null) {
+                    if ($redditMeta['locked'] || $redditMeta['archived'] || $redditMeta['removed']) {
+                        continue;
+                    }
+                    if ($redditMeta['posted_at'] !== null) {
+                        $postedAt = $redditMeta['posted_at'];
+                    }
+                    $commentCount = $redditMeta['comment_count'];
+                    $engagementScore = $redditMeta['engagement_score'];
+                    if (! empty($redditMeta['author']) && ! in_array(strtolower($redditMeta['author']), ['[deleted]', '[removed]'], true)) {
+                        $authorHandle = 'u/'.$redditMeta['author'];
+                        $authorName = $authorHandle;
+                        $authorUrl = 'https://www.reddit.com/user/'.$redditMeta['author'];
+                    }
+                }
+            }
+
+            if ($postedAt !== null) {
+                if (! $this->isWithinRecencyWindow($postedAt, $maxAgeDays)) {
+                    continue;
+                }
+            } elseif ($rawDate !== null && $rawDate !== '') {
+                if (! $this->isWithinRecencyWindow($rawDate, $maxAgeDays)) {
+                    continue;
+                }
+            } elseif ($rejectUndated) {
+                continue;
+            }
+
             $title = trim((string) ($hit['title'] ?? ''));
             $body = trim((string) ($hit['snippet'] ?? $hit['description'] ?? ''));
             $snippet = $body !== '' ? "{$title}\n\n{$body}" : $title;
@@ -1441,12 +1540,16 @@ class OpportunityDiscoveryService
                 'treg_call_id' => $tregCallId,
                 'cost_micro_usd' => $costMicroUsd,
                 'source_url' => $link,
-                'author_name' => $expectedPlatform === 'reddit' ? 'Reddit Thread' : ucfirst($expectedPlatform).' Thread',
-                'author_handle' => null,
-                'author_url' => null,
+                'author_name' => $authorName,
+                'author_handle' => $authorHandle,
+                'author_url' => $authorUrl,
                 'title' => mb_substr($title ?: $snippet, 0, 200),
                 'snippet' => mb_substr($snippet, 0, 800),
                 'matched_keyword' => $matchedKeyword,
+                'posted_at' => $postedAt,
+                'last_activity_at' => $postedAt,
+                'comment_count' => $commentCount,
+                'engagement_score' => $engagementScore,
             ];
 
             if (count($candidates) >= $limit) {
@@ -1534,57 +1637,142 @@ class OpportunityDiscoveryService
         return trim((string) config('laravel-crm.opportunities.serper_api_key', env('SERPER_API_KEY', '')));
     }
 
-    /**
-     * Hard client-side recency guard: drops any post whose timestamp/date string is older than $maxAgeDays.
-     * Returns true when timestamp is missing/unparseable (relies on upstream query filter).
-     */
-    public function isWithinRecencyWindow(mixed $rawDate, int $maxAgeDays = 14): bool
+    public function maxPostAgeDays(): int
     {
-        if ($rawDate === null || $rawDate === '') {
-            return true;
+        return max(1, min(30, (int) config('laravel-crm.opportunities.max_post_age_days', 7)));
+    }
+
+    /**
+     * Fetch ground-truth Reddit thread metadata from public `.json` endpoint to verify post age and lock status.
+     *
+     * @return array{posted_at: ?Carbon, comment_count: ?int, engagement_score: ?int, author: ?string, locked: bool, archived: bool, removed: bool}|null
+     */
+    public function fetchRedditThreadMetadata(string $url): ?array
+    {
+        if (! preg_match('#^https?://(?:www\.|old\.)?reddit\.com/r/[^/]+/comments/[a-z0-9]+#i', $url)) {
+            return null;
         }
 
-        $cutoffTs = now()->subDays($maxAgeDays)->timestamp;
+        $cleanUrl = preg_replace('/[?#].*$/', '', $url) ?? $url;
+        $jsonUrl = rtrim($cleanUrl, '/').'.json?limit=1';
+
+        try {
+            $res = Http::withHeaders([
+                'User-Agent' => 'AlchemyCRM/1.0 (+https://techfusion-alchemy.xyz)',
+                'Accept' => 'application/json',
+            ])->timeout(5)->get($jsonUrl);
+
+            if (! $res->successful()) {
+                return null;
+            }
+
+            $payload = $res->json();
+            $post = is_array($payload) ? ($payload[0]['data']['children'][0]['data'] ?? null) : null;
+            if (! is_array($post)) {
+                return null;
+            }
+
+            $createdUtc = $post['created_utc'] ?? null;
+            $postedAt = is_numeric($createdUtc)
+                ? Carbon::createFromTimestampUTC((int) $createdUtc)
+                : null;
+
+            $selftext = strtolower(trim((string) ($post['selftext'] ?? '')));
+            $removed = ! empty($post['removed_by_category'])
+                || $selftext === '[removed]'
+                || $selftext === '[deleted]';
+
+            return [
+                'posted_at' => $postedAt,
+                'comment_count' => isset($post['num_comments']) ? max(0, (int) $post['num_comments']) : null,
+                'engagement_score' => isset($post['score']) ? max(0, (int) $post['score']) : null,
+                'author' => isset($post['author']) ? (string) $post['author'] : null,
+                'locked' => (bool) ($post['locked'] ?? false),
+                'archived' => (bool) ($post['archived'] ?? false),
+                'removed' => $removed,
+            ];
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * Parse any upstream timestamp, ISO date, or relative date string ("3 days ago") into a Carbon instance.
+     */
+    public function parsePostedAt(mixed $rawDate): ?Carbon
+    {
+        if ($rawDate instanceof \DateTimeInterface) {
+            return Carbon::instance($rawDate);
+        }
+
+        if ($rawDate === null || $rawDate === '') {
+            return null;
+        }
 
         if (is_numeric($rawDate)) {
             $ts = (int) $rawDate;
             if ($ts > 9999999999) {
                 $ts = (int) floor($ts / 1000);
             }
+            if ($ts <= 0) {
+                return null;
+            }
 
-            return $ts >= $cutoffTs;
+            return Carbon::createFromTimestampUTC($ts);
         }
 
         $str = strtolower(trim((string) $rawDate));
         if ($str === '') {
-            return true;
+            return null;
         }
 
-        if (preg_match('/(\d+)\s+(year|month)s?\s+ago/', $str, $m) === 1) {
+        if (preg_match('/(\d+)\s+(year|month|week|day|hour|minute|second)s?\s+ago/', $str, $m) === 1) {
             $val = (int) $m[1];
-            $days = $m[2] === 'year' ? $val * 365 : $val * 30;
 
-            return $days <= $maxAgeDays;
+            return match ($m[2]) {
+                'year' => now()->subYears($val),
+                'month' => now()->subMonths($val),
+                'week' => now()->subWeeks($val),
+                'day' => now()->subDays($val),
+                'hour' => now()->subHours($val),
+                'minute' => now()->subMinutes($val),
+                'second' => now()->subSeconds($val),
+            };
         }
 
-        if (preg_match('/(\d+)\s+week(s)?\s+ago/', $str, $m) === 1) {
-            return ((int) $m[1] * 7) <= $maxAgeDays;
+        if (str_contains($str, 'just now') || str_contains($str, 'today')) {
+            return now();
         }
 
-        if (preg_match('/(\d+)\s+day(s)?\s+ago/', $str, $m) === 1) {
-            return (int) $m[1] <= $maxAgeDays;
-        }
-
-        if (preg_match('/(hour|minute|second|just now|today|yesterday)/', $str) === 1) {
-            return true;
+        if (str_contains($str, 'yesterday')) {
+            return now()->subDay();
         }
 
         $parsed = strtotime((string) $rawDate);
         if ($parsed !== false) {
-            return $parsed >= $cutoffTs;
+            return Carbon::createFromTimestampUTC($parsed);
         }
 
-        return true;
+        return null;
+    }
+
+    /**
+     * Hard client-side recency guard: drops any post whose timestamp/date string is older than $maxAgeDays.
+     */
+    public function isWithinRecencyWindow(mixed $rawDate, ?int $maxAgeDays = null): bool
+    {
+        $maxAgeDays ??= $this->maxPostAgeDays();
+
+        if ($rawDate === null || $rawDate === '') {
+            return true;
+        }
+
+        $parsed = $this->parsePostedAt($rawDate);
+        if ($parsed === null) {
+            return true;
+        }
+
+        return $parsed->greaterThanOrEqualTo(now()->subDays($maxAgeDays));
     }
 
     protected function isJunkRedirectUrl(string $url): bool

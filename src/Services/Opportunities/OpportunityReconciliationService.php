@@ -34,13 +34,15 @@ class OpportunityReconciliationService
 
     public function __construct(
         private ?OpportunityDiscoveryService $discoveryService = null,
+        private ?OpportunityActivityEvaluator $activityEvaluator = null,
+        private ?OpportunityReplyTrackerService $replyTracker = null,
     ) {}
 
     /**
      * Sweep open opportunities (prioritizing Engaged) to verify against Leads and active conversations,
-     * auto-promoting matches so engaged people are never left untracked.
+     * check comment replies, and flag dead/inactive threads.
      *
-     * @return array{checked: int, promoted_from_lead: int, promoted_from_conversation: int, leads_created: int, verified_only: int}
+     * @return array{checked: int, promoted_from_lead: int, promoted_from_conversation: int, leads_created: int, verified_only: int, replies_detected: int, dead_flagged: int}
      */
     public function reconcileForTeam(?int $teamId = null, int $limit = 200): array
     {
@@ -50,6 +52,8 @@ class OpportunityReconciliationService
             'promoted_from_conversation' => 0,
             'leads_created' => 0,
             'verified_only' => 0,
+            'replies_detected' => 0,
+            'dead_flagged' => 0,
         ];
 
         if (! Schema::hasTable((new Opportunity)->getTable())) {
@@ -87,8 +91,18 @@ class OpportunityReconciliationService
                 }
             } else {
                 $summary['verified_only']++;
+                $evaluator = $this->activityEvaluator ?? app(OpportunityActivityEvaluator::class);
+                $eval = $evaluator->evaluateOpportunity($opp->fresh(), [], true);
+                if ($eval['flagged']) {
+                    $summary['dead_flagged']++;
+                }
             }
         }
+
+        $replyTracker = $this->replyTracker ?? app(OpportunityReplyTrackerService::class);
+        $replySummary = $replyTracker->checkRepliesForTeam($teamId, min(30, max(1, $limit)));
+        $summary['replies_detected'] += $replySummary['replies_detected'];
+        $summary['dead_flagged'] += $replySummary['dead_flagged'];
 
         return $summary;
     }

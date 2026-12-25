@@ -4,6 +4,7 @@ namespace VentureDrake\LaravelCrm\Models;
 
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Carbon;
 use VentureDrake\LaravelCrm\Traits\BelongsToTeams;
 
 class Opportunity extends Model
@@ -27,7 +28,31 @@ class Opportunity extends Model
 
     public const STATUS_ACTED = 'acted';
 
+    public const STATUS_DEAD = 'dead';
+
     public const STATUS_DISMISSED = 'dismissed';
+
+    public const DEAD_REASON_MANUAL = 'manual_dead';
+
+    public const DEAD_REASON_LOCKED = 'thread_locked';
+
+    public const DEAD_REASON_ARCHIVED = 'thread_archived';
+
+    public const DEAD_REASON_REMOVED = 'thread_removed';
+
+    public const DEAD_REASON_ZERO_ACTIVITY = 'zero_activity_decay';
+
+    public const DEAD_REASON_STALE_NO_ACTIVITY = 'stale_no_activity';
+
+    /** @var array<string, string> */
+    public const DEAD_REASONS = [
+        self::DEAD_REASON_MANUAL => 'Flagged Dead',
+        self::DEAD_REASON_LOCKED => 'Thread Locked',
+        self::DEAD_REASON_ARCHIVED => 'Thread Archived',
+        self::DEAD_REASON_REMOVED => 'Post Removed',
+        self::DEAD_REASON_ZERO_ACTIVITY => 'Zero Activity Decay',
+        self::DEAD_REASON_STALE_NO_ACTIVITY => 'Stale · No Recent Activity',
+    ];
 
     public const REASON_GROUP_JOIN_PENDING = 'group_join_pending';
 
@@ -83,6 +108,14 @@ class Opportunity extends Model
         'verified_at' => 'datetime',
         'auto_promoted_at' => 'datetime',
         'discovered_at' => 'datetime',
+        'posted_at' => 'datetime',
+        'last_activity_at' => 'datetime',
+        'comment_count' => 'integer',
+        'engagement_score' => 'integer',
+        'dead_flagged_at' => 'datetime',
+        'comment_reply_count' => 'integer',
+        'last_reply_at' => 'datetime',
+        'reply_checked_at' => 'datetime',
     ];
 
     public function getTable()
@@ -113,6 +146,42 @@ class Opportunity extends Model
             self::REASON_AUTO_PROMOTED_CONVERSATION => 'Auto-Promoted · Active Conversation',
             default => ucwords(str_replace('_', ' ', (string) $this->stage_reason)),
         };
+    }
+
+    public function deadReasonLabel(): ?string
+    {
+        if (! $this->dead_reason) {
+            return null;
+        }
+
+        return self::DEAD_REASONS[$this->dead_reason]
+            ?? ucwords(str_replace('_', ' ', (string) $this->dead_reason));
+    }
+
+    public function effectivePostedAt(): ?Carbon
+    {
+        return $this->posted_at ?? $this->discovered_at;
+    }
+
+    public function vitalityState(): string
+    {
+        if ($this->status === self::STATUS_DEAD || $this->dead_flagged_at !== null) {
+            return 'dead';
+        }
+
+        $postedAt = $this->effectivePostedAt();
+        if (! $postedAt) {
+            return 'active';
+        }
+
+        $ageHours = $postedAt->diffInHours(now());
+        $lastActHours = $this->last_activity_at ? $this->last_activity_at->diffInHours(now()) : $ageHours;
+
+        if ($ageHours >= 72 && (($this->comment_count !== null && $this->comment_count <= 2) || $lastActHours >= 48)) {
+            return 'cooling';
+        }
+
+        return 'active';
     }
 
     public static function hashFor(string $url, ?int $teamId = null): string
