@@ -910,7 +910,14 @@ class LinkedinOutreachController extends ApiController
         $campaigns = $query->get();
         if (! empty($updates)) {
             foreach ($campaigns as $campaign) {
-                $campaign->update($updates);
+                $campaignUpdates = $updates;
+                if (
+                    array_key_exists('min_delay_seconds', $campaignUpdates)
+                    && (int) $campaign->max_delay_seconds < (int) $campaignUpdates['min_delay_seconds']
+                ) {
+                    $campaignUpdates['max_delay_seconds'] = (int) $campaignUpdates['min_delay_seconds'];
+                }
+                $campaign->update($campaignUpdates);
             }
         }
 

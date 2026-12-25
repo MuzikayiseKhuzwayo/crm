@@ -26,6 +26,7 @@ use VentureDrake\LaravelCrm\Models\Pipeline;
 use VentureDrake\LaravelCrm\Models\PipelineStage;
 use VentureDrake\LaravelCrm\Models\Task;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
+use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityReplyTrackerService;
 
 class LinkedinOutreachService
 {
@@ -465,12 +466,25 @@ class LinkedinOutreachService
             ->get()
             ->keyBy('platform');
 
+        // Include recent transient failure retries (attempt_count < 3 does not emit ACTION_FAILED)
+        // so a repeatedly failing platform rotates fairly instead of starving healthy platforms.
+        $retryStatsByPlatform = $this->teamRecipientsQuery($teamId)
+            ->whereIn('linkedin_campaign_id', $allowedCampaignIds)
+            ->where('attempt_count', '>=', 1)
+            ->whereNotNull('last_error_code')
+            ->where('updated_at', '>=', $now->copy()->subDay())
+            ->selectRaw('platform, MAX(updated_at) as last_at, COUNT(*) as retry_count')
+            ->groupBy('platform')
+            ->get()
+            ->keyBy('platform');
+
         $untouchedStatuses = [];
         $touchedPlatformScores = [];
 
         foreach ($platforms as $platform) {
             $eventRow = $eventStatsByPlatform->get($platform);
             $leaseRow = $leaseStatsByPlatform->get($platform);
+            $retryRow = $retryStatsByPlatform->get($platform);
 
             $eventTs = $eventRow && $eventRow->last_at
                 ? Carbon::parse((string) $eventRow->last_at, 'UTC')->getTimestamp()
@@ -478,8 +492,13 @@ class LinkedinOutreachService
             $leaseTs = $leaseRow && $leaseRow->last_at
                 ? Carbon::parse((string) $leaseRow->last_at, 'UTC')->getTimestamp()
                 : 0;
-            $lastTs = max($eventTs, $leaseTs);
-            $activityCount = (int) ($eventRow->recent_count ?? 0) + (int) ($leaseRow->active_count ?? 0);
+            $retryTs = $retryRow && $retryRow->last_at
+                ? Carbon::parse((string) $retryRow->last_at, 'UTC')->getTimestamp()
+                : 0;
+            $lastTs = max($eventTs, $leaseTs, $retryTs);
+            $activityCount = (int) ($eventRow->recent_count ?? 0)
+                + (int) ($leaseRow->active_count ?? 0)
+                + (int) ($retryRow->retry_count ?? 0);
 
             if ($lastTs === 0 && $activityCount === 0) {
                 foreach ($statusesByPlatform[$platform] as $cid => $statuses) {
@@ -2543,6 +2562,9 @@ class LinkedinOutreachService
                 $snippet = trim((string) ($commentReply['snippet'] ?? ''));
                 $postUrl = trim((string) ($commentReply['post_url'] ?? ''));
                 $repliedAt = $this->parseInboxTimestamp($commentReply['replied_at'] ?? null, $now);
+
+                app(OpportunityReplyTrackerService::class)
+                    ->recordExtensionCommentReply($teamId, $targetPlatform, $slug, $postUrl, $snippet, $repliedAt);
 
                 $awaitingRecipients = $this->teamRecipientsQuery($teamId)
                     ->where('platform', $targetPlatform)

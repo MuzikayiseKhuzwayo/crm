@@ -773,3 +773,126 @@ test('/crm/api/v2/outreach/status exposes per-campaign and per-platform telemetr
     expect($fbCampaign->fresh()->daily_connect_limit)->toBe(25)
         ->and($liExhausted->fresh()->daily_connect_limit)->toBe(2);
 });
+
+test('POST /crm/api/v2/outreach/limits clamps max_delay_seconds upward when min_delay_seconds exceeds it', function () {
+    $user = outreachApiUser();
+    $headers = outreachApiHeaders($user);
+
+    $campaign = LinkedinCampaign::create([
+        'name' => 'Delay Clamp Campaign',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'default',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'daily_connect_limit' => 30,
+        'daily_dm_limit' => 30,
+        'min_delay_seconds' => 20,
+        'max_delay_seconds' => 70,
+        'active_days' => [1, 2, 3, 4, 5, 6, 7],
+        'active_start_hour' => 0,
+        'active_end_hour' => 24,
+        'timezone' => 'UTC',
+    ]);
+
+    $this->postJson('/crm/api/v2/outreach/limits', [
+        'campaign_id' => $campaign->external_id,
+        'min_delay_seconds' => 180,
+    ], $headers)->assertOk();
+
+    $fresh = $campaign->fresh();
+    expect($fresh->min_delay_seconds)->toBe(180)
+        ->and($fresh->max_delay_seconds)->toBe(180);
+});
+
+test('platform fairness counts recent transient retry failures so failing platforms do not starve healthy platforms', function () {
+    $user = outreachApiUser();
+    $headers = outreachApiHeaders($user);
+
+    $xCampaign = LinkedinCampaign::create([
+        'name' => 'Failing X Campaign',
+        'platform' => LinkedinCampaign::PLATFORM_X,
+        'account_key' => 'default',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'priority' => 0,
+        'daily_dm_limit' => 30,
+        'min_delay_seconds' => 0,
+        'max_delay_seconds' => 0,
+        'active_days' => [1, 2, 3, 4, 5, 6, 7],
+        'active_start_hour' => 0,
+        'active_end_hour' => 24,
+        'timezone' => 'UTC',
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'dm', 'delay_hours' => 0, 'body' => 'Hi on X'],
+        ],
+    ]);
+
+    $liCampaign = LinkedinCampaign::create([
+        'name' => 'Healthy LinkedIn Campaign',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'default',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'priority' => 400,
+        'daily_connect_limit' => 30,
+        'daily_dm_limit' => 30,
+        'min_delay_seconds' => 0,
+        'max_delay_seconds' => 0,
+        'active_days' => [1, 2, 3, 4, 5, 6, 7],
+        'active_start_hour' => 0,
+        'active_end_hour' => 24,
+        'timezone' => 'UTC',
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'body' => 'Hi on LI'],
+        ],
+    ]);
+
+    // LinkedIn had a send 10 minutes ago; X had an older event 6 hours ago.
+    LinkedinOutreachEvent::create([
+        'linkedin_campaign_id' => $liCampaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'default',
+        'action' => LinkedinOutreachEvent::ACTION_CONNECT_SENT,
+        'occurred_at' => now()->subMinutes(10),
+    ]);
+    LinkedinOutreachEvent::create([
+        'linkedin_campaign_id' => $xCampaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_X,
+        'account_key' => 'default',
+        'action' => LinkedinOutreachEvent::ACTION_FAILED,
+        'occurred_at' => now()->subHours(6),
+    ]);
+
+    // X just had a transient retry failure 1 minute ago (attempt_count = 1, no event row emitted).
+    LinkedinCampaignRecipient::create([
+        'linkedin_campaign_id' => $xCampaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_X,
+        'linkedin_url' => '',
+        'profile_url' => 'https://x.com/failing_lead',
+        'normalized_handle' => 'failing_lead',
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+        'attempt_count' => 1,
+        'last_error_code' => 'transient_dom_error',
+        'next_action_at' => now()->subMinute(),
+        'updated_at' => now()->subMinute(),
+    ]);
+
+    $liRecipient = LinkedinCampaignRecipient::create([
+        'linkedin_campaign_id' => $liCampaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'linkedin_url' => 'https://www.linkedin.com/in/healthy-lead',
+        'profile_url' => 'https://www.linkedin.com/in/healthy-lead',
+        'normalized_linkedin_slug' => 'healthy-lead',
+        'normalized_handle' => 'healthy-lead',
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+        'attempt_count' => 0,
+        'next_action_at' => now()->subMinute(),
+    ]);
+
+    // Because X's transient failure is more recent than LinkedIn's last send, LinkedIn wins the claim.
+    $this->postJson('/crm/api/v2/outreach/tasks/claim', [
+        'worker_id' => 'w-fairness',
+        'account_key' => 'default',
+        'platforms' => ['linkedin', 'x'],
+    ], $headers)
+        ->assertOk()
+        ->assertJsonPath('data.platform', 'linkedin')
+        ->assertJsonPath('data.recipient_external_id', $liRecipient->external_id);
+});

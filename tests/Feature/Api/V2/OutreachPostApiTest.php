@@ -155,3 +155,17 @@ test('Livewire OutreachPostCreate schedules multi-platform posts with media and 
         ->assertSee('Multi-platform scheduled publishing is live.')
         ->assertSee('Wave 2 Launch');
 });
+
+test('POST /crm/api/v2/outreach/posts/claim accepts 3600s Co-Pilot lease_seconds', function () {
+    $user = postApiUser();
+
+    $this->actingAs($user, 'sanctum')
+        ->postJson('/crm/api/v2/outreach/posts/claim', [
+            'worker_id' => 'copilot-worker-1',
+            'account_key' => 'techfusion_automata',
+            'platforms' => ['linkedin', 'x', 'instagram'],
+            'lease_seconds' => 3600,
+        ])
+        ->assertOk()
+        ->assertJsonPath('data', null);
+});
