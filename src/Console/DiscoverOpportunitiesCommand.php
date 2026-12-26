@@ -6,8 +6,10 @@ use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Schema;
 use VentureDrake\LaravelCrm\Models\Opportunity;
+use VentureDrake\LaravelCrm\Models\OpportunitySearch;
 use VentureDrake\LaravelCrm\Models\Setting;
 use VentureDrake\LaravelCrm\Models\WorkspaceProfile;
+use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityCampaignEnrollmentService;
 use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityDiscoveryService;
 
 class DiscoverOpportunitiesCommand extends Command
@@ -52,8 +54,12 @@ class DiscoverOpportunitiesCommand extends Command
         $keywordsScanned = 0;
         $discoveredTotal = 0;
         $autoDismissed = 0;
+        $savedSearchesRun = 0;
+        $savedSearchesEnrolled = 0;
 
         $slot = intdiv((int) now()->hour, 6);
+        $hasSavedSearchesTable = Schema::hasTable((new OpportunitySearch)->getTable());
+        $enrollmentService = $hasSavedSearchesTable ? app(OpportunityCampaignEnrollmentService::class) : null;
 
         foreach ($profiles as $profile) {
             $keywords = $profile->resolvedSearchKeywords();
@@ -129,6 +135,37 @@ class DiscoverOpportunitiesCommand extends Command
                 'auto_dismissed' => $workspaceDismissed,
                 'keywords' => $selectedKeywords,
             ]);
+
+            if ($hasSavedSearchesTable && $enrollmentService !== null) {
+                $dueSearches = OpportunitySearch::withoutGlobalScopes()
+                    ->where('is_active', true)
+                    ->where('schedule', '!=', OpportunitySearch::SCHEDULE_MANUAL)
+                    ->when(
+                        $profile->team_id !== null,
+                        fn ($q) => $q->where('team_id', $profile->team_id),
+                        fn ($q) => $q->whereNull('team_id')
+                    )
+                    ->get();
+
+                foreach ($dueSearches as $savedSearch) {
+                    if (! $savedSearch->isDueToRun()) {
+                        continue;
+                    }
+
+                    try {
+                        $runResult = match (true) {
+                            $savedSearch->isReddit() => app(\VentureDrake\LaravelCrm\Services\Opportunities\RedditOpportunityCampaignService::class)->runSearch($savedSearch, $profile, $maxPerSource),
+                            $savedSearch->isHackerNews() => app(\VentureDrake\LaravelCrm\Services\Opportunities\HackerNewsOpportunityCampaignService::class)->runSearch($savedSearch, $profile, $maxPerSource),
+                            default => $enrollmentService->runSearch($savedSearch, $profile, $maxPerSource),
+                        };
+                        $savedSearchesRun++;
+                        $discoveredTotal += (int) ($runResult['discovered'] ?? 0);
+                        $savedSearchesEnrolled += (int) ($runResult['enrolled'] ?? 0);
+                    } catch (\Throwable $e) {
+                        $this->warn("Saved search #{$savedSearch->id} ({$savedSearch->name}) failed: {$e->getMessage()}");
+                    }
+                }
+            }
         }
 
         $this->recordGlobalHeartbeat([
@@ -136,14 +173,18 @@ class DiscoverOpportunitiesCommand extends Command
             'workspaces' => $workspacesScanned,
             'keywords' => $keywordsScanned,
             'processed' => $discoveredTotal,
+            'saved_searches_run' => $savedSearchesRun,
+            'saved_searches_enrolled' => $savedSearchesEnrolled,
         ]);
 
         $this->info(sprintf(
-            'Opportunity discovery complete: workspaces=%d keywords=%d processed=%d auto_dismissed=%d min_score=%d',
+            'Opportunity discovery complete: workspaces=%d keywords=%d processed=%d auto_dismissed=%d saved_searches=%d enrolled=%d min_score=%d',
             $workspacesScanned,
             $keywordsScanned,
             $discoveredTotal,
             $autoDismissed,
+            $savedSearchesRun,
+            $savedSearchesEnrolled,
             $minIntentScore
         ));
 

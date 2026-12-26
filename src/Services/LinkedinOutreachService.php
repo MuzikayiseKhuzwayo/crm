@@ -18,6 +18,7 @@ use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachEvent;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachMessage;
 use VentureDrake\LaravelCrm\Models\LinkedinTemplate;
+use VentureDrake\LaravelCrm\Models\Opportunity;
 use VentureDrake\LaravelCrm\Models\OutreachActivity;
 use VentureDrake\LaravelCrm\Models\OutreachBackfillCursor;
 use VentureDrake\LaravelCrm\Models\OutreachReplyDraft;
@@ -26,6 +27,7 @@ use VentureDrake\LaravelCrm\Models\Pipeline;
 use VentureDrake\LaravelCrm\Models\PipelineStage;
 use VentureDrake\LaravelCrm\Models\Task;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
+use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityCampaignEnrollmentService;
 use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityReplyTrackerService;
 
 class LinkedinOutreachService
@@ -71,6 +73,8 @@ class LinkedinOutreachService
         'dm_disabled',
         'page_messaging_disabled',
         'privacy_restricted',
+        'comments_locked',
+        'post_unavailable',
     ];
 
     public const CHANNEL_BLOCK_ERROR_CODES = [
@@ -326,6 +330,7 @@ class LinkedinOutreachService
 
             $activeCampaigns = $this->teamCampaignsQuery($teamId)
                 ->where('status', LinkedinCampaign::STATUS_ACTIVE)
+                ->where('platform', '!=', LinkedinCampaign::PLATFORM_REDDIT)
                 ->when($expandedAccountKeys !== null, fn (Builder $q) => $q->whereIn('account_key', $expandedAccountKeys))
                 ->when(! empty($normalizedPlatforms), fn (Builder $q) => $q->whereIn('platform', $normalizedPlatforms))
                 ->get()
@@ -634,6 +639,25 @@ class LinkedinOutreachService
                 return null;
             }
 
+            if ($candidates->count() > 1 && $activeCampaigns->contains(fn (LinkedinCampaign $c) => $c->effectivePlatform() === LinkedinCampaign::PLATFORM_INSTAGRAM)) {
+                $candidates = $candidates->values()->sortBy(function (LinkedinCampaignRecipient $r, int $idx) use ($activeCampaigns): array {
+                    $c = $activeCampaigns->get($r->linkedin_campaign_id);
+                    $prio = (int) ($c?->priority ?? 0);
+                    $isFresh = ((int) $r->attempt_count === 0) ? 0 : 1;
+                    $igTypeRank = 1;
+                    if ($c && $c->effectivePlatform() === LinkedinCampaign::PLATFORM_INSTAGRAM) {
+                        $meta = is_array($r->metadata) ? $r->metadata : [];
+                        $igTypeRank = match ($meta['ig_account_type'] ?? null) {
+                            'business_or_creator' => 0,
+                            'personal' => 2,
+                            default => 1,
+                        };
+                    }
+
+                    return [-$prio, $isFresh, $igTypeRank, $idx];
+                })->values();
+            }
+
             foreach ($candidates as $recipient) {
                 $excludedIds[] = $recipient->id;
 
@@ -727,7 +751,15 @@ class LinkedinOutreachService
                     continue;
                 }
 
+                $taskStep = (int) ($nextStep['step'] ?? ($recipient->current_step + 1));
+                $recipientMetadata = is_array($recipient->metadata) ? $recipient->metadata : [];
                 $action = $this->normalizeStepAction((string) ($nextStep['action'] ?? 'connect'));
+                if (
+                    ! empty($recipientMetadata['fallback_action'])
+                    && ((int) ($recipientMetadata['fallback_for_step'] ?? 0)) === $taskStep
+                ) {
+                    $action = $this->normalizeStepAction((string) $recipientMetadata['fallback_action']);
+                }
 
                 if ($normalizedFilter !== null && $action !== $normalizedFilter) {
                     continue;
@@ -761,27 +793,40 @@ class LinkedinOutreachService
                 $campaign->last_worker_heartbeat_at = $now;
                 $campaign->saveQuietly();
 
-                $taskStep = (int) ($nextStep['step'] ?? ($recipient->current_step + 1));
                 $messageBody = $this->renderStepMessage($nextStep, $recipient);
                 [$personName, $companyName] = $this->resolveRecipientNames($recipient, $lead);
                 $stepMessages = $this->buildStepMessages($campaign, $recipient, $action === 'connect' ? 0 : $taskStep);
                 $outboundCount = $this->countOutboundMessages($recipient);
                 $profileUrl = $recipient->resolvedProfileUrl();
-                $recipientMetadata = is_array($recipient->metadata) ? $recipient->metadata : [];
                 $actionConfig = $this->buildActionConfig($nextStep);
                 $targetUrl = null;
                 if ($action === 'comment' && ! empty($recipientMetadata['reply_post_url'])) {
                     $targetUrl = (string) $recipientMetadata['reply_post_url'];
+                } elseif ($action === 'comment' && ! empty($recipientMetadata['discovered_post_url'])) {
+                    $targetUrl = (string) $recipientMetadata['discovered_post_url'];
                 } elseif ($action === 'comment' && ! empty($recipientMetadata['latest_post_url'])) {
                     $targetUrl = (string) $recipientMetadata['latest_post_url'];
+                }
+                if ($action === 'comment' && (($recipientMetadata['comment_mode'] ?? null) === 'reply_to_comment')) {
+                    $actionConfig['reply_to_comment'] = true;
                 }
                 if ($action === 'comment' && ! empty($actionConfig['reply_to_comment'])) {
                     $replyHandle = $recipientMetadata['reply_target_handle'] ?? $recipient->normalized_handle ?? null;
                     if (is_string($replyHandle) && trim($replyHandle) !== '') {
                         $actionConfig['reply_to_handle'] = ltrim(trim($replyHandle), '@');
                     }
-                    if (! empty($recipientMetadata['last_comment_reply_snippet'])) {
-                        $actionConfig['reply_context_snippet'] = (string) $recipientMetadata['last_comment_reply_snippet'];
+                    $replySnippet = $recipientMetadata['last_comment_reply_snippet']
+                        ?? $recipientMetadata['opportunity_comment_text']
+                        ?? null;
+                    if (is_string($replySnippet) && trim($replySnippet) !== '') {
+                        $actionConfig['reply_context_snippet'] = trim($replySnippet);
+                    }
+                }
+                if ($action === 'dm') {
+                    if (array_key_exists('pre_dm_warmup', $recipientMetadata)) {
+                        $actionConfig['pre_dm_warmup'] = (bool) $recipientMetadata['pre_dm_warmup'];
+                    } elseif (array_key_exists('pre_dm_warmup', $nextStep)) {
+                        $actionConfig['pre_dm_warmup'] = (bool) $nextStep['pre_dm_warmup'];
                     }
                 }
 
@@ -796,6 +841,7 @@ class LinkedinOutreachService
                     'brand_persona' => $campaign->brand_persona,
                     'community_url' => $campaign->community_url,
                     'profile_url' => $profileUrl,
+                    'post_url' => $action === 'comment' ? $targetUrl : null,
                     'target_url' => $targetUrl,
                     'action' => $action,
                     'action_config' => $actionConfig,
@@ -880,7 +926,11 @@ class LinkedinOutreachService
             $executedStep = $this->getNextStep($campaign, (int) $recipient->current_step);
 
             $taskStep = (int) ($result['step'] ?? $executedStep['step'] ?? ($recipient->current_step + 1));
-            $action = $this->normalizeStepAction((string) ($result['action'] ?? $executedStep['action'] ?? 'connect'));
+            $fallbackAction = ! empty($recipientMetadata['fallback_action'])
+                && ((int) ($recipientMetadata['fallback_for_step'] ?? 0)) === $taskStep
+                ? (string) $recipientMetadata['fallback_action']
+                : null;
+            $action = $this->normalizeStepAction((string) ($result['action'] ?? $fallbackAction ?? $executedStep['action'] ?? 'connect'));
             $isConnect = $action === 'connect';
             $isEngagement = in_array($action, self::ENGAGEMENT_ACTIONS, true);
             $platform = $campaign->effectivePlatform();
@@ -1035,22 +1085,108 @@ class LinkedinOutreachService
             } elseif ($isEngagement) {
                 $waitForReply = $action === 'comment' && ! empty($executedStep['wait_for_reply']);
                 $postUrlFromResult = $result['metadata']['post_url'] ?? $result['post_url'] ?? null;
+                $existingMeta = is_array($recipient->metadata) ? $recipient->metadata : [];
+                $metaChanged = false;
                 if (is_string($postUrlFromResult) && trim($postUrlFromResult) !== '') {
-                    $existingMeta = is_array($recipient->metadata) ? $recipient->metadata : [];
                     $existingMeta['commented_post_url'] = trim($postUrlFromResult);
+                    $metaChanged = true;
+                }
+                if ($platform === LinkedinCampaign::PLATFORM_FACEBOOK && $action === 'comment') {
+                    $resultMeta = is_array($result['metadata'] ?? null) ? $result['metadata'] : [];
+                    $resolvedProfileUrl = trim((string) ($resultMeta['resolved_profile_url'] ?? $result['resolved_profile_url'] ?? ''));
+                    if ($resolvedProfileUrl !== '' && ! str_contains(strtolower($resolvedProfileUrl), '/groups/')) {
+                        $resolvedHandle = LinkedinCampaignRecipient::normalizeProfileUrl(LinkedinCampaign::PLATFORM_FACEBOOK, $resolvedProfileUrl);
+                        if ($resolvedHandle !== null) {
+                            $updates['profile_url'] = $resolvedProfileUrl;
+                            $existingMeta['fb_resolved_profile_url'] = $resolvedProfileUrl;
+                            $existingMeta['fb_needs_profile_resolution'] = false;
+                            $metaChanged = true;
+                            if ($recipient->lead_id) {
+                                $leadModel = Lead::withoutGlobalScope(BelongsToTeamsScope::class)->find($recipient->lead_id);
+                                if ($leadModel && Schema::hasColumn($leadModel->getTable(), 'facebook')) {
+                                    $leadModel->forceFill(['facebook' => $resolvedProfileUrl])->saveQuietly();
+                                }
+                            }
+                        }
+                    }
+                }
+                $wasFollowFallback = $action === 'follow'
+                    && ($existingMeta['fallback_action'] ?? null) === 'follow'
+                    && ((int) ($existingMeta['fallback_for_step'] ?? 0)) === $taskStep;
+                if ($wasFollowFallback) {
+                    unset($existingMeta['fallback_action'], $existingMeta['fallback_for_step']);
+                    $existingMeta['followed_via_fallback'] = true;
+                    $metaChanged = true;
+                }
+
+                $igPrivateFollowWait = false;
+                $igShortCircuitNoMessageButton = false;
+                $igBioContacts = [];
+
+                if ($platform === LinkedinCampaign::PLATFORM_INSTAGRAM && $action === 'follow') {
+                    $resultMeta = is_array($result['metadata'] ?? null) ? $result['metadata'] : [];
+                    $followState = strtolower(trim((string) ($resultMeta['follow_state'] ?? $result['follow_state'] ?? '')));
+                    $isPrivate = (bool) ($resultMeta['private_account'] ?? $result['private_account'] ?? ($followState === 'requested'));
+                    $accountType = strtolower(trim((string) ($resultMeta['account_type'] ?? $result['account_type'] ?? '')));
+                    $hasMessageButton = $resultMeta['has_message_button'] ?? $result['has_message_button'] ?? null;
+                    $bioEmail = trim((string) ($resultMeta['bio_email'] ?? $result['bio_email'] ?? ''));
+                    $bioLink = trim((string) ($resultMeta['bio_link'] ?? $result['bio_link'] ?? ''));
+
+                    if ($accountType !== '') {
+                        $existingMeta['ig_account_type'] = $accountType;
+                        $metaChanged = true;
+                    }
+                    if ($isPrivate || array_key_exists('private_account', $resultMeta) || array_key_exists('private_account', $result)) {
+                        $existingMeta['ig_private_account'] = $isPrivate;
+                        $metaChanged = true;
+                    }
+                    if ($hasMessageButton !== null) {
+                        $existingMeta['ig_has_message_button'] = (bool) $hasMessageButton;
+                        $metaChanged = true;
+                    }
+                    if ($bioEmail !== '') {
+                        $igBioContacts['email'] = $bioEmail;
+                    }
+                    if ($bioLink !== '') {
+                        $igBioContacts['website'] = $bioLink;
+                    }
+
+                    $nextIsDm = $nextStep !== null && $this->normalizeStepAction((string) ($nextStep['action'] ?? '')) === 'dm';
+                    if ($nextIsDm && ($isPrivate || $followState === 'requested')) {
+                        $igPrivateFollowWait = true;
+                        $existingMeta['ig_private_account'] = true;
+                        $existingMeta['ig_private_follow_checks'] = (int) ($existingMeta['ig_private_follow_checks'] ?? 0);
+                        $metaChanged = true;
+                    } elseif ($nextIsDm && ! $isPrivate && $hasMessageButton === false) {
+                        $igShortCircuitNoMessageButton = true;
+                    }
+                }
+
+                if ($metaChanged) {
                     $updates['metadata'] = $existingMeta;
                 }
 
-                if ($nextStep !== null) {
-                    if ($waitForReply) {
+                $nextStepRequiresConnection = $wasFollowFallback
+                    && $nextStep !== null
+                    && $platform === LinkedinCampaign::PLATFORM_LINKEDIN
+                    && $this->normalizeStepAction((string) ($nextStep['action'] ?? '')) === 'dm'
+                    && $recipient->connected_at === null;
+
+                if ($igShortCircuitNoMessageButton) {
+                    $updates['status'] = LinkedinCampaignRecipient::STATUS_SKIPPED;
+                    $updates['next_action_at'] = null;
+                    $updates['last_error_code'] = 'cannot_message_non_follower';
+                    $updates['last_error_message'] = 'Public Instagram profile does not expose a Message button; skipped DM step.';
+                } elseif ($nextStep !== null && ! $nextStepRequiresConnection) {
+                    if ($igPrivateFollowWait) {
+                        $updates['status'] = LinkedinCampaignRecipient::STATUS_IN_SEQUENCE;
+                        $updates['next_action_at'] = $now->copy()->addHours(48);
+                    } elseif ($waitForReply) {
                         $updates['status'] = LinkedinCampaignRecipient::STATUS_AWAITING_COMMENT_REPLY;
                         $updates['next_action_at'] = null;
                     } else {
-                        $delayHours = (int) ($nextStep['delay_hours'] ?? 24);
-                        $jitterSeconds = $this->computeJitterSeconds($campaign);
-
                         $updates['status'] = LinkedinCampaignRecipient::STATUS_IN_SEQUENCE;
-                        $updates['next_action_at'] = $now->copy()->addHours($delayHours)->addSeconds($jitterSeconds);
+                        $updates['next_action_at'] = $this->computeNextStepAt($campaign, $nextStep, $now);
                     }
                 } else {
                     $updates['status'] = LinkedinCampaignRecipient::STATUS_COMPLETED;
@@ -1075,6 +1211,38 @@ class LinkedinOutreachService
             }
 
             $recipient->update($updates);
+
+            if (! empty($igBioContacts ?? []) || ! empty($igShortCircuitNoMessageButton ?? false)) {
+                $waterfallPayload = ! empty($igBioContacts)
+                    ? ['discovered_contacts' => $igBioContacts]
+                    : $result;
+                $this->applyDiscoveredContactsAndWaterfall(
+                    $recipient,
+                    $campaign,
+                    $waterfallPayload,
+                    $now,
+                    ! empty($igShortCircuitNoMessageButton),
+                    ! empty($igShortCircuitNoMessageButton) ? 'cannot_message_non_follower' : null
+                );
+
+                if (! empty($igShortCircuitNoMessageButton)) {
+                    LinkedinOutreachEvent::create([
+                        'team_id' => $recipient->team_id ?? $campaign->team_id,
+                        'linkedin_campaign_id' => $campaign->id,
+                        'linkedin_campaign_recipient_id' => $recipient->id,
+                        'platform' => $platform,
+                        'account_key' => $accountKey,
+                        'action' => LinkedinOutreachEvent::ACTION_SKIPPED,
+                        'step' => $stepNumber + 1,
+                        'payload' => [
+                            'error_code' => 'cannot_message_non_follower',
+                            'message' => 'Public Instagram profile does not expose a Message button; skipped DM step.',
+                            'short_circuited_at_follow' => true,
+                        ],
+                        'occurred_at' => $now,
+                    ]);
+                }
+            }
 
             if ($isConnect) {
                 $this->syncLeadStageForOutreachEvent($recipient, 'connect_sent');
@@ -1556,6 +1724,12 @@ class LinkedinOutreachService
             }
 
             if ($code === 'pending_invite') {
+                $inviteMeta = is_array($recipient->metadata) ? $recipient->metadata : [];
+                if ($campaign->effectivePlatform() === LinkedinCampaign::PLATFORM_INSTAGRAM) {
+                    $inviteMeta['ig_waiting_invite_accept'] = true;
+                    $inviteMeta['ig_invite_parked_at'] = $now->toIso8601String();
+                }
+
                 $recipient->update(array_merge($clearLease, [
                     'status' => LinkedinCampaignRecipient::STATUS_CONNECT_SENT,
                     'connect_sent_at' => $recipient->connect_sent_at ?? $now,
@@ -1564,6 +1738,7 @@ class LinkedinOutreachService
                     'attempt_count' => 0,
                     'last_error_code' => $code,
                     'last_error_message' => $errorMessage,
+                    'metadata' => $inviteMeta,
                 ]));
 
                 $this->syncLeadStageForOutreachEvent($recipient, 'connect_sent');
@@ -1770,6 +1945,309 @@ class LinkedinOutreachService
                 }
             }
 
+            $pendingStep = $this->getNextStep($campaign, (int) $recipient->current_step);
+            $pendingAction = $pendingStep !== null
+                ? $this->normalizeStepAction((string) ($pendingStep['action'] ?? 'connect'))
+                : null;
+            $existingMeta = is_array($recipient->metadata) ? $recipient->metadata : [];
+            $isConnectBlocked = in_array($code, ['email_required', 'connect_unavailable', 'cannot_connect'], true);
+
+            if (
+                $isConnectBlocked
+                && $pendingAction === 'connect'
+                && ! empty($pendingStep['fallback_to_follow'])
+                && ($existingMeta['fallback_action'] ?? null) !== 'follow'
+            ) {
+                $fallbackStep = (int) ($pendingStep['step'] ?? ((int) $recipient->current_step + 1));
+                $existingMeta['fallback_action'] = 'follow';
+                $existingMeta['fallback_for_step'] = $fallbackStep;
+                $existingMeta['fallback_reason'] = $code;
+
+                $recipient->update(array_merge($clearLease, [
+                    'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+                    'next_action_at' => $now,
+                    'attempt_count' => 0,
+                    'last_error_code' => $code,
+                    'last_error_message' => $errorMessage,
+                    'metadata' => $existingMeta,
+                ]));
+
+                LinkedinOutreachEvent::create([
+                    'team_id' => $recipient->team_id ?? $campaign->team_id,
+                    'linkedin_campaign_id' => $campaign->id,
+                    'linkedin_campaign_recipient_id' => $recipient->id,
+                    'platform' => $campaign->effectivePlatform(),
+                    'account_key' => $campaign->effectiveAccountKey(),
+                    'action' => LinkedinOutreachEvent::ACTION_SKIPPED,
+                    'step' => $fallbackStep,
+                    'payload' => [
+                        'error_code' => $code,
+                        'message' => $errorMessage,
+                        'fallback_to_follow' => true,
+                    ],
+                    'occurred_at' => $now,
+                ]);
+
+                return;
+            }
+
+            $isInstagramCannotMessage = $code === 'cannot_message'
+                && $campaign->effectivePlatform() === LinkedinCampaign::PLATFORM_INSTAGRAM;
+
+            if ($isInstagramCannotMessage) {
+                $igMeta = is_array($recipient->metadata) ? $recipient->metadata : [];
+                $isPrivateAccount = ! empty($igMeta['ig_private_account']) || ! empty($metadata['private_account']);
+
+                if ($isPrivateAccount) {
+                    $checks = (int) ($igMeta['ig_private_follow_checks'] ?? 0);
+                    $igMeta['ig_private_account'] = true;
+
+                    if ($checks < 1) {
+                        $igMeta['ig_private_follow_checks'] = $checks + 1;
+                        $recipient->update(array_merge($clearLease, [
+                            'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+                            'next_action_at' => $now->copy()->addHours(72),
+                            'attempt_count' => 0,
+                            'last_error_code' => 'private_follow_pending',
+                            'last_error_message' => $errorMessage !== '' ? $errorMessage : 'Private Instagram account has not accepted follow request yet; re-checking in 72h.',
+                            'metadata' => $igMeta,
+                        ]));
+
+                        return;
+                    }
+
+                    $igMeta['ig_private_follow_checks'] = $checks + 1;
+                    $recipient->update(array_merge($clearLease, [
+                        'status' => LinkedinCampaignRecipient::STATUS_SKIPPED,
+                        'next_action_at' => null,
+                        'attempt_count' => 0,
+                        'last_error_code' => 'private_follow_pending',
+                        'last_error_message' => $errorMessage !== '' ? $errorMessage : 'Private Instagram account did not accept follow request after 2 checks.',
+                        'metadata' => $igMeta,
+                    ]));
+
+                    LinkedinOutreachEvent::create([
+                        'team_id' => $recipient->team_id ?? $campaign->team_id,
+                        'linkedin_campaign_id' => $campaign->id,
+                        'linkedin_campaign_recipient_id' => $recipient->id,
+                        'platform' => LinkedinCampaign::PLATFORM_INSTAGRAM,
+                        'account_key' => $campaign->effectiveAccountKey(),
+                        'action' => LinkedinOutreachEvent::ACTION_SKIPPED,
+                        'step' => (int) $recipient->current_step + 1,
+                        'payload' => [
+                            'error_code' => 'private_follow_pending',
+                            'raw_error_code' => $code,
+                            'message' => $errorMessage,
+                            'checks_completed' => $igMeta['ig_private_follow_checks'],
+                        ],
+                        'occurred_at' => $now,
+                    ]);
+
+                    return;
+                }
+
+                $igMeta['ig_dm_restricted'] = true;
+                $recipient->update(array_merge($clearLease, [
+                    'status' => LinkedinCampaignRecipient::STATUS_SKIPPED,
+                    'next_action_at' => null,
+                    'attempt_count' => 0,
+                    'last_error_code' => 'cannot_message_non_follower',
+                    'last_error_message' => $errorMessage !== '' ? $errorMessage : 'Instagram account restricts non-follower DMs.',
+                    'metadata' => $igMeta,
+                ]));
+
+                LinkedinOutreachEvent::create([
+                    'team_id' => $recipient->team_id ?? $campaign->team_id,
+                    'linkedin_campaign_id' => $campaign->id,
+                    'linkedin_campaign_recipient_id' => $recipient->id,
+                    'platform' => LinkedinCampaign::PLATFORM_INSTAGRAM,
+                    'account_key' => $campaign->effectiveAccountKey(),
+                    'action' => LinkedinOutreachEvent::ACTION_SKIPPED,
+                    'step' => (int) $recipient->current_step + 1,
+                    'payload' => [
+                        'error_code' => 'cannot_message_non_follower',
+                        'raw_error_code' => $code,
+                        'message' => $errorMessage,
+                    ],
+                    'occurred_at' => $now,
+                ]);
+
+                $this->applyDiscoveredContactsAndWaterfall(
+                    $recipient,
+                    $campaign,
+                    $metadata,
+                    $now,
+                    true,
+                    $errorMessage !== '' ? $errorMessage : 'cannot_message_non_follower'
+                );
+
+                return;
+            }
+
+            $isXClosedDmNonMutual = in_array($code, ['cannot_message', 'dm_disabled'], true)
+                && $campaign->effectivePlatform() === LinkedinCampaign::PLATFORM_X;
+
+            if ($isXClosedDmNonMutual) {
+                $existingMeta = is_array($recipient->metadata) ? $recipient->metadata : [];
+                $existingMeta['x_dm_closed'] = true;
+                $existingMeta['x_dm_closed_at'] = $now->toIso8601String();
+                $hadPriorEngagement = (int) $recipient->current_step > 0;
+
+                $recipient->update(array_merge($clearLease, [
+                    'status' => $hadPriorEngagement
+                        ? LinkedinCampaignRecipient::STATUS_COMPLETED
+                        : LinkedinCampaignRecipient::STATUS_SKIPPED,
+                    'completed_at' => $hadPriorEngagement ? $now : $recipient->completed_at,
+                    'next_action_at' => null,
+                    'attempt_count' => 0,
+                    'last_error_code' => 'dm_closed_non_mutual',
+                    'last_error_message' => $errorMessage !== '' ? $errorMessage : 'X inbox closed for non-mutual account.',
+                    'metadata' => $existingMeta,
+                ]));
+
+                LinkedinOutreachEvent::create([
+                    'team_id' => $recipient->team_id ?? $campaign->team_id,
+                    'linkedin_campaign_id' => $campaign->id,
+                    'linkedin_campaign_recipient_id' => $recipient->id,
+                    'platform' => $campaign->effectivePlatform(),
+                    'account_key' => $campaign->effectiveAccountKey(),
+                    'action' => LinkedinOutreachEvent::ACTION_SKIPPED,
+                    'step' => (int) $recipient->current_step + 1,
+                    'payload' => [
+                        'error_code' => 'dm_closed_non_mutual',
+                        'raw_error_code' => $code,
+                        'message' => $errorMessage,
+                        'preserved_prior_engagement' => $hadPriorEngagement,
+                    ],
+                    'occurred_at' => $now,
+                ]);
+
+                // Keep X unblocked on the Lead while still allowing cross-channel waterfall (LinkedIn/Email/IG).
+                $this->applyDiscoveredContactsAndWaterfall(
+                    $recipient,
+                    $campaign,
+                    $metadata,
+                    $now,
+                    true,
+                    $errorMessage !== '' ? $errorMessage : 'dm_closed_non_mutual'
+                );
+
+                return;
+            }
+
+            if ($code === 'group_join_pending' && $campaign->effectivePlatform() === LinkedinCampaign::PLATFORM_FACEBOOK) {
+                $existingMeta = is_array($recipient->metadata) ? $recipient->metadata : [];
+                $firstPendingRaw = $existingMeta['group_join_pending_since'] ?? null;
+                $firstPendingAt = $now;
+                if (is_string($firstPendingRaw) && trim($firstPendingRaw) !== '') {
+                    try {
+                        $firstPendingAt = Carbon::parse($firstPendingRaw);
+                    } catch (Throwable) {
+                        $firstPendingAt = $now;
+                    }
+                }
+
+                $attempts = (int) ($existingMeta['group_join_pending_attempts'] ?? 0) + 1;
+                $groupUrl = trim((string) ($metadata['group_url'] ?? $existingMeta['fb_group_url'] ?? ''));
+                $existingMeta['group_join_pending_since'] = $firstPendingAt->toIso8601String();
+                $existingMeta['group_join_pending_attempts'] = $attempts;
+                if ($groupUrl !== '') {
+                    $existingMeta['fb_group_url'] = $groupUrl;
+                }
+
+                $expired = $firstPendingAt->diffInDays($now) >= 7;
+                $recipient->update(array_merge($clearLease, [
+                    'status' => $expired
+                        ? LinkedinCampaignRecipient::STATUS_SKIPPED
+                        : ((int) $recipient->current_step >= 1
+                            ? LinkedinCampaignRecipient::STATUS_IN_SEQUENCE
+                            : LinkedinCampaignRecipient::STATUS_QUEUED),
+                    'next_action_at' => $expired ? null : $now->copy()->addHours(24),
+                    'attempt_count' => 0,
+                    'last_error_code' => $expired ? 'group_join_pending_expired' : 'group_join_pending',
+                    'last_error_message' => $errorMessage ?: 'Facebook Group membership required before commenting.',
+                    'metadata' => $existingMeta,
+                ]));
+
+                LinkedinOutreachEvent::create([
+                    'team_id' => $recipient->team_id ?? $campaign->team_id,
+                    'linkedin_campaign_id' => $campaign->id,
+                    'linkedin_campaign_recipient_id' => $recipient->id,
+                    'platform' => LinkedinCampaign::PLATFORM_FACEBOOK,
+                    'account_key' => $campaign->effectiveAccountKey(),
+                    'action' => $expired ? LinkedinOutreachEvent::ACTION_SKIPPED : LinkedinOutreachEvent::ACTION_FAILED,
+                    'step' => (int) $recipient->current_step + 1,
+                    'payload' => [
+                        'error_code' => $expired ? 'group_join_pending_expired' : 'group_join_pending',
+                        'group_url' => $groupUrl !== '' ? $groupUrl : null,
+                        'attempts' => $attempts,
+                        'message' => $errorMessage,
+                    ],
+                    'occurred_at' => $now,
+                ]);
+
+                $opportunityId = $existingMeta['opportunity_id'] ?? null;
+                if (is_numeric($opportunityId) && (int) $opportunityId > 0) {
+                    $linkedOpp = Opportunity::withoutGlobalScopes()->find((int) $opportunityId);
+                    if ($linkedOpp && ! in_array($linkedOpp->status, [Opportunity::STATUS_ACTED, Opportunity::STATUS_DEAD, Opportunity::STATUS_DISMISSED], true)) {
+                        $linkedOpp->update([
+                            'status' => Opportunity::STATUS_PENDING_ACCESS,
+                            'stage_reason' => Opportunity::REASON_GROUP_JOIN_PENDING,
+                        ]);
+                    }
+                }
+
+                return;
+            }
+
+            if (
+                $campaign->effectivePlatform() === LinkedinCampaign::PLATFORM_FACEBOOK
+                && in_array($code, ['privacy_restricted', 'cannot_message', 'dm_disabled', 'page_messaging_disabled'], true)
+            ) {
+                $pendingStep = $this->getNextStep($campaign, (int) $recipient->current_step);
+                $pendingAction = $pendingStep ? $this->normalizeStepAction((string) ($pendingStep['action'] ?? '')) : '';
+                $pendingStepNum = (int) ($pendingStep['step'] ?? ((int) $recipient->current_step + 1));
+
+                if ($pendingAction === 'dm') {
+                    $followingStep = $this->getNextStep($campaign, $pendingStepNum);
+                    $followingAction = $followingStep ? $this->normalizeStepAction((string) ($followingStep['action'] ?? '')) : '';
+                    if ($followingStep !== null && in_array($followingAction, ['connect', 'follow'], true)) {
+                        $existingMeta = is_array($recipient->metadata) ? $recipient->metadata : [];
+                        $existingMeta['fb_dm_blocked_fallback_to_connect'] = true;
+                        $existingMeta['fb_dm_blocked_reason'] = $code;
+
+                        $recipient->update(array_merge($clearLease, [
+                            'current_step' => $pendingStepNum,
+                            'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+                            'next_action_at' => $now,
+                            'attempt_count' => 0,
+                            'last_error_code' => null,
+                            'last_error_message' => null,
+                            'metadata' => $existingMeta,
+                        ]));
+
+                        LinkedinOutreachEvent::create([
+                            'team_id' => $recipient->team_id ?? $campaign->team_id,
+                            'linkedin_campaign_id' => $campaign->id,
+                            'linkedin_campaign_recipient_id' => $recipient->id,
+                            'platform' => LinkedinCampaign::PLATFORM_FACEBOOK,
+                            'account_key' => $campaign->effectiveAccountKey(),
+                            'action' => LinkedinOutreachEvent::ACTION_SKIPPED,
+                            'step' => $pendingStepNum,
+                            'payload' => [
+                                'error_code' => $code,
+                                'fallback_to_step' => (int) ($followingStep['step'] ?? ($pendingStepNum + 1)),
+                                'fallback_action' => $followingAction,
+                                'message' => $errorMessage,
+                            ],
+                            'occurred_at' => $now,
+                        ]);
+
+                        return;
+                    }
+                }
+            }
+
             if (in_array($code, self::SKIP_ERROR_CODES, true)) {
                 $recipient->update(array_merge($clearLease, [
                     'status' => LinkedinCampaignRecipient::STATUS_SKIPPED,
@@ -1837,6 +2315,14 @@ class LinkedinOutreachService
                         'circuit_broken_reason' => $code,
                     ]);
 
+                    $cbPayload = ['reason' => $code, 'message' => $errorMessage];
+                    if ($platform === LinkedinCampaign::PLATFORM_INSTAGRAM && $code === 'rate_limited') {
+                        $cbPayload['recommended_cooldown_until'] = $now
+                            ->copy()
+                            ->addHours(LinkedinCampaign::DEFAULT_INSTAGRAM_RATE_LIMIT_COOLDOWN_HOURS)
+                            ->toIso8601String();
+                    }
+
                     LinkedinOutreachEvent::create([
                         'team_id' => $activeCampaign->team_id,
                         'linkedin_campaign_id' => $activeCampaign->id,
@@ -1845,7 +2331,7 @@ class LinkedinOutreachService
                         'account_key' => $activeCampaign->effectiveAccountKey(),
                         'action' => LinkedinOutreachEvent::ACTION_CIRCUIT_BREAKER_TRIPPED,
                         'step' => $activeCampaign->id === $campaign->id ? ((int) $recipient->current_step + 1) : null,
-                        'payload' => ['reason' => $code, 'message' => $errorMessage],
+                        'payload' => $cbPayload,
                         'occurred_at' => $now,
                     ]);
                 }
@@ -2569,13 +3055,31 @@ class LinkedinOutreachService
                 $awaitingRecipients = $this->teamRecipientsQuery($teamId)
                     ->where('platform', $targetPlatform)
                     ->when($campaignIdsFilter !== null, fn (Builder $q) => $q->whereIn('linkedin_campaign_id', $campaignIdsFilter))
-                    ->where('status', LinkedinCampaignRecipient::STATUS_AWAITING_COMMENT_REPLY)
+                    ->whereIn('status', [
+                        LinkedinCampaignRecipient::STATUS_AWAITING_COMMENT_REPLY,
+                        LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+                    ])
                     ->where('normalized_handle', $slug)
                     ->get();
 
                 foreach ($awaitingRecipients as $recipient) {
                     $campaign = $this->resolveCampaign($recipient);
                     $nextStep = $this->getNextStep($campaign, (int) $recipient->current_step);
+                    $wasAwaiting = $recipient->status === LinkedinCampaignRecipient::STATUS_AWAITING_COMMENT_REPLY;
+
+                    if (! $wasAwaiting) {
+                        $nextAction = $nextStep !== null
+                            ? $this->normalizeStepAction((string) ($nextStep['action'] ?? ''))
+                            : null;
+                        if (
+                            $targetPlatform !== LinkedinCampaign::PLATFORM_X
+                            || $nextAction !== 'dm'
+                            || ($recipient->next_action_at !== null && $recipient->next_action_at->lte($now))
+                        ) {
+                            continue;
+                        }
+                    }
+
                     $existingMeta = is_array($recipient->metadata) ? $recipient->metadata : [];
                     $existingMeta['reply_target_handle'] = $slug;
                     if ($snippet !== '') {
@@ -2587,17 +3091,28 @@ class LinkedinOutreachService
                     $existingMeta['comment_reply_detected_at'] = $repliedAt->toIso8601String();
 
                     if ($nextStep !== null) {
-                        $delayHours = (int) ($nextStep['delay_hours'] ?? 0);
-                        $jitterSeconds = $this->computeJitterSeconds($campaign);
+                        if (! $wasAwaiting) {
+                            $recipient->update([
+                                'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+                                'next_action_at' => $now,
+                                'attempt_count' => 0,
+                                'last_error_code' => null,
+                                'last_error_message' => null,
+                                'metadata' => $existingMeta,
+                            ]);
+                        } else {
+                            $delayHours = (int) ($nextStep['delay_hours'] ?? 0);
+                            $jitterSeconds = $this->computeJitterSeconds($campaign);
 
-                        $recipient->update([
-                            'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
-                            'next_action_at' => $now->copy()->addHours($delayHours)->addSeconds($jitterSeconds),
-                            'attempt_count' => 0,
-                            'last_error_code' => null,
-                            'last_error_message' => null,
-                            'metadata' => $existingMeta,
-                        ]);
+                            $recipient->update([
+                                'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+                                'next_action_at' => $now->copy()->addHours($delayHours)->addSeconds($jitterSeconds),
+                                'attempt_count' => 0,
+                                'last_error_code' => null,
+                                'last_error_message' => null,
+                                'metadata' => $existingMeta,
+                            ]);
+                        }
                     } else {
                         $recipient->update([
                             'status' => LinkedinCampaignRecipient::STATUS_COMPLETED,
@@ -2847,8 +3362,15 @@ class LinkedinOutreachService
         $queuedAction = $this->normalizeStepAction((string) ($firstStep['action'] ?? 'connect'));
 
         $subsequentActions = [];
+        if ($queuedAction === 'connect' && ! empty($firstStep['fallback_to_follow'])) {
+            $subsequentActions[] = 'follow';
+        }
         foreach (array_slice($steps, 1) as $step) {
-            $subsequentActions[] = $this->normalizeStepAction((string) ($step['action'] ?? 'dm'));
+            $stepAction = $this->normalizeStepAction((string) ($step['action'] ?? 'dm'));
+            $subsequentActions[] = $stepAction;
+            if ($stepAction === 'connect' && ! empty($step['fallback_to_follow'])) {
+                $subsequentActions[] = 'follow';
+            }
         }
         $subsequentActions = array_values(array_unique(array_merge($subsequentActions, ['dm'])));
 
@@ -4420,32 +4942,91 @@ class LinkedinOutreachService
     }
 
     /**
+     * Compute the next_action_at timestamp for a sequence step, supporting
+     * minute-range jitter (delay_minutes_min/max), hour-range jitter (delay_hours_min/max),
+     * or standard delay_hours + campaign jitter.
+     *
+     * @param  array<string, mixed>  $nextStep
+     */
+    protected function computeNextStepAt(LinkedinCampaign $campaign, array $nextStep, Carbon $now): Carbon
+    {
+        if (isset($nextStep['delay_minutes_min']) || isset($nextStep['delay_minutes_max'])) {
+            $min = max(0, (int) ($nextStep['delay_minutes_min'] ?? $nextStep['delay_minutes_max'] ?? 0));
+            $max = max($min, (int) ($nextStep['delay_minutes_max'] ?? $min));
+            $minutes = $max > $min ? random_int($min, $max) : $min;
+
+            return $now->copy()->addMinutes($minutes);
+        }
+
+        if (isset($nextStep['delay_hours_min']) || isset($nextStep['delay_hours_max'])) {
+            $minHours = max(0, (int) ($nextStep['delay_hours_min'] ?? $nextStep['delay_hours_max'] ?? 4));
+            $maxHours = max($minHours, (int) ($nextStep['delay_hours_max'] ?? $minHours));
+            $minutes = $maxHours > $minHours ? random_int($minHours * 60, $maxHours * 60) : ($minHours * 60);
+
+            return $now->copy()->addMinutes($minutes);
+        }
+
+        $delayHours = (int) ($nextStep['delay_hours'] ?? 24);
+        $jitterSeconds = $this->computeJitterSeconds($campaign);
+
+        return $now->copy()->addHours($delayHours)->addSeconds($jitterSeconds);
+    }
+
+    /**
      * @param  array<string, mixed>  $step
      */
     protected function renderStepMessage(array $step, LinkedinCampaignRecipient $recipient): string
     {
+        $action = $this->normalizeStepAction((string) ($step['action'] ?? 'connect'));
+        $meta = is_array($recipient->metadata) ? $recipient->metadata : [];
+        $platform = strtolower((string) ($recipient->platform ?: $recipient->campaign?->effectivePlatform() ?: LinkedinCampaign::PLATFORM_LINKEDIN));
+
+        if ($action === 'comment' && ! empty($meta['comment_draft'])) {
+            $draft = trim((string) $meta['comment_draft']);
+
+            return $platform === LinkedinCampaign::PLATFORM_X
+                ? OpportunityCampaignEnrollmentService::sanitizeXReplyCopy($draft)
+                : $draft;
+        }
+
+        if ($action === 'connect' && ! empty($meta['connect_note'])) {
+            return trim((string) $meta['connect_note']);
+        }
+
         $templateId = $step['template_id'] ?? null;
 
         if ($templateId) {
             $template = LinkedinTemplate::withoutGlobalScope(BelongsToTeamsScope::class)->find($templateId);
 
             if ($template) {
-                return $this->messageRenderer->render($template, $recipient);
+                $rendered = $this->messageRenderer->render($template, $recipient);
+
+                return ($action === 'comment' && $platform === LinkedinCampaign::PLATFORM_X)
+                    ? OpportunityCampaignEnrollmentService::sanitizeXReplyCopy($rendered)
+                    : $rendered;
             }
         }
 
         $inlineBody = (string) ($step['body'] ?? '');
         if ($inlineBody !== '') {
-            $type = (($step['action'] ?? '') === 'connect')
+            $type = ($action === 'connect')
                 ? LinkedinTemplate::TYPE_CONNECT_NOTE
                 : LinkedinTemplate::TYPE_DM;
 
-            return $this->messageRenderer->renderBody(
+            $rendered = $this->messageRenderer->renderBody(
                 $inlineBody,
                 $this->messageRenderer->extractVariables($recipient),
                 $type,
                 $this->messageRenderer->seedForRecipient($recipient, (string) ($step['step'] ?? '0'))
             )['body'];
+
+            return ($action === 'comment' && $platform === LinkedinCampaign::PLATFORM_X)
+                ? OpportunityCampaignEnrollmentService::sanitizeXReplyCopy($rendered)
+                : $rendered;
+        }
+
+        if ($action === 'dm' && ! empty($meta['dm_draft'])) {
+            return trim((string) $meta['dm_draft']);
         }
 
         return '';
@@ -4499,6 +5080,10 @@ class LinkedinOutreachService
             $config['like_count'] = max(1, (int) ($step['count'] ?? $step['like_count'] ?? 3));
         }
 
+        if ($action === 'connect' && ! empty($step['fallback_to_follow'])) {
+            $config['fallback_to_follow'] = true;
+        }
+
         if ($action === 'comment') {
             if (! empty($step['tone'])) {
                 $config['tone'] = (string) $step['tone'];
@@ -4524,6 +5109,7 @@ class LinkedinOutreachService
             LinkedinCampaign::PLATFORM_X => 'X',
             LinkedinCampaign::PLATFORM_INSTAGRAM => 'Instagram',
             LinkedinCampaign::PLATFORM_FACEBOOK => 'Facebook',
+            LinkedinCampaign::PLATFORM_REDDIT => 'Reddit',
             default => 'LinkedIn',
         };
     }

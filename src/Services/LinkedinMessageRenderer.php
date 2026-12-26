@@ -177,6 +177,8 @@ class LinkedinMessageRenderer
         $title = $this->resolveTitle($person, $lead, $organization);
         $personalizedOpener = trim((string) ($recipient->personalized_opener ?? ''));
 
+        $meta = is_array($recipient->metadata) ? $recipient->metadata : [];
+
         $variables = [
             'first_name' => $firstName,
             'last_name' => $lastName,
@@ -184,6 +186,16 @@ class LinkedinMessageRenderer
             'company' => $company,
             'title' => $title,
             'personalized_opener' => $personalizedOpener,
+            'opportunity_snippet' => trim((string) ($meta['opportunity_snippet'] ?? '')),
+            'discovered_post_url' => trim((string) ($meta['discovered_post_url'] ?? $meta['latest_post_url'] ?? '')),
+            'commented_post_url' => trim((string) ($meta['commented_post_url'] ?? $meta['discovered_post_url'] ?? '')),
+            'comment_reply_snippet' => trim((string) ($meta['last_comment_reply_snippet'] ?? '')),
+            'hn_username' => trim((string) ($meta['hn_username'] ?? '')),
+            'hn_thread_title' => trim((string) ($meta['hn_thread_title'] ?? '')),
+            'hn_thread_url' => trim((string) ($meta['hn_thread_url'] ?? $meta['discovered_post_url'] ?? '')),
+            'hn_comment_url' => trim((string) ($meta['hn_comment_url'] ?? '')),
+            'hn_post_type' => trim((string) ($meta['hn_post_type'] ?? '')),
+            'post_context_opener' => trim((string) ($meta['post_context_opener'] ?? $personalizedOpener)),
         ];
 
         return array_merge(

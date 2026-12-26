@@ -2,13 +2,24 @@
     <x-mary-header title="{{ $campaign->name }}" subtitle="{{ strtoupper($campaign->effectivePlatform()) }} · {{ $campaign->effectiveAccountKey() }} · {{ ucfirst(str_replace('_', ' ', $campaign->status)) }} · {{ count($campaign->sequence_steps ?? []) }} steps · {{ $campaign->timezone }}">
         <x-slot:actions>
             @can('update', $campaign)
-                <x-mary-button
-                    label="Bulk Enroll Leads"
-                    wire:click="openEnrollModal"
-                    icon="o-user-plus"
-                    class="btn-primary text-white"
-                    responsive
-                />
+                @if($isRedditHitl)
+                    <x-mary-button
+                        label="Check Replies Now"
+                        wire:click="pollRedditRepliesNow"
+                        icon="o-arrow-path"
+                        class="btn-primary text-white"
+                        spinner="pollRedditRepliesNow"
+                        responsive
+                    />
+                @else
+                    <x-mary-button
+                        label="Bulk Enroll Leads"
+                        wire:click="openEnrollModal"
+                        icon="o-user-plus"
+                        class="btn-primary text-white"
+                        responsive
+                    />
+                @endif
 
                 @if($campaign->isCircuitBroken())
                     <x-mary-button
@@ -56,13 +67,32 @@
     @endif
 
     {{-- Funnel Metrics --}}
-    <div class="grid sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-5">
-        <x-mary-stat title="Enrolled" :value="$campaign->total_recipients" icon="o-users" class="border border-base-200" />
-        <x-mary-stat title="Connects Sent" :value="$campaign->connects_sent_count" icon="o-paper-airplane" class="border border-base-200" />
-        <x-mary-stat title="Accepted" :value="$campaign->accepted_count" :description="$campaign->acceptanceRate().'% acceptance'" icon="o-check-circle" class="border border-base-200" />
-        <x-mary-stat title="DMs Sent" :value="$campaign->dms_sent_count" icon="o-chat-bubble-left" class="border border-base-200" />
-        <x-mary-stat title="Replied" :value="$campaign->replied_count" :description="$campaign->replyRate().'% reply rate'" icon="o-sparkles" class="border border-base-200" />
-    </div>
+    @if($isRedditHitl && $redditMetrics)
+        <div class="grid sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-5 tabular-nums">
+            <x-mary-stat title="Peak-Need Queue" :value="$redditMetrics['queued']" :description="$redditMetrics['discovered'].' discovered total'" icon="o-fire" class="border border-base-200" />
+            <x-mary-stat title="Commented" :value="$redditMetrics['commented']" :description="$redditMetrics['pacing']['campaign_used_today'].'/'.$redditMetrics['pacing']['campaign_daily_limit'].' today'" icon="o-chat-bubble-left-ellipsis" class="border border-base-200" />
+            <x-mary-stat title="Warm Replies" :value="$redditMetrics['replies']" icon="o-sparkles" class="border border-base-200" />
+            <x-mary-stat title="1:1 DMs Sent" :value="$redditMetrics['dms_sent']" icon="o-paper-airplane" class="border border-base-200" />
+            <x-mary-stat title="Mod Removals" :value="$redditMetrics['removed_warnings']" :description="$redditMetrics['removed_warnings'] > 0 ? 'Review tone/rules' : 'Clean standing'" icon="o-shield-check" class="border border-base-200" />
+        </div>
+
+        @if(!empty($redditMetrics['poll_telemetry']))
+            <div role="alert" class="alert alert-warning mb-5">
+                <x-mary-icon name="o-exclamation-triangle" class="w-5 h-5 shrink-0" />
+                <div class="text-xs">
+                    Reddit reply polling hit HTTP {{ $redditMetrics['poll_telemetry']['status'] ?? '429' }} — backing off until {{ $redditMetrics['poll_telemetry']['backoff_until'] ?? 'shortly' }}. Configure <code>REDDIT_CLIENT_ID</code> / <code>REDDIT_CLIENT_SECRET</code> for OAuth polling.
+                </div>
+            </div>
+        @endif
+    @else
+        <div class="grid sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-5">
+            <x-mary-stat title="Enrolled" :value="$campaign->total_recipients" icon="o-users" class="border border-base-200" />
+            <x-mary-stat title="Connects Sent" :value="$campaign->connects_sent_count" icon="o-paper-airplane" class="border border-base-200" />
+            <x-mary-stat title="Accepted" :value="$campaign->accepted_count" :description="$campaign->acceptanceRate().'% acceptance'" icon="o-check-circle" class="border border-base-200" />
+            <x-mary-stat title="DMs Sent" :value="$campaign->dms_sent_count" icon="o-chat-bubble-left" class="border border-base-200" />
+            <x-mary-stat title="Replied" :value="$campaign->replied_count" :description="$campaign->replyRate().'% reply rate'" icon="o-sparkles" class="border border-base-200" />
+        </div>
+    @endif
 
     {{-- Pre-Launch Sales Assets Readiness Bar --}}
     <div class="mb-5 rounded-xl border border-base-300 bg-base-100 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -105,22 +135,41 @@
 
     {{-- Section Tabs --}}
     <div role="tablist" class="tabs tabs-boxed bg-base-200/70 p-1 mb-5 inline-flex flex-wrap gap-1">
-        <button
-            type="button"
-            role="tab"
-            wire:click="$set('activeTab', 'recipients')"
-            class="tab {{ $activeTab === 'recipients' ? 'tab-active bg-base-100 font-semibold shadow-sm' : '' }}"
-        >
-            Recipients Queue ({{ $campaign->total_recipients }})
-        </button>
-        <button
-            type="button"
-            role="tab"
-            wire:click="$set('activeTab', 'sequence')"
-            class="tab {{ $activeTab === 'sequence' ? 'tab-active bg-base-100 font-semibold shadow-sm' : '' }}"
-        >
-            Sequence Editor ({{ count($sequence_steps) }})
-        </button>
+        @if($isRedditHitl)
+            <button
+                type="button"
+                role="tab"
+                wire:click="$set('activeTab', 'copilot')"
+                class="tab {{ $activeTab === 'copilot' ? 'tab-active bg-base-100 font-semibold shadow-sm' : '' }}"
+            >
+                Reddit Copilot Queue ({{ $redditQueue->count() }})
+            </button>
+            <button
+                type="button"
+                role="tab"
+                wire:click="$set('activeTab', 'handoffs')"
+                class="tab {{ $activeTab === 'handoffs' ? 'tab-active bg-base-100 font-semibold shadow-sm' : '' }}"
+            >
+                Warm Replies &amp; 1:1 Handoff ({{ $redditWarmHandoffs->count() }})
+            </button>
+        @else
+            <button
+                type="button"
+                role="tab"
+                wire:click="$set('activeTab', 'recipients')"
+                class="tab {{ $activeTab === 'recipients' ? 'tab-active bg-base-100 font-semibold shadow-sm' : '' }}"
+            >
+                Recipients Queue ({{ $campaign->total_recipients }})
+            </button>
+            <button
+                type="button"
+                role="tab"
+                wire:click="$set('activeTab', 'sequence')"
+                class="tab {{ $activeTab === 'sequence' ? 'tab-active bg-base-100 font-semibold shadow-sm' : '' }}"
+            >
+                Sequence Editor ({{ count($sequence_steps) }})
+            </button>
+        @endif
         <button
             type="button"
             role="tab"
@@ -129,18 +178,185 @@
         >
             Safety & Schedule
         </button>
-        <button
-            type="button"
-            role="tab"
-            wire:click="$set('activeTab', 'extension')"
-            class="tab {{ $activeTab === 'extension' ? 'tab-active bg-base-100 font-semibold shadow-sm' : '' }}"
-        >
-            Chrome Extension API
-        </button>
+        @if(!$isRedditHitl)
+            <button
+                type="button"
+                role="tab"
+                wire:click="$set('activeTab', 'extension')"
+                class="tab {{ $activeTab === 'extension' ? 'tab-active bg-base-100 font-semibold shadow-sm' : '' }}"
+            >
+                Chrome Extension API
+            </button>
+        @endif
     </div>
 
+    {{-- Reddit HITL Tab A: Copilot Comment Queue --}}
+    @if($isRedditHitl && $activeTab === 'copilot')
+        <x-mary-card shadow>
+            <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <div>
+                    <h3 class="text-sm font-semibold text-base-content">Human-in-the-Loop Reddit Comment Queue</h3>
+                    <p class="text-xs text-base-content/70">Zero-link helpful comments only. Automated posting is disabled on Reddit to protect account CQS and avoid mod bans.</p>
+                </div>
+                <div class="flex items-center gap-2 text-xs tabular-nums">
+                    <span class="badge {{ $redditMetrics['pacing']['campaign_cap_reached'] ? 'badge-warning' : 'badge-outline' }}">
+                        Campaign today: {{ $redditMetrics['pacing']['campaign_used_today'] }}/{{ $redditMetrics['pacing']['campaign_daily_limit'] }}
+                    </span>
+                    <span class="badge badge-outline">
+                        Per-sub cap: {{ $campaign->effectivePerSubredditDailyLimit() }}/day
+                    </span>
+                </div>
+            </div>
+
+            @forelse($redditQueue as $opp)
+                @php
+                    $sub = $opp->resolvedSubreddit();
+                    $subPacing = $redditGuardrail->dailyPacingStatus($campaign, $sub);
+                    $draftText = (string) ($redditDrafts[$opp->id] ?? $opp->ai_draft ?? '');
+                    $lint = $redditGuardrail->lintDraft($draftText);
+                @endphp
+                <div class="rounded-xl border border-base-content/10 p-4 mb-3 space-y-3">
+                    <div class="flex flex-wrap items-start justify-between gap-2">
+                        <div class="space-y-1">
+                            <div class="flex flex-wrap items-center gap-2 text-xs tabular-nums">
+                                @if($sub)
+                                    <span class="badge badge-sm badge-neutral">r/{{ $sub }}</span>
+                                    <span class="badge badge-xs {{ $subPacing['subreddit_cap_reached'] ? 'badge-warning' : 'badge-ghost' }}">
+                                        {{ $subPacing['subreddit_used_today'] }}/{{ $subPacing['subreddit_daily_limit'] }} in r/{{ $sub }} today
+                                    </span>
+                                @endif
+                                <span class="badge badge-xs badge-primary badge-outline">Intent {{ $opp->intent_score }}/100</span>
+                                @if($opp->comment_count !== null)
+                                    <span class="badge badge-xs badge-ghost">{{ $opp->comment_count }} comments</span>
+                                @endif
+                                @if($opp->posted_at)
+                                    <span class="text-base-content/60">Posted {{ $opp->posted_at->diffForHumans() }}</span>
+                                @endif
+                            </div>
+                            <a href="{{ $opp->source_url }}" target="_blank" rel="noopener noreferrer" class="font-semibold text-sm hover:underline block">
+                                {{ $opp->title ?: $opp->source_url }}
+                            </a>
+                            <p class="text-xs text-base-content/75 line-clamp-3">{{ $opp->snippet }}</p>
+                        </div>
+                        <a href="{{ $opp->source_url }}" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-outline">
+                            Open Thread
+                        </a>
+                    </div>
+
+                    <div>
+                        <label for="reddit-draft-{{ $opp->id }}" class="block text-xs font-medium mb-1">Helpful Comment Draft (Zero Links)</label>
+                        <textarea
+                            id="reddit-draft-{{ $opp->id }}"
+                            wire:model.live.debounce.300ms="redditDrafts.{{ $opp->id }}"
+                            rows="3"
+                            class="textarea textarea-bordered textarea-sm w-full"
+                        ></textarea>
+                        @if($lint['has_url'])
+                            <p class="text-xs text-warning mt-1">{{ $lint['warnings'][0] }}</p>
+                        @endif
+                    </div>
+
+                    <div class="flex flex-wrap items-end justify-between gap-2">
+                        <div class="flex-1 min-w-[220px]">
+                            <label for="reddit-comment-url-{{ $opp->id }}" class="block text-xs font-medium mb-1">Comment Permalink (optional — auto-matched via {{ $campaign->effectiveAccountKey() }})</label>
+                            <input
+                                id="reddit-comment-url-{{ $opp->id }}"
+                                type="url"
+                                wire:model="redditCommentUrls.{{ $opp->id }}"
+                                placeholder="https://www.reddit.com/r/{{ $sub ?: 'subreddit' }}/comments/..."
+                                class="input input-bordered input-xs w-full"
+                            />
+                        </div>
+                        <button
+                            type="button"
+                            wire:click="markRedditCommented({{ $opp->id }})"
+                            class="btn btn-sm btn-primary text-white"
+                        >
+                            Mark Commented
+                        </button>
+                    </div>
+                </div>
+            @empty
+                <p class="text-sm text-base-content/60 py-6 text-center">No queued peak-need Reddit threads yet. Run your linked Reddit Opportunity Search to populate this queue.</p>
+            @endforelse
+        </x-mary-card>
+    @endif
+
+    {{-- Reddit HITL Tab B: Warm Replies & 1:1 Handoff --}}
+    @if($isRedditHitl && $activeTab === 'handoffs')
+        <x-mary-card shadow>
+            <div class="mb-4">
+                <h3 class="text-sm font-semibold text-base-content">Warm Replies &amp; 1:1 Reddit Chat Handoff</h3>
+                <p class="text-xs text-base-content/70">Prospects who replied to your helpful comment are auto-promoted to CRM Leads with both a public follow-up reply and a 1:1 DM opener ready.</p>
+            </div>
+
+            @forelse($redditWarmHandoffs as $opp)
+                @php
+                    $replyHandle = $opp->last_reply_author ?: $opp->author_handle ?: 'u/redditor';
+                    $chatUrl = $redditGuardrail->buildRedditChatUrl($replyHandle);
+                @endphp
+                <div class="rounded-xl border border-base-content/10 p-4 mb-3 space-y-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex flex-wrap items-center gap-2 text-xs">
+                            <span class="badge badge-sm badge-success text-white">{{ $replyHandle }}</span>
+                            @if($opp->resolvedSubreddit())
+                                <span class="badge badge-xs badge-neutral">r/{{ $opp->resolvedSubreddit() }}</span>
+                            @endif
+                            @if($opp->comment_removed_at)
+                                <span class="badge badge-xs badge-error text-white">Mod Removed</span>
+                            @endif
+                            @if($opp->dm_sent_at)
+                                <span class="badge badge-xs badge-info text-white">1:1 DM Sent {{ $opp->dm_sent_at->diffForHumans() }}</span>
+                            @endif
+                            @if($opp->lead_id)
+                                <span class="badge badge-xs badge-outline">Lead #{{ $opp->lead_id }}</span>
+                            @endif
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <a href="{{ $opp->comment_url ?: $opp->source_url }}" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-ghost border border-base-300">
+                                Open Reply
+                            </a>
+                            <a href="{{ $chatUrl }}" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-outline btn-primary">
+                                Open 1:1 Reddit Message
+                            </a>
+                            @if(!$opp->dm_sent_at)
+                                <button
+                                    type="button"
+                                    wire:click="markRedditDmSent({{ $opp->id }})"
+                                    class="btn btn-xs btn-success text-white"
+                                >
+                                    Mark DM Sent
+                                </button>
+                            @endif
+                        </div>
+                    </div>
+
+                    @if($opp->last_reply_snippet)
+                        <div class="rounded-lg bg-base-200/60 p-2.5 text-xs">
+                            <span class="font-semibold">{{ $replyHandle }} replied:</span>
+                            <span>{{ $opp->last_reply_snippet }}</span>
+                        </div>
+                    @endif
+
+                    <div class="grid md:grid-cols-2 gap-3 text-xs">
+                        <div class="rounded-lg border border-base-content/10 p-2.5">
+                            <div class="font-semibold mb-1">Public In-Thread Follow-Up Draft</div>
+                            <p class="text-base-content/80 whitespace-pre-line">{{ $opp->reply_followup_draft ?: 'No follow-up draft generated yet.' }}</p>
+                        </div>
+                        <div class="rounded-lg border border-base-content/10 p-2.5">
+                            <div class="font-semibold mb-1">1:1 Reddit Chat / DM Opener</div>
+                            <p class="text-base-content/80 whitespace-pre-line">{{ $opp->dm_draft ?: 'No DM opener generated yet.' }}</p>
+                        </div>
+                    </div>
+                </div>
+            @empty
+                <p class="text-sm text-base-content/60 py-6 text-center">No warm replies yet. Click "Check Replies Now" after commenting on Reddit threads.</p>
+            @endforelse
+        </x-mary-card>
+    @endif
+
     {{-- Tab 1: Recipients Queue --}}
-    @if($activeTab === 'recipients')
+    @if(!$isRedditHitl && $activeTab === 'recipients')
         <x-mary-card shadow>
             <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
                 <div class="flex flex-wrap items-center gap-3 flex-1">

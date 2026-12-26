@@ -20,10 +20,15 @@ use VentureDrake\LaravelCrm\Models\LeadSource;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\LinkedinTemplate;
+use VentureDrake\LaravelCrm\Models\Opportunity;
+use VentureDrake\LaravelCrm\Models\OpportunitySearch;
 use VentureDrake\LaravelCrm\Models\OutreachAsset;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 use VentureDrake\LaravelCrm\Services\LinkedinMessageRenderer;
 use VentureDrake\LaravelCrm\Services\LinkedinOutreachService;
+use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityReplyTrackerService;
+use VentureDrake\LaravelCrm\Services\Opportunities\RedditGuardrailService;
+use VentureDrake\LaravelCrm\Services\Opportunities\RedditWarmHandoffService;
 use VentureDrake\LaravelCrm\Services\OutreachAssetBlueprintRegistry;
 use VentureDrake\LaravelCrm\Services\OutreachAssetReadinessService;
 
@@ -75,11 +80,22 @@ class LinkedinCampaignShow extends Component
 
     public string $enrollSearch = '';
 
+    // Reddit HITL Copilot state
+    /** @var array<int, string> */
+    public array $redditDrafts = [];
+
+    /** @var array<int, string> */
+    public array $redditCommentUrls = [];
+
     public function mount(LinkedinCampaign $campaign, LinkedinOutreachService $outreachService): void
     {
         $outreachService->reclaimTeamExpiredLeases($campaign->team_id);
         $this->campaign = $campaign;
         $this->fillFormFromCampaign($campaign);
+
+        if ($campaign->isHitlOnlyPlatform() && $this->activeTab === 'recipients') {
+            $this->activeTab = 'copilot';
+        }
     }
 
     public function updatedRecipientStatus(): void
@@ -842,10 +858,189 @@ class LinkedinCampaignShow extends Component
         }
     }
 
+    /**
+     * @return Collection<int, int>
+     */
+    protected function redditSearchIds(): Collection
+    {
+        return OpportunitySearch::withoutGlobalScopes()
+            ->where('linkedin_campaign_id', $this->campaign->id)
+            ->pluck('id');
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    protected function redditMetrics(): array
+    {
+        $searchIds = $this->redditSearchIds();
+        $baseQuery = Opportunity::withoutGlobalScopes()
+            ->where('platform', LinkedinCampaign::PLATFORM_REDDIT)
+            ->when($this->campaign->team_id !== null, fn (Builder $q) => $q->where('team_id', $this->campaign->team_id))
+            ->when(
+                $searchIds->isNotEmpty(),
+                fn (Builder $q) => $q->whereIn('opportunity_search_id', $searchIds),
+                fn (Builder $q) => $q->whereRaw('1 = 0')
+            );
+
+        $guardrail = app(RedditGuardrailService::class);
+
+        return [
+            'discovered' => (clone $baseQuery)->whereNotIn('status', [Opportunity::STATUS_DEAD, Opportunity::STATUS_DISMISSED])->count(),
+            'queued' => (clone $baseQuery)->where('status', Opportunity::STATUS_NEW)->count(),
+            'commented' => (clone $baseQuery)->whereIn('status', [Opportunity::STATUS_ACTED, Opportunity::STATUS_PROMOTED])->count(),
+            'replies' => (clone $baseQuery)->where('comment_reply_count', '>', 0)->count(),
+            'dms_sent' => (clone $baseQuery)->whereNotNull('dm_sent_at')->count(),
+            'removed_warnings' => (clone $baseQuery)->whereNotNull('comment_removed_at')->count(),
+            'pacing' => $guardrail->dailyPacingStatus($this->campaign),
+            'poll_telemetry' => OpportunityReplyTrackerService::redditPollTelemetry($this->campaign->team_id),
+        ];
+    }
+
+    /**
+     * @return Collection<int, Opportunity>
+     */
+    protected function redditQueueOpportunities(): Collection
+    {
+        $searchIds = $this->redditSearchIds();
+        if ($searchIds->isEmpty()) {
+            return collect();
+        }
+
+        $items = Opportunity::withoutGlobalScopes()
+            ->where('platform', LinkedinCampaign::PLATFORM_REDDIT)
+            ->whereIn('opportunity_search_id', $searchIds)
+            ->where('status', Opportunity::STATUS_NEW)
+            ->orderByDesc('intent_score')
+            ->orderByDesc('posted_at')
+            ->limit(40)
+            ->get();
+
+        foreach ($items as $opp) {
+            if (! array_key_exists($opp->id, $this->redditDrafts)) {
+                $this->redditDrafts[$opp->id] = (string) ($opp->ai_draft ?? '');
+            }
+            if (! array_key_exists($opp->id, $this->redditCommentUrls)) {
+                $this->redditCommentUrls[$opp->id] = (string) ($opp->comment_url ?? '');
+            }
+        }
+
+        return $items;
+    }
+
+    /**
+     * @return Collection<int, Opportunity>
+     */
+    protected function redditWarmHandoffs(): Collection
+    {
+        $searchIds = $this->redditSearchIds();
+        if ($searchIds->isEmpty()) {
+            return collect();
+        }
+
+        return Opportunity::withoutGlobalScopes()
+            ->with('lead')
+            ->where('platform', LinkedinCampaign::PLATFORM_REDDIT)
+            ->whereIn('opportunity_search_id', $searchIds)
+            ->where(function (Builder $q) {
+                $q->where('comment_reply_count', '>', 0)
+                    ->orWhere('status', Opportunity::STATUS_PROMOTED);
+            })
+            ->orderByDesc('last_reply_at')
+            ->orderByDesc('updated_at')
+            ->limit(40)
+            ->get();
+    }
+
+    public function markRedditCommented(int $opportunityId): void
+    {
+        $this->authorize('update', $this->campaign);
+
+        $opp = Opportunity::withoutGlobalScopes()->findOrFail($opportunityId);
+        $draft = trim((string) ($this->redditDrafts[$opportunityId] ?? $opp->ai_draft ?? ''));
+        $commentUrl = trim((string) ($this->redditCommentUrls[$opportunityId] ?? $opp->comment_url ?? ''));
+
+        if ($commentUrl !== '' && ! filter_var($commentUrl, FILTER_VALIDATE_URL)) {
+            $this->warning('Enter a valid Reddit comment permalink URL (https://...) or leave blank for auto-matching via u/handle.');
+
+            return;
+        }
+
+        $opp->update([
+            'ai_draft' => $draft !== '' ? $draft : $opp->ai_draft,
+            'comment_url' => $commentUrl !== '' ? $commentUrl : $opp->comment_url,
+            'status' => Opportunity::STATUS_ACTED,
+            'acted_at' => $opp->acted_at ?? now(),
+        ]);
+
+        if ($commentUrl !== '') {
+            app(OpportunityReplyTrackerService::class)->checkOpportunityReplies($opp->fresh());
+        }
+
+        $this->success('Marked commented! Reply tracker will watch for warm replies.');
+    }
+
+    public function markRedditDmSent(int $opportunityId): void
+    {
+        $this->authorize('update', $this->campaign);
+
+        $opp = Opportunity::withoutGlobalScopes()->findOrFail($opportunityId);
+        app(RedditWarmHandoffService::class)->markDmSent($opp);
+        $this->campaign->refresh();
+
+        $this->success('1:1 Reddit DM logged to CRM activity.');
+    }
+
+    public function pollRedditRepliesNow(): void
+    {
+        $this->authorize('update', $this->campaign);
+
+        $searchIds = $this->redditSearchIds();
+        if ($searchIds->isEmpty()) {
+            $this->info('Link a Reddit Opportunity Search to this campaign first.');
+
+            return;
+        }
+
+        $tracker = app(OpportunityReplyTrackerService::class);
+        $acted = Opportunity::withoutGlobalScopes()
+            ->where('platform', LinkedinCampaign::PLATFORM_REDDIT)
+            ->whereIn('opportunity_search_id', $searchIds)
+            ->whereIn('status', [Opportunity::STATUS_ACTED, Opportunity::STATUS_PROMOTED])
+            ->orderBy('reply_checked_at')
+            ->limit(25)
+            ->get();
+
+        $newReplies = 0;
+        $removed = 0;
+        foreach ($acted as $opp) {
+            $res = $tracker->checkOpportunityReplies($opp);
+            $newReplies += (int) ($res['new_replies'] ?? 0);
+            if (! empty($res['comment_removed'])) {
+                $removed++;
+            }
+        }
+
+        $this->campaign->refresh();
+        $msg = "Checked {$acted->count()} commented thread(s): {$newReplies} new warm reply(s)";
+        if ($removed > 0) {
+            $msg .= ", {$removed} mod removal warning(s)";
+        }
+        $this->success($msg.'.');
+    }
+
     public function render()
     {
+        $isRedditHitl = $this->campaign->isHitlOnlyPlatform();
+        $guardrail = $isRedditHitl ? app(RedditGuardrailService::class) : null;
+
         return view('laravel-crm::livewire.linkedin-campaigns.linkedin-campaign-show', [
-            'recipients' => $this->recipients(),
+            'isRedditHitl' => $isRedditHitl,
+            'redditMetrics' => $isRedditHitl ? $this->redditMetrics() : null,
+            'redditQueue' => $isRedditHitl ? $this->redditQueueOpportunities() : collect(),
+            'redditWarmHandoffs' => $isRedditHitl ? $this->redditWarmHandoffs() : collect(),
+            'redditGuardrail' => $guardrail,
+            'recipients' => $isRedditHitl ? collect() : $this->recipients(),
             'recipientStatuses' => $this->recipientStatuses(),
             'templates' => $this->templates(),
             'actionOptions' => $this->stepActionOptions(),

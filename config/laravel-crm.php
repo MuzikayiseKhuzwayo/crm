@@ -550,6 +550,9 @@ return [
         'auto_discover_keywords_per_run' => (int) env('OPPORTUNITIES_AUTO_DISCOVER_KEYWORDS_PER_RUN', 2),
         'max_post_age_days' => (int) env('LARAVEL_CRM_OPPORTUNITIES_MAX_AGE_DAYS', 7),
         'reddit_prune_days' => (int) env('LARAVEL_CRM_OPPORTUNITIES_REDDIT_PRUNE_DAYS', 14),
+        'reddit_client_id' => env('REDDIT_CLIENT_ID', ''),
+        'reddit_client_secret' => env('REDDIT_CLIENT_SECRET', ''),
+        'reddit_user_agent' => env('REDDIT_USER_AGENT', 'AlchemyCRM/1.0 (+https://techfusion-alchemy.xyz)'),
         'reject_undated_serp' => (bool) env('LARAVEL_CRM_OPPORTUNITIES_REJECT_UNDATED_SERP', true),
         'daily_discovery_limits' => [
             'ignition' => (int) env('OPPORTUNITIES_DAILY_LIMIT_IGNITION', 5),

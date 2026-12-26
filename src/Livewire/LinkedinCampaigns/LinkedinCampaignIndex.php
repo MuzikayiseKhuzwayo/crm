@@ -69,6 +69,7 @@ class LinkedinCampaignIndex extends Component
             ['id' => LinkedinCampaign::PLATFORM_X, 'name' => 'X'],
             ['id' => LinkedinCampaign::PLATFORM_INSTAGRAM, 'name' => 'Instagram'],
             ['id' => LinkedinCampaign::PLATFORM_FACEBOOK, 'name' => 'Facebook'],
+            ['id' => LinkedinCampaign::PLATFORM_REDDIT, 'name' => 'Reddit'],
         ];
     }
 

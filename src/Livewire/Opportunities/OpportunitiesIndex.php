@@ -11,14 +11,19 @@ use Livewire\Component;
 use Mary\Traits\Toast;
 use VentureDrake\LaravelCrm\Console\DiscoverOpportunitiesCommand;
 use VentureDrake\LaravelCrm\Models\Lead;
+use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\Opportunity;
+use VentureDrake\LaravelCrm\Models\OpportunitySearch;
 use VentureDrake\LaravelCrm\Models\Setting;
 use VentureDrake\LaravelCrm\Models\SocialAccountHealth;
 use VentureDrake\LaravelCrm\Models\WorkspaceProfile;
 use VentureDrake\LaravelCrm\Services\Ai\CommentDraftingEngine;
+use VentureDrake\LaravelCrm\Services\Opportunities\HackerNewsOpportunityCampaignService;
+use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityCampaignEnrollmentService;
 use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityDiscoveryService;
 use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityReconciliationService;
 use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityReplyTrackerService;
+use VentureDrake\LaravelCrm\Services\Opportunities\RedditOpportunityCampaignService;
 use VentureDrake\LaravelCrm\Services\PlanEntitlementService;
 use VentureDrake\LaravelCrm\Services\SocialWarmupService;
 
@@ -30,6 +35,8 @@ class OpportunitiesIndex extends Component
     public string $statusFilter = Opportunity::STATUS_NEW;
 
     public string $platformFilter = 'all';
+
+    public string $searchFilter = '';
 
     public string $typeFilter = 'all';
 
@@ -69,6 +76,35 @@ class OpportunitiesIndex extends Component
     public array $lastSourceStatus = [];
 
     public bool $showTargetingPanel = false;
+
+    public bool $showSavedSearchesPanel = false;
+
+    public string $newSearchName = '';
+
+    public string $newSearchQuery = '';
+
+    public string $newSearchPlatform = LinkedinCampaign::PLATFORM_LINKEDIN;
+
+    public string $newSearchTargetSubreddits = '';
+
+    public string $newSearchExcludedSubreddits = '';
+
+    public string $newSearchTargetHandles = '';
+
+    public int $newSearchMinIntent = OpportunitySearch::DEFAULT_MIN_INTENT_SCORE;
+
+    public int $newSearchMaxAgeDays = OpportunitySearch::DEFAULT_MAX_POST_AGE_DAYS;
+
+    public ?int $newSearchMaxCommentCount = OpportunitySearch::DEFAULT_REDDIT_MAX_COMMENT_COUNT;
+
+    public string $newSearchSchedule = OpportunitySearch::SCHEDULE_MANUAL;
+
+    public string $newSearchConnectNote = '';
+
+    public string $newSearchHnTriggerMode = OpportunitySearch::HN_TRIGGER_AFTER_COMMENT;
+
+    /** @var array<int, string> */
+    public array $newSearchHnTypes = OpportunitySearch::DEFAULT_HN_TYPES;
 
     /** @var array<string, int> */
     public array $platformWeights = [];
@@ -202,6 +238,236 @@ class OpportunitiesIndex extends Component
 
         $this->statusFilter = Opportunity::STATUS_NEW;
         $this->success("Discovered {$found->count()} live opportunities.");
+    }
+
+    public function openSaveCurrentSearch(): void
+    {
+        $this->showSavedSearchesPanel = true;
+        if (trim($this->searchQuery) !== '') {
+            $this->newSearchQuery = trim($this->searchQuery);
+            if (trim($this->newSearchName) === '') {
+                $this->newSearchName = Str::title(Str::limit($this->newSearchQuery, 60, ''));
+            }
+        }
+    }
+
+    public function saveOpportunitySearch(): void
+    {
+        $this->authorize('viewAny', Lead::class);
+
+        $query = trim($this->newSearchQuery !== '' ? $this->newSearchQuery : $this->searchQuery);
+        if ($query === '') {
+            $this->warning('Enter a niche search query before saving.');
+
+            return;
+        }
+
+        $name = trim($this->newSearchName) !== ''
+            ? trim($this->newSearchName)
+            : Str::title(Str::limit($query, 60, ''));
+
+        $platform = in_array(strtolower(trim($this->newSearchPlatform)), [
+            LinkedinCampaign::PLATFORM_LINKEDIN,
+            LinkedinCampaign::PLATFORM_FACEBOOK,
+            LinkedinCampaign::PLATFORM_INSTAGRAM,
+            LinkedinCampaign::PLATFORM_X,
+            LinkedinCampaign::PLATFORM_REDDIT,
+            OpportunitySearch::PLATFORM_HACKERNEWS,
+        ], true)
+            ? strtolower(trim($this->newSearchPlatform))
+            : LinkedinCampaign::PLATFORM_LINKEDIN;
+
+        $isReddit = $platform === LinkedinCampaign::PLATFORM_REDDIT;
+        $isInstagram = $platform === LinkedinCampaign::PLATFORM_INSTAGRAM;
+        $isHackerNews = $platform === OpportunitySearch::PLATFORM_HACKERNEWS;
+        $minIntent = max(0, min(100, (int) $this->newSearchMinIntent));
+        $maxAgeDays = max(1, min(90, (int) $this->newSearchMaxAgeDays));
+        $maxCommentCount = $isReddit && $this->newSearchMaxCommentCount !== null && $this->newSearchMaxCommentCount > 0
+            ? (int) $this->newSearchMaxCommentCount
+            : ($isReddit ? OpportunitySearch::DEFAULT_REDDIT_MAX_COMMENT_COUNT : null);
+        $targetSubs = $isReddit ? OpportunitySearch::normalizeSubredditList($this->newSearchTargetSubreddits) : [];
+        $excludedSubs = $isReddit ? OpportunitySearch::normalizeSubredditList($this->newSearchExcludedSubreddits) : [];
+        $targetHandles = $isInstagram ? WorkspaceProfile::sanitizeInstagramHandles($this->newSearchTargetHandles) : [];
+        $hnTriggerMode = $isHackerNews && array_key_exists($this->newSearchHnTriggerMode, OpportunitySearch::HN_TRIGGER_MODES)
+            ? $this->newSearchHnTriggerMode
+            : OpportunitySearch::HN_TRIGGER_AFTER_COMMENT;
+        $hnTypes = $isHackerNews
+            ? array_values(array_intersect(array_map('strval', $this->newSearchHnTypes), array_keys(OpportunitySearch::HN_TYPES)))
+            : [];
+
+        $schedule = array_key_exists($this->newSearchSchedule, OpportunitySearch::SCHEDULES)
+            ? $this->newSearchSchedule
+            : OpportunitySearch::SCHEDULE_MANUAL;
+        $connectNote = mb_substr(trim($this->newSearchConnectNote), 0, 300);
+
+        $profile = WorkspaceProfile::forCurrentWorkspace();
+
+        OpportunitySearch::create([
+            'team_id' => $profile->team_id,
+            'user_created_id' => auth()->id(),
+            'name' => mb_substr($name, 0, 160),
+            'query' => mb_substr($query, 0, 255),
+            'platform' => $platform,
+            'target_subreddits' => $targetSubs !== [] ? $targetSubs : null,
+            'excluded_subreddits' => $excludedSubs !== [] ? $excludedSubs : null,
+            'target_handles' => $targetHandles !== [] ? $targetHandles : null,
+            'min_intent_score' => $minIntent,
+            'max_post_age_days' => $maxAgeDays,
+            'max_comment_count' => $maxCommentCount,
+            'schedule' => $schedule,
+            'is_active' => true,
+            'connect_note_template' => (! $isReddit && $connectNote !== '') ? $connectNote : null,
+            'hn_trigger_mode' => $hnTriggerMode,
+            'hn_types' => $isHackerNews ? ($hnTypes !== [] ? $hnTypes : OpportunitySearch::DEFAULT_HN_TYPES) : null,
+            'channel_priority' => $isHackerNews ? OpportunitySearch::DEFAULT_HN_CHANNEL_PRIORITY : null,
+        ]);
+
+        $this->newSearchName = '';
+        $this->newSearchQuery = '';
+        $this->newSearchPlatform = LinkedinCampaign::PLATFORM_LINKEDIN;
+        $this->newSearchTargetSubreddits = '';
+        $this->newSearchExcludedSubreddits = '';
+        $this->newSearchTargetHandles = '';
+        $this->newSearchMinIntent = OpportunitySearch::DEFAULT_MIN_INTENT_SCORE;
+        $this->newSearchMaxAgeDays = OpportunitySearch::DEFAULT_MAX_POST_AGE_DAYS;
+        $this->newSearchMaxCommentCount = OpportunitySearch::DEFAULT_REDDIT_MAX_COMMENT_COUNT;
+        $this->newSearchSchedule = OpportunitySearch::SCHEDULE_MANUAL;
+        $this->newSearchConnectNote = '';
+        $this->newSearchHnTriggerMode = OpportunitySearch::HN_TRIGGER_AFTER_COMMENT;
+        $this->newSearchHnTypes = OpportunitySearch::DEFAULT_HN_TYPES;
+        $this->showSavedSearchesPanel = true;
+
+        $this->success("Saved niche search \"{$name}\".");
+    }
+
+    public function turnSearchIntoCampaign(int $searchId): void
+    {
+        $this->authorize('create', Lead::class);
+
+        $search = OpportunitySearch::findOrFail($searchId);
+
+        if ($search->isHackerNews()) {
+            $hnService = app(HackerNewsOpportunityCampaignService::class);
+            $campaign = $hnService->createCampaignForSearch($search, auth()->id());
+
+            $this->success("Linked HN search to priority Email sequence \"{$campaign->name}\". Attach optional LinkedIn/X fallbacks below.");
+
+            return;
+        }
+
+        if ($search->isReddit()) {
+            $redditService = app(RedditOpportunityCampaignService::class);
+            $campaign = $redditService->createCampaignForSearch($search, auth()->id());
+            $existingOpps = Opportunity::query()
+                ->where('opportunity_search_id', $search->id)
+                ->where('platform', LinkedinCampaign::PLATFORM_REDDIT)
+                ->whereNotIn('status', [Opportunity::STATUS_DEAD, Opportunity::STATUS_DISMISSED])
+                ->get();
+
+            $queued = 0;
+            if ($existingOpps->isNotEmpty()) {
+                $summary = $redditService->queueHitlOpportunitiesForSearch($search->fresh(), $existingOpps);
+                $queued = (int) ($summary['enrolled'] ?? 0);
+            }
+
+            $suffix = $queued > 0 ? " Queued {$queued} peak-need ".Str::plural('thread', $queued).' in HITL Copilot.' : '';
+            $this->success("Linked to Reddit HITL Copilot campaign \"{$campaign->name}\".{$suffix}");
+
+            return;
+        }
+
+        $service = app(OpportunityCampaignEnrollmentService::class);
+        $campaign = $service->createCampaignForSearch($search, auth()->id());
+
+        $existingOpps = Opportunity::query()
+            ->where('opportunity_search_id', $search->id)
+            ->where('platform', $search->effectivePlatform())
+            ->whereNotIn('status', [Opportunity::STATUS_DEAD, Opportunity::STATUS_DISMISSED])
+            ->get();
+
+        $enrolled = 0;
+        if ($existingOpps->isNotEmpty()) {
+            $summary = $service->enrollOpportunitiesForSearch($search->fresh(), $existingOpps);
+            $enrolled = (int) ($summary['enrolled'] ?? 0);
+        }
+
+        $suffix = $enrolled > 0 ? " Auto-enrolled {$enrolled} qualifying ".Str::plural('prospect', $enrolled).'.' : '';
+        $this->success("Linked to priority campaign \"{$campaign->name}\".{$suffix}");
+    }
+
+    public function runSavedSearch(int $searchId): void
+    {
+        $this->authorize('viewAny', Lead::class);
+
+        $entitlements = app(PlanEntitlementService::class);
+        $usage = $entitlements->opportunityDiscoveryUsage();
+
+        if (! $usage['allowed']) {
+            $this->warning($usage['reason'] ?? 'Daily discovery limit reached. Upgrade your plan or try again tomorrow.');
+
+            return;
+        }
+
+        $entitlements->recordOpportunityDiscovery();
+
+        $search = OpportunitySearch::findOrFail($searchId);
+        $profile = WorkspaceProfile::forCurrentWorkspace();
+        $discovery = app(OpportunityDiscoveryService::class);
+
+        if ($search->isHackerNews()) {
+            $hnService = new HackerNewsOpportunityCampaignService($discovery);
+            $result = $hnService->runSearch($search, $profile, 5);
+        } elseif ($search->isReddit()) {
+            $redditService = new RedditOpportunityCampaignService($discovery);
+            $result = $redditService->runSearch($search, $profile, 5);
+        } else {
+            $enrollment = new OpportunityCampaignEnrollmentService($discovery);
+            $result = $enrollment->runSearch($search, $profile, 5);
+        }
+        $this->lastSourceStatus = $discovery->lastSourceHealth();
+
+        $discovered = (int) ($result['discovered'] ?? 0);
+        $enrolled = (int) ($result['enrolled'] ?? 0);
+
+        if ($discovered === 0) {
+            $this->warning("No new opportunities matched \"{$search->name}\" right now.");
+
+            return;
+        }
+
+        $this->statusFilter = Opportunity::STATUS_NEW;
+        $enrolledMsg = $search->isLinkedToCampaign()
+            ? " · {$enrolled} auto-enrolled into campaign."
+            : '.';
+        $this->success("Search \"{$search->name}\" found {$discovered} ".Str::plural('opportunity', $discovered).$enrolledMsg);
+    }
+
+    public function bindHnFallbackCampaign(int $searchId, string $channel, string $campaignId): void
+    {
+        $this->authorize('create', Lead::class);
+
+        $search = OpportunitySearch::findOrFail($searchId);
+        if (! $search->isHackerNews()) {
+            return;
+        }
+
+        $parsedId = is_numeric($campaignId) && (int) $campaignId > 0 ? (int) $campaignId : null;
+        app(HackerNewsOpportunityCampaignService::class)->bindFallbackCampaign($search, $channel, $parsedId);
+
+        $this->success($parsedId !== null
+            ? 'Bound '.strtoupper($channel).' fallback campaign.'
+            : 'Cleared '.strtoupper($channel).' fallback campaign.');
+    }
+
+    public function deleteSavedSearch(int $searchId): void
+    {
+        $this->authorize('viewAny', Lead::class);
+
+        $search = OpportunitySearch::findOrFail($searchId);
+        $name = $search->name;
+        $search->delete();
+
+        $this->info("Removed saved search \"{$name}\".");
     }
 
     public function redraft(int $opportunityId, ?string $mode = null): void
@@ -393,6 +659,15 @@ class OpportunitiesIndex extends Component
             ]
         );
 
+        if (strtolower((string) $opp->platform) === OpportunitySearch::PLATFORM_HACKERNEWS) {
+            $hnEnroll = app(HackerNewsOpportunityCampaignService::class)->handleCommentActed($opp->fresh());
+            if ($hnEnroll['status'] === 'enrolled' && $hnEnroll['channel']) {
+                $this->success('Marked as engaged & auto-enrolled founder via '.strtoupper($hnEnroll['channel']).' fallback waterfall.');
+
+                return;
+            }
+        }
+
         $reconciled = app(OpportunityReconciliationService::class)->reconcileOpportunity($opp->fresh());
         if (in_array($reconciled['action'], ['promoted_from_lead', 'promoted_from_conversation'], true) && $reconciled['lead_id']) {
             $this->success("Marked as engaged & auto-promoted to Lead #{$reconciled['lead_id']}.");
@@ -456,6 +731,14 @@ class OpportunitiesIndex extends Component
 
         if ($rawUrl !== '' && in_array($opp->platform, ['reddit', 'hackernews'], true)) {
             $check = app(OpportunityReplyTrackerService::class)->checkOpportunityReplies($opp->fresh());
+            if (strtolower((string) $opp->platform) === OpportunitySearch::PLATFORM_HACKERNEWS) {
+                $hnEnroll = app(HackerNewsOpportunityCampaignService::class)->handleCommentActed($opp->fresh());
+                if ($hnEnroll['status'] === 'enrolled' && $hnEnroll['channel']) {
+                    $this->success('Comment permalink saved & auto-enrolled founder via '.strtoupper($hnEnroll['channel']).'.');
+
+                    return;
+                }
+            }
             if ($check['new_replies'] > 0) {
                 $this->success("Comment URL saved & {$check['new_replies']} ".Str::plural('reply', $check['new_replies']).' detected!');
 
@@ -606,6 +889,7 @@ class OpportunitiesIndex extends Component
     public function resetFilters(): void
     {
         $this->platformFilter = 'all';
+        $this->searchFilter = '';
         $this->typeFilter = 'all';
         $this->relationshipFilter = 'all';
         $this->minIntentScore = '0';
@@ -635,6 +919,10 @@ class OpportunitiesIndex extends Component
 
         if ($this->platformFilter !== 'all') {
             $query->where('platform', $this->platformFilter);
+        }
+
+        if ($this->searchFilter !== '' && is_numeric($this->searchFilter)) {
+            $query->where('opportunity_search_id', (int) $this->searchFilter);
         }
 
         if ($this->typeFilter !== 'all') {
@@ -730,6 +1018,7 @@ class OpportunitiesIndex extends Component
 
         $activeFilterCount = collect([
             $this->platformFilter !== 'all',
+            $this->searchFilter !== '',
             $this->typeFilter !== 'all',
             $this->relationshipFilter !== 'all',
             (int) $this->minIntentScore > 0,
@@ -746,6 +1035,29 @@ class OpportunitiesIndex extends Component
         ]);
         $savedProfile = WorkspaceProfile::forCurrentWorkspace();
         $autoScanMeta = $this->resolveAutoScanTelemetry($savedProfile->team_id);
+
+        $savedSearches = Schema::hasTable((new OpportunitySearch)->getTable())
+            ? OpportunitySearch::query()->with('campaign')->latest()->get()
+            : collect();
+
+        $fallbackCampaignOptions = [
+            LinkedinCampaign::PLATFORM_EMAIL => [],
+            LinkedinCampaign::PLATFORM_LINKEDIN => [],
+            LinkedinCampaign::PLATFORM_X => [],
+        ];
+        if (Schema::hasTable((new LinkedinCampaign)->getTable())) {
+            $channelCampaigns = LinkedinCampaign::query()
+                ->whereIn('platform', array_keys($fallbackCampaignOptions))
+                ->whereIn('status', [LinkedinCampaign::STATUS_ACTIVE, LinkedinCampaign::STATUS_DRAFT])
+                ->orderBy('name')
+                ->get(['id', 'name', 'platform']);
+            foreach ($channelCampaigns as $camp) {
+                $p = $camp->effectivePlatform();
+                if (isset($fallbackCampaignOptions[$p])) {
+                    $fallbackCampaignOptions[$p][] = ['id' => $camp->id, 'name' => $camp->name];
+                }
+            }
+        }
 
         return view('laravel-crm::livewire.opportunities.opportunities-index', [
             'opportunities' => $opportunities,
@@ -766,6 +1078,11 @@ class OpportunitiesIndex extends Component
             'weightPresets' => WorkspaceProfile::DISCOVERY_WEIGHT_PRESETS,
             'savedKeywords' => $savedProfile->resolvedSearchKeywords(),
             'pendingAccessReasons' => Opportunity::PENDING_ACCESS_REASONS,
+            'savedSearches' => $savedSearches,
+            'scheduleOptions' => OpportunitySearch::SCHEDULES,
+            'hnTriggerModes' => OpportunitySearch::HN_TRIGGER_MODES,
+            'hnTypeOptions' => OpportunitySearch::HN_TYPES,
+            'fallbackCampaignOptions' => $fallbackCampaignOptions,
         ]);
     }
 

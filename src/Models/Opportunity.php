@@ -103,6 +103,10 @@ class Opportunity extends Model
         'base_intent_score' => 'integer',
         'author_touchpoint_count' => 'integer',
         'draft_history_json' => 'array',
+        'metadata' => 'array',
+        'author_enrichment_json' => 'array',
+        'author_enriched_at' => 'datetime',
+        'cross_channel_enrolled_at' => 'datetime',
         'attempted_at' => 'datetime',
         'acted_at' => 'datetime',
         'verified_at' => 'datetime',
@@ -113,8 +117,10 @@ class Opportunity extends Model
         'comment_count' => 'integer',
         'engagement_score' => 'integer',
         'dead_flagged_at' => 'datetime',
+        'comment_removed_at' => 'datetime',
         'comment_reply_count' => 'integer',
         'last_reply_at' => 'datetime',
+        'dm_sent_at' => 'datetime',
         'reply_checked_at' => 'datetime',
     ];
 
@@ -126,6 +132,11 @@ class Opportunity extends Model
     public function lead(): BelongsTo
     {
         return $this->belongsTo(Lead::class, 'lead_id');
+    }
+
+    public function opportunitySearch(): BelongsTo
+    {
+        return $this->belongsTo(OpportunitySearch::class, 'opportunity_search_id');
     }
 
     public function stageReasonLabel(): ?string
@@ -161,6 +172,29 @@ class Opportunity extends Model
     public function effectivePostedAt(): ?Carbon
     {
         return $this->posted_at ?? $this->discovered_at;
+    }
+
+    public static function extractSubredditFromUrl(?string $url): ?string
+    {
+        if ($url === null || trim($url) === '') {
+            return null;
+        }
+
+        if (preg_match('#reddit\.com/r/([a-zA-Z0-9_]+)#i', $url, $m) === 1) {
+            return $m[1];
+        }
+
+        return null;
+    }
+
+    public function resolvedSubreddit(): ?string
+    {
+        $stored = trim((string) ($this->subreddit ?? ''));
+        if ($stored !== '') {
+            return preg_replace('#^/?r/#i', '', $stored) ?: $stored;
+        }
+
+        return self::extractSubredditFromUrl($this->source_url);
     }
 
     public function vitalityState(): string

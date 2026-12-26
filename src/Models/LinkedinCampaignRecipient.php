@@ -303,6 +303,14 @@ class LinkedinCampaignRecipient extends Model
                 : null;
         }
 
+        if ($first === 'groups' && strtolower((string) ($segments[2] ?? '')) === 'user') {
+            $profileId = trim((string) ($segments[3] ?? ''));
+
+            return ($profileId !== '' && ctype_digit($profileId) && self::isValidNormalizedHandle($profileId))
+                ? 'id:'.strtolower($profileId)
+                : null;
+        }
+
         $reserved = [
             'sharer',
             'share',

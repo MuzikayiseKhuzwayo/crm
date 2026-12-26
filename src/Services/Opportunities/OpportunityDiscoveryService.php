@@ -57,8 +57,33 @@ class OpportunityDiscoveryService
      *
      * @return Collection<int, Opportunity>
      */
+    /** @var array<string, mixed> */
+    protected array $pendingSearchOptions = [];
+
+    /**
+     * @param  array{
+     *     only_platform?: ?string,
+     *     target_subreddits?: array<int, string>,
+     *     excluded_subreddits?: array<int, string>,
+     *     instagram_target_handles?: array<int, string>,
+     *     hn_types?: array<int, string>,
+     *     hn_algolia_only?: bool,
+     *     max_post_age_days?: ?int,
+     *     max_comment_count?: ?int
+     * }  $options
+     */
+    public function withSearchOptions(array $options): static
+    {
+        $this->pendingSearchOptions = $options;
+
+        return $this;
+    }
+
     public function discoverForWorkspace(WorkspaceProfile $profile, ?string $customQuery = null, int $maxPerSource = 5): Collection
     {
+        $options = $this->pendingSearchOptions;
+        $this->pendingSearchOptions = [];
+
         $treg = $this->treg ?? app(TregClient::class);
         $ai = $this->ai ?? app(AiProviderInterface::class);
         $drafter = $this->draftingEngine ?? app(CommentDraftingEngine::class);
@@ -66,9 +91,18 @@ class OpportunityDiscoveryService
         $keywords = $profile->resolvedSearchKeywords();
         $query = trim((string) ($customQuery ?: ($keywords[0] ?? $profile->company_name ?? 'B2B outbound sales')));
 
+        $onlyPlatform = isset($options['only_platform']) && is_string($options['only_platform']) && trim($options['only_platform']) !== ''
+            ? strtolower(trim($options['only_platform']))
+            : null;
+
         $totalBudget = max(6, $maxPerSource * 3);
         $caps = $profile->resolvedPlatformCaps($totalBudget);
         $platformOrder = $profile->resolvedPlatformOrder();
+
+        if ($onlyPlatform !== null) {
+            $platformOrder = [$onlyPlatform];
+            $caps = [$onlyPlatform => max(1, $maxPerSource)];
+        }
 
         $this->sourceHealth = [];
         $candidatesByPlatform = [];
@@ -96,8 +130,12 @@ class OpportunityDiscoveryService
             $seenUrls = [];
             $platformCandidates = [];
 
-            // 1. SERP-first (Serper primary -> Treg Google SERP fallback) for every platform.
-            $serpResult = $this->fetchPlatformViaSerp($platform, $treg, $profile->team_id, $query, $fetchTarget);
+            // 1. SERP-first (Serper primary -> Treg Google SERP fallback) for every platform,
+            // except scoped HN Algolia-only searches (0 Serper/Treg spend).
+            $skipSerpForHn = $platform === 'hackernews' && (! empty($options['hn_algolia_only']) || $onlyPlatform === 'hackernews');
+            $serpResult = $skipSerpForHn
+                ? ['candidates' => [], 'count' => 0, 'provider' => null, 'status' => 'skipped', 'message' => 'HN Algolia-only search']
+                : $this->fetchPlatformViaSerp($platform, $treg, $profile->team_id, $query, $fetchTarget, $options);
             foreach ($serpResult['candidates'] as $cand) {
                 $urlKey = strtolower(trim((string) ($cand['source_url'] ?? '')));
                 if ($urlKey !== '' && ! isset($seenUrls[$urlKey])) {
@@ -135,8 +173,21 @@ class OpportunityDiscoveryService
                     'linkedin' => $this->fetchTregLinkedIn($treg, $profile->team_id, $query, $remaining),
                     'facebook' => $this->fetchTregFacebook($treg, $profile->team_id, $query, $remaining),
                     'x' => $this->fetchTregX($treg, $profile->team_id, $query, $remaining),
-                    'instagram' => $this->fetchTregInstagram($treg, $profile->team_id, $query, $remaining, $profile->resolvedInstagramTargetHandles()),
-                    'hackernews' => $this->fetchHackerNews($query, $remaining),
+                    'instagram' => $this->fetchTregInstagram(
+                        $treg,
+                        $profile->team_id,
+                        $query,
+                        $remaining,
+                        ! empty($options['instagram_target_handles']) && is_array($options['instagram_target_handles'])
+                            ? $options['instagram_target_handles']
+                            : $profile->resolvedInstagramTargetHandles()
+                    ),
+                    'hackernews' => $this->fetchHackerNews(
+                        $query,
+                        $remaining,
+                        ! empty($options['hn_types']) && is_array($options['hn_types']) ? $options['hn_types'] : null,
+                        isset($options['max_post_age_days']) && is_numeric($options['max_post_age_days']) ? (int) $options['max_post_age_days'] : null
+                    ),
                     default => [],
                 };
 
@@ -189,7 +240,9 @@ class OpportunityDiscoveryService
         $savedCounts = array_fill_keys(WorkspaceProfile::DISCOVERY_PLATFORMS, 0);
         $processedHashes = [];
 
-        $persistCandidate = function (array $item, string $platform) use ($profile, $ai, $drafter, &$created, &$savedCounts, &$processedHashes): bool {
+        $hasMetadataColumn = Schema::hasColumn((new Opportunity)->getTable(), 'metadata');
+
+        $persistCandidate = function (array $item, string $platform) use ($profile, $ai, $drafter, $hasMetadataColumn, &$created, &$savedCounts, &$processedHashes): bool {
             $hash = Opportunity::hashFor($item['source_url'], $profile->team_id);
             if (isset($processedHashes[$hash])) {
                 return false;
@@ -231,6 +284,9 @@ class OpportunityDiscoveryService
                 if (! empty($item['last_activity_at'])) {
                     $updates['last_activity_at'] = $item['last_activity_at'];
                 }
+                if ($hasMetadataColumn && empty($existing->metadata) && is_array($item['metadata'] ?? null) && $item['metadata'] !== []) {
+                    $updates['metadata'] = $item['metadata'];
+                }
                 if ($updates !== []) {
                     $existing->update($updates);
                 }
@@ -255,12 +311,13 @@ class OpportunityDiscoveryService
                 $intentReason = trim($intentReason." [Tracked profile: {$touchLabel}, +{$relationship['boost']} interest boost]");
             }
 
-            $opp = Opportunity::withoutGlobalScopes()->create([
+            $createAttrs = [
                 'external_id' => (string) Str::uuid(),
                 'team_id' => $profile->team_id,
                 'user_id' => auth()->id() ?? $profile->user_id,
                 'type' => $scored['type'],
                 'platform' => $item['platform'],
+                'subreddit' => $item['subreddit'] ?? ($item['platform'] === 'reddit' ? Opportunity::extractSubredditFromUrl($item['source_url'] ?? null) : null),
                 'source_provider' => $item['source_provider'],
                 'treg_call_id' => $item['treg_call_id'],
                 'cost_micro_usd' => $item['cost_micro_usd'],
@@ -287,7 +344,12 @@ class OpportunityDiscoveryService
                 'last_activity_at' => $item['last_activity_at'] ?? ($item['posted_at'] ?? null),
                 'comment_count' => isset($item['comment_count']) ? (int) $item['comment_count'] : null,
                 'engagement_score' => isset($item['engagement_score']) ? (int) $item['engagement_score'] : null,
-            ]);
+            ];
+            if ($hasMetadataColumn && is_array($item['metadata'] ?? null) && $item['metadata'] !== []) {
+                $createAttrs['metadata'] = $item['metadata'];
+            }
+
+            $opp = Opportunity::withoutGlobalScopes()->create($createAttrs);
 
             $created->push($opp);
             $savedCounts[$platform] = ($savedCounts[$platform] ?? 0) + 1;
@@ -1242,31 +1304,58 @@ class OpportunityDiscoveryService
 
     /**
      * Hacker News Algolia API — free, unauthenticated, reliable from VPS IPs.
-     * Uses progressive relaxation (14d story/ask_hn -> 14d story/ask_hn/comment) on the derived core phrase.
+     * Supports scoped HN item types (ask_hn, show_hn, launch_hn, story, comment) or progressive relaxation.
      *
+     * @param  array<int, string>|null  $hnTypes
      * @return array<int, array<string, mixed>>
      */
-    protected function fetchHackerNews(string $query, int $maxPerSource): array
+    protected function fetchHackerNews(string $query, int $maxPerSource, ?array $hnTypes = null, ?int $overrideMaxAgeDays = null): array
     {
         try {
-            $maxAgeDays = $this->maxPostAgeDays();
+            $maxAgeDays = ($overrideMaxAgeDays !== null && $overrideMaxAgeDays > 0)
+                ? min(90, $overrideMaxAgeDays)
+                : $this->maxPostAgeDays();
             $sinceTs = now()->subDays($maxAgeDays)->timestamp;
             $corePhrase = $this->deriveCorePhrase($query);
-            $attempts = [
-                [
-                    'query' => $corePhrase,
-                    'tags' => '(story,ask_hn)',
-                    'restrictSearchableAttributes' => 'title,story_text',
-                    'numericFilters' => "created_at_i>{$sinceTs}",
-                    'hitsPerPage' => $maxPerSource,
-                ],
-                [
-                    'query' => $corePhrase,
-                    'tags' => '(story,ask_hn,comment)',
-                    'numericFilters' => "created_at_i>{$sinceTs}",
-                    'hitsPerPage' => $maxPerSource,
-                ],
-            ];
+            $normalizedTypes = $hnTypes !== null
+                ? array_values(array_unique(array_filter(array_map(static fn ($t): string => strtolower(trim((string) $t)), $hnTypes))))
+                : [];
+
+            if ($normalizedTypes !== []) {
+                $algoliaTags = [];
+                foreach ($normalizedTypes as $t) {
+                    if ($t === 'launch_hn') {
+                        $algoliaTags[] = 'story';
+                    } elseif (in_array($t, ['ask_hn', 'show_hn', 'story', 'comment'], true)) {
+                        $algoliaTags[] = $t;
+                    }
+                }
+                $algoliaTags = array_values(array_unique($algoliaTags)) ?: ['ask_hn', 'show_hn', 'story'];
+                $attempts = [
+                    [
+                        'query' => $corePhrase,
+                        'tags' => '('.implode(',', $algoliaTags).')',
+                        'numericFilters' => "created_at_i>{$sinceTs}",
+                        'hitsPerPage' => max($maxPerSource * 3, 15),
+                    ],
+                ];
+            } else {
+                $attempts = [
+                    [
+                        'query' => $corePhrase,
+                        'tags' => '(story,ask_hn)',
+                        'restrictSearchableAttributes' => 'title,story_text',
+                        'numericFilters' => "created_at_i>{$sinceTs}",
+                        'hitsPerPage' => $maxPerSource,
+                    ],
+                    [
+                        'query' => $corePhrase,
+                        'tags' => '(story,ask_hn,comment)',
+                        'numericFilters' => "created_at_i>{$sinceTs}",
+                        'hitsPerPage' => $maxPerSource,
+                    ],
+                ];
+            }
 
             $candidates = [];
             $seenUrls = [];
@@ -1292,6 +1381,10 @@ class OpportunityDiscoveryService
                     if (isset($hit['created_at_i']) && (int) $hit['created_at_i'] < $sinceTs) {
                         continue;
                     }
+                    $postType = $this->classifyHnHitType($hit);
+                    if ($normalizedTypes !== [] && ! in_array($postType, $normalizedTypes, true)) {
+                        continue;
+                    }
                     $url = 'https://news.ycombinator.com/item?id='.$hit['objectID'];
                     if (isset($seenUrls[$url])) {
                         continue;
@@ -1305,6 +1398,7 @@ class OpportunityDiscoveryService
                     $seenUrls[$url] = true;
                     $author = trim((string) ($hit['author'] ?? 'hn_user'));
                     $postedAt = $this->parsePostedAt($hit['created_at_i'] ?? ($hit['created_at'] ?? null));
+                    $externalUrl = trim((string) ($hit['url'] ?? $hit['story_url'] ?? ''));
                     $candidates[] = [
                         'platform' => 'hackernews',
                         'source_provider' => 'hn_algolia',
@@ -1321,6 +1415,11 @@ class OpportunityDiscoveryService
                         'last_activity_at' => $postedAt,
                         'comment_count' => isset($hit['num_comments']) ? (int) $hit['num_comments'] : null,
                         'engagement_score' => isset($hit['points']) ? (int) $hit['points'] : null,
+                        'metadata' => array_filter([
+                            'hn_post_type' => $postType,
+                            'hn_object_id' => (string) $hit['objectID'],
+                            'external_url' => $externalUrl !== '' ? $externalUrl : null,
+                        ], static fn ($v): bool => $v !== null),
                     ];
 
                     if (count($candidates) >= $maxPerSource) {
@@ -1348,17 +1447,44 @@ class OpportunityDiscoveryService
     }
 
     /**
+     * @param  array<string, mixed>  $hit
+     */
+    protected function classifyHnHitType(array $hit): string
+    {
+        $tags = array_map('strtolower', array_filter((array) ($hit['_tags'] ?? []), 'is_string'));
+        $title = trim((string) ($hit['title'] ?? ''));
+
+        if (in_array('comment', $tags, true)) {
+            return 'comment';
+        }
+        if (preg_match('/^Launch HN:/i', $title) === 1) {
+            return 'launch_hn';
+        }
+        if (in_array('show_hn', $tags, true) || preg_match('/^Show HN:/i', $title) === 1) {
+            return 'show_hn';
+        }
+        if (in_array('ask_hn', $tags, true) || preg_match('/^Ask HN:/i', $title) === 1) {
+            return 'ask_hn';
+        }
+
+        return 'story';
+    }
+
+    /**
      * SERP-first per-platform discovery: runs Serper.dev (BYOK) FIRST, falling back to
      * Treg Google SERP (`treg.google.serp.organic`) when Serper is unconfigured, errors, or empty.
      *
+     * @param  array<string, mixed>  $options
      * @return array{candidates: array<int, array<string, mixed>>, count: int, provider: ?string, status: string, message: string}
      */
-    protected function fetchPlatformViaSerp(string $platform, TregClient $treg, ?int $teamId, string $query, int $limit): array
+    protected function fetchPlatformViaSerp(string $platform, TregClient $treg, ?int $teamId, string $query, int $limit, array $options = []): array
     {
-        $maxAgeDays = $this->maxPostAgeDays();
+        $maxAgeDays = isset($options['max_post_age_days']) && is_numeric($options['max_post_age_days']) && (int) $options['max_post_age_days'] > 0
+            ? max(1, min(30, (int) $options['max_post_age_days']))
+            : $this->maxPostAgeDays();
         $afterDate = now()->subDays($maxAgeDays)->toDateString();
         $corePhrase = $this->deriveCorePhrase($query);
-        $dork = $this->buildSerpDork($platform, $corePhrase, $afterDate);
+        $dork = $this->buildSerpDork($platform, $corePhrase, $afterDate, $options);
         if ($dork === '') {
             return ['candidates' => [], 'count' => 0, 'provider' => null, 'status' => 'skipped', 'message' => 'No SERP dork for platform'];
         }
@@ -1384,7 +1510,8 @@ class OpportunityDiscoveryService
                         null,
                         0,
                         $query,
-                        $limit
+                        $limit,
+                        $options
                     );
 
                     if (count($candidates) > 0) {
@@ -1423,7 +1550,8 @@ class OpportunityDiscoveryService
                     $res['call_id'],
                     $res['cost_micro'],
                     $query,
-                    $limit
+                    $limit,
+                    $options
                 );
 
                 return [
@@ -1455,6 +1583,7 @@ class OpportunityDiscoveryService
 
     /**
      * @param  array<int, mixed>  $hits
+     * @param  array<string, mixed>  $options
      * @return array<int, array<string, mixed>>
      */
     protected function parseSerpHits(
@@ -1464,9 +1593,17 @@ class OpportunityDiscoveryService
         ?string $tregCallId,
         int $costMicroUsd,
         string $matchedKeyword,
-        int $limit
+        int $limit,
+        array $options = []
     ): array {
-        $maxAgeDays = $this->maxPostAgeDays();
+        $maxAgeDays = isset($options['max_post_age_days']) && is_numeric($options['max_post_age_days']) && (int) $options['max_post_age_days'] > 0
+            ? max(1, min(30, (int) $options['max_post_age_days']))
+            : $this->maxPostAgeDays();
+        $maxCommentCount = isset($options['max_comment_count']) && is_numeric($options['max_comment_count']) && (int) $options['max_comment_count'] > 0
+            ? (int) $options['max_comment_count']
+            : null;
+        $targetSubs = array_map('strtolower', \VentureDrake\LaravelCrm\Models\OpportunitySearch::normalizeSubredditList($options['target_subreddits'] ?? []));
+        $excludedSubs = array_map('strtolower', \VentureDrake\LaravelCrm\Models\OpportunitySearch::normalizeSubredditList($options['excluded_subreddits'] ?? []));
         $rejectUndated = (bool) config('laravel-crm.opportunities.reject_undated_serp', true);
         $candidates = [];
         foreach ($hits as $hit) {
@@ -1486,11 +1623,21 @@ class OpportunityDiscoveryService
             $postedAt = $this->parsePostedAt($rawDate);
             $commentCount = null;
             $engagementScore = null;
+            $subreddit = null;
             $authorName = $expectedPlatform === 'reddit' ? 'Reddit Thread' : ucfirst($expectedPlatform).' Thread';
             $authorHandle = null;
             $authorUrl = null;
 
             if ($expectedPlatform === 'reddit') {
+                $subreddit = Opportunity::extractSubredditFromUrl($link);
+                $lowerSub = $subreddit !== null ? strtolower($subreddit) : null;
+                if ($lowerSub !== null && $excludedSubs !== [] && in_array($lowerSub, $excludedSubs, true)) {
+                    continue;
+                }
+                if ($targetSubs !== [] && ($lowerSub === null || ! in_array($lowerSub, $targetSubs, true))) {
+                    continue;
+                }
+
                 $redditMeta = $this->fetchRedditThreadMetadata($link);
                 if ($redditMeta !== null) {
                     if ($redditMeta['locked'] || $redditMeta['archived'] || $redditMeta['removed']) {
@@ -1500,6 +1647,9 @@ class OpportunityDiscoveryService
                         $postedAt = $redditMeta['posted_at'];
                     }
                     $commentCount = $redditMeta['comment_count'];
+                    if ($maxCommentCount !== null && $commentCount !== null && $commentCount > $maxCommentCount) {
+                        continue;
+                    }
                     $engagementScore = $redditMeta['engagement_score'];
                     if (! empty($redditMeta['author']) && ! in_array(strtolower($redditMeta['author']), ['[deleted]', '[removed]'], true)) {
                         $authorHandle = 'u/'.$redditMeta['author'];
@@ -1536,6 +1686,7 @@ class OpportunityDiscoveryService
 
             $candidates[] = [
                 'platform' => $expectedPlatform,
+                'subreddit' => $subreddit,
                 'source_provider' => $sourceProvider,
                 'treg_call_id' => $tregCallId,
                 'cost_micro_usd' => $costMicroUsd,
@@ -1560,10 +1711,26 @@ class OpportunityDiscoveryService
         return $candidates;
     }
 
-    public function buildSerpDork(string $platform, string $corePhrase, string $afterDate): string
+    /**
+     * @param  array<string, mixed>  $options
+     */
+    public function buildSerpDork(string $platform, string $corePhrase, string $afterDate, array $options = []): string
     {
+        if ($platform === 'reddit') {
+            $targetSubs = array_slice(
+                \VentureDrake\LaravelCrm\Models\OpportunitySearch::normalizeSubredditList($options['target_subreddits'] ?? []),
+                0,
+                8
+            );
+
+            $siteClause = $targetSubs !== []
+                ? '('.implode(' OR ', array_map(static fn (string $sub): string => "site:reddit.com/r/{$sub}", $targetSubs)).')'
+                : 'site:reddit.com/r/';
+
+            return "{$siteClause} {$corePhrase} (best OR alternatives OR recommend OR \"what do you use\" OR \"looking for\") after:{$afterDate}";
+        }
+
         return match ($platform) {
-            'reddit' => "site:reddit.com/r/ {$corePhrase} (best OR alternatives OR recommend OR \"what do you use\" OR \"looking for\") after:{$afterDate}",
             'facebook' => "site:facebook.com {$corePhrase} (\"looking for\" OR recommend OR alternatives OR \"what do you use\" OR tool) after:{$afterDate}",
             'x' => "site:x.com/*/status {$corePhrase} (\"looking for\" OR recommend OR \"what do you use\" OR alternative OR tool) after:{$afterDate}",
             'linkedin' => "site:linkedin.com/posts/ {$corePhrase} (\"looking for\" OR recommend OR \"what do you use\" OR alternative OR tool) after:{$afterDate}",

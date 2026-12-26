@@ -145,6 +145,10 @@ class LinkedinSafetyGovernor
         $cooldownNextEligible = null;
 
         $results = [];
+        $igHourlyLoaded = false;
+        $igHourlyCounts = [];
+        $igHourlyTotal = 0;
+
         foreach ($actions as $action) {
             $normalizedAction = $this->normalizeAction($action);
 
@@ -251,6 +255,49 @@ class LinkedinSafetyGovernor
 
                     continue;
                 }
+
+                if ($platform === LinkedinCampaign::PLATFORM_X) {
+                    $hourlyCommentLimit = $campaign->effectiveLimit(LinkedinCampaign::DEFAULT_X_HOURLY_COMMENT_LIMIT);
+                    if ($healthThrottle !== null && $healthThrottle['daily_cap_percent'] < 100) {
+                        $hourlyCommentLimit = $this->applyCapPercent($hourlyCommentLimit, $healthThrottle['daily_cap_percent']);
+                    }
+
+                    $rollingHourStartUtc = $nowUtc->copy()->subHour();
+                    $commentsLastHour = (int) $this->scopedEventsQuery($campaign->team_id, $campaignId, $platform, $accountKey)
+                        ->where('action', LinkedinOutreachEvent::ACTION_COMMENT_SENT)
+                        ->where('occurred_at', '>=', $rollingHourStartUtc)
+                        ->where('occurred_at', '<=', $nowUtc)
+                        ->count();
+
+                    if ($commentsLastHour >= $hourlyCommentLimit) {
+                        $excessOffset = max(0, $commentsLastHour - max(1, $hourlyCommentLimit));
+                        $expiringComment = $this->scopedEventsQuery($campaign->team_id, $campaignId, $platform, $accountKey)
+                            ->where('action', LinkedinOutreachEvent::ACTION_COMMENT_SENT)
+                            ->where('occurred_at', '>=', $rollingHourStartUtc)
+                            ->orderBy('occurred_at', 'asc')
+                            ->orderBy('id', 'asc')
+                            ->skip($excessOffset)
+                            ->first();
+
+                        $nextEligible = $expiringComment
+                            ? $this->alignToWorkingWindow(
+                                Carbon::instance($expiringComment->occurred_at)->copy()->addHour()->addSecond()->setTimezone($timezone),
+                                $activeDays,
+                                $startHour,
+                                $endHour
+                            )
+                            : $this->alignToWorkingWindow(
+                                $nowLocal->copy()->addHour(),
+                                $activeDays,
+                                $startHour,
+                                $endHour
+                            );
+
+                        $results[$action] = $this->result(false, 'hourly_comment_limit_reached', $remainingToday, $nextEligible, $sentToday, $sentThisWeek);
+
+                        continue;
+                    }
+                }
             } else {
                 $results[$action] = $this->result(false, 'unsupported_action', $remainingToday, null, $sentToday, $sentThisWeek);
 
@@ -287,6 +334,110 @@ class LinkedinSafetyGovernor
 
                 if ($cooldownNextEligible !== null) {
                     $results[$action] = $this->result(false, 'cooldown_active', $remainingToday, $cooldownNextEligible, $sentToday, $sentThisWeek);
+
+                    continue;
+                }
+            }
+
+            if ($platform === LinkedinCampaign::PLATFORM_INSTAGRAM && in_array($normalizedAction, ['comment', 'follow', 'dm', 'like_posts'], true)) {
+                $rollingHourStartUtc = $nowUtc->copy()->subHour();
+                if (! $igHourlyLoaded) {
+                    $igHourlyLoaded = true;
+                    $igHourlyRows = $this->accountEventsQuery($campaign->team_id, $platform, $accountKey)
+                        ->whereIn('action', [
+                            LinkedinOutreachEvent::ACTION_COMMENT_SENT,
+                            LinkedinOutreachEvent::ACTION_FOLLOW_SENT,
+                            LinkedinOutreachEvent::ACTION_DM_SENT,
+                            LinkedinOutreachEvent::ACTION_LIKES_SENT,
+                        ])
+                        ->where('occurred_at', '>=', $rollingHourStartUtc)
+                        ->where('occurred_at', '<=', $nowUtc)
+                        ->selectRaw('action, COUNT(*) as aggregate_count')
+                        ->groupBy('action')
+                        ->pluck('aggregate_count', 'action');
+
+                    $igHourlyCounts = [
+                        'comment' => (int) ($igHourlyRows[LinkedinOutreachEvent::ACTION_COMMENT_SENT] ?? 0),
+                        'follow' => (int) ($igHourlyRows[LinkedinOutreachEvent::ACTION_FOLLOW_SENT] ?? 0),
+                        'dm' => (int) ($igHourlyRows[LinkedinOutreachEvent::ACTION_DM_SENT] ?? 0),
+                        'like_posts' => (int) ($igHourlyRows[LinkedinOutreachEvent::ACTION_LIKES_SENT] ?? 0),
+                    ];
+                    $igHourlyTotal = array_sum($igHourlyCounts);
+                }
+
+                $igActionBaseLimit = match ($normalizedAction) {
+                    'comment' => LinkedinCampaign::DEFAULT_INSTAGRAM_HOURLY_COMMENT_LIMIT,
+                    'follow' => LinkedinCampaign::DEFAULT_INSTAGRAM_HOURLY_FOLLOW_LIMIT,
+                    'dm' => LinkedinCampaign::DEFAULT_INSTAGRAM_HOURLY_DM_LIMIT,
+                    default => null,
+                };
+                $igTotalLimit = $campaign->effectiveLimit(LinkedinCampaign::DEFAULT_INSTAGRAM_HOURLY_TOTAL_LIMIT);
+                if ($healthThrottle !== null && $healthThrottle['daily_cap_percent'] < 100) {
+                    $igTotalLimit = $this->applyCapPercent($igTotalLimit, $healthThrottle['daily_cap_percent']);
+                }
+
+                if ($igActionBaseLimit !== null) {
+                    $igActionLimit = $campaign->effectiveLimit($igActionBaseLimit);
+                    if ($healthThrottle !== null && $healthThrottle['daily_cap_percent'] < 100) {
+                        $igActionLimit = $this->applyCapPercent($igActionLimit, $healthThrottle['daily_cap_percent']);
+                    }
+
+                    $actionHourlyCount = (int) ($igHourlyCounts[$normalizedAction] ?? 0);
+                    if ($actionHourlyCount >= $igActionLimit) {
+                        $eventActionName = match ($normalizedAction) {
+                            'comment' => LinkedinOutreachEvent::ACTION_COMMENT_SENT,
+                            'follow' => LinkedinOutreachEvent::ACTION_FOLLOW_SENT,
+                            default => LinkedinOutreachEvent::ACTION_DM_SENT,
+                        };
+                        $excessOffset = max(0, $actionHourlyCount - max(1, $igActionLimit));
+                        $expiringEvent = $this->accountEventsQuery($campaign->team_id, $platform, $accountKey)
+                            ->where('action', $eventActionName)
+                            ->where('occurred_at', '>=', $rollingHourStartUtc)
+                            ->orderBy('occurred_at', 'asc')
+                            ->orderBy('id', 'asc')
+                            ->skip($excessOffset)
+                            ->first();
+
+                        $nextEligible = $expiringEvent
+                            ? $this->alignToWorkingWindow(
+                                Carbon::instance($expiringEvent->occurred_at)->copy()->addHour()->addSecond()->setTimezone($timezone),
+                                $activeDays,
+                                $startHour,
+                                $endHour
+                            )
+                            : $this->alignToWorkingWindow($nowLocal->copy()->addHour(), $activeDays, $startHour, $endHour);
+
+                        $results[$action] = $this->result(false, "hourly_{$normalizedAction}_limit_reached", $remainingToday, $nextEligible, $sentToday, $sentThisWeek);
+
+                        continue;
+                    }
+                }
+
+                if ($igHourlyTotal >= $igTotalLimit) {
+                    $excessOffset = max(0, $igHourlyTotal - max(1, $igTotalLimit));
+                    $expiringAny = $this->accountEventsQuery($campaign->team_id, $platform, $accountKey)
+                        ->whereIn('action', [
+                            LinkedinOutreachEvent::ACTION_COMMENT_SENT,
+                            LinkedinOutreachEvent::ACTION_FOLLOW_SENT,
+                            LinkedinOutreachEvent::ACTION_DM_SENT,
+                            LinkedinOutreachEvent::ACTION_LIKES_SENT,
+                        ])
+                        ->where('occurred_at', '>=', $rollingHourStartUtc)
+                        ->orderBy('occurred_at', 'asc')
+                        ->orderBy('id', 'asc')
+                        ->skip($excessOffset)
+                        ->first();
+
+                    $nextEligible = $expiringAny
+                        ? $this->alignToWorkingWindow(
+                            Carbon::instance($expiringAny->occurred_at)->copy()->addHour()->addSecond()->setTimezone($timezone),
+                            $activeDays,
+                            $startHour,
+                            $endHour
+                        )
+                        : $this->alignToWorkingWindow($nowLocal->copy()->addHour(), $activeDays, $startHour, $endHour);
+
+                    $results[$action] = $this->result(false, 'hourly_instagram_total_limit_reached', $remainingToday, $nextEligible, $sentToday, $sentThisWeek);
 
                     continue;
                 }
@@ -542,6 +693,18 @@ class LinkedinSafetyGovernor
             ->where('linkedin_campaign_id', $campaignId)
             ->where('platform', $platform)
             ->where('account_key', $accountKey);
+    }
+
+    /**
+     * @return Builder<LinkedinOutreachEvent>
+     */
+    protected function accountEventsQuery(?int $teamId, string $platform, string $accountKey): Builder
+    {
+        $expandedAccountKeys = LinkedinOutreachService::expandAccountKeyFilter($accountKey) ?? [$accountKey];
+
+        return $this->teamEventsQuery($teamId)
+            ->where('platform', $platform)
+            ->whereIn('account_key', $expandedAccountKeys);
     }
 
     /**

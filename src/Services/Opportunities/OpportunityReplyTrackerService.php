@@ -2,17 +2,27 @@
 
 namespace VentureDrake\LaravelCrm\Services\Opportunities;
 
+use Carbon\CarbonInterface;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\Opportunity;
 use VentureDrake\LaravelCrm\Models\OutreachActivity;
+use VentureDrake\LaravelCrm\Models\WorkspaceProfile;
+use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 
 class OpportunityReplyTrackerService
 {
+    public const REDDIT_TELEMETRY_CACHE_PREFIX = 'alchemy:reddit_poll_telemetry:';
+
     public function __construct(
         private ?OpportunityActivityEvaluator $activityEvaluator = null,
+        private ?RedditGuardrailService $redditGuardrail = null,
+        private ?RedditWarmHandoffService $redditHandoff = null,
     ) {}
 
     /**
@@ -86,7 +96,7 @@ class OpportunityReplyTrackerService
         string $replierHandle,
         string $postUrl,
         string $snippet,
-        Carbon $repliedAt
+        CarbonInterface $repliedAt
     ): int {
         if (! Schema::hasTable((new Opportunity)->getTable())) {
             return 0;
@@ -146,7 +156,7 @@ class OpportunityReplyTrackerService
     }
 
     /**
-     * @return array{new_replies: int, dead_flagged: bool}
+     * @return array{new_replies: int, dead_flagged: bool, comment_removed?: bool, rate_limited?: bool}
      */
     protected function checkRedditReplies(Opportunity $opportunity): array
     {
@@ -157,22 +167,32 @@ class OpportunityReplyTrackerService
             return ['new_replies' => 0, 'dead_flagged' => false];
         }
 
-        $cleanUrl = preg_replace('/[?#].*$/', '', $url) ?? $url;
-        $jsonUrl = rtrim($cleanUrl, '/').'.json?sort=new&limit=50';
+        // Respect active 403/429 backoff window instead of hammering Reddit.
+        $telemetry = self::redditPollTelemetry($opportunity->team_id);
+        if (! empty($telemetry['backoff_until']) && Carbon::parse($telemetry['backoff_until'])->isFuture()) {
+            return ['new_replies' => 0, 'dead_flagged' => false, 'rate_limited' => true];
+        }
+
+        $targetCommentId = $this->extractRedditCommentId((string) ($opportunity->comment_url ?? ''));
+        $threadJsonUrl = rtrim((string) (preg_replace('/[?#].*$/', '', $url) ?? $url), '/').'.json?sort=new&limit=50';
+        $commentJsonUrl = ($targetCommentId !== null && $opportunity->comment_url)
+            ? (rtrim((string) (preg_replace('/[?#].*$/', '', (string) $opportunity->comment_url) ?? $opportunity->comment_url), '/').'.json?limit=50')
+            : null;
 
         try {
-            $res = Http::withHeaders([
-                'User-Agent' => 'AlchemyCRM/1.0 (+https://techfusion-alchemy.xyz)',
-                'Accept' => 'application/json',
-            ])->timeout(6)->get($jsonUrl);
+            $response = $this->fetchRedditJson($threadJsonUrl, $opportunity->team_id);
 
-            if (! $res->successful()) {
+            if ($response['rate_limited']) {
+                return ['new_replies' => 0, 'dead_flagged' => false, 'rate_limited' => true];
+            }
+
+            if (! $response['ok']) {
                 $opportunity->update(['reply_checked_at' => now()]);
 
                 return ['new_replies' => 0, 'dead_flagged' => false];
             }
 
-            $payload = $res->json();
+            $payload = $response['data'];
             if (! is_array($payload) || count($payload) < 2) {
                 $opportunity->update(['reply_checked_at' => now()]);
 
@@ -200,12 +220,51 @@ class OpportunityReplyTrackerService
                 $updates['last_activity_at'] = $latestCommentTs;
             }
 
-            $targetCommentId = $this->extractRedditCommentId((string) ($opportunity->comment_url ?? ''));
+            $operatorUsername = $this->resolveOperatorRedditUsername($opportunity);
             $draftPrefix = $this->normalizeSnippetPrefix((string) ($opportunity->ai_draft ?? ''));
             $since = $opportunity->acted_at ?? $opportunity->attempted_at ?? $opportunity->discovered_at ?? now()->subDays(7);
 
             $replies = [];
-            $this->collectRedditReplies((array) $comments, $targetCommentId, $draftPrefix, $since, $replies);
+            $matchMeta = ['matched' => false, 'matched_permalink' => null, 'comment_removed' => false];
+            $this->collectRedditReplies(
+                (array) $comments,
+                $targetCommentId,
+                $draftPrefix,
+                $since,
+                $replies,
+                $operatorUsername,
+                $matchMeta
+            );
+
+            // If target comment was collapsed under "more" in the top-50 thread listing, fetch its direct permalink JSON.
+            if (! $matchMeta['matched'] && $commentJsonUrl !== null) {
+                $deepResponse = $this->fetchRedditJson($commentJsonUrl, $opportunity->team_id);
+                if ($deepResponse['rate_limited']) {
+                    return ['new_replies' => 0, 'dead_flagged' => false, 'rate_limited' => true];
+                }
+                if ($deepResponse['ok'] && is_array($deepResponse['data']) && count($deepResponse['data']) >= 2) {
+                    $deepComments = $deepResponse['data'][1]['data']['children'] ?? [];
+                    $this->collectRedditReplies(
+                        (array) $deepComments,
+                        $targetCommentId,
+                        $draftPrefix,
+                        $since,
+                        $replies,
+                        $operatorUsername,
+                        $matchMeta
+                    );
+                }
+            }
+
+            if (empty($opportunity->comment_url) && ! empty($matchMeta['matched_permalink'])) {
+                $updates['comment_url'] = Str::limit((string) $matchMeta['matched_permalink'], 1000, '');
+            }
+
+            $commentRemoved = (bool) ($matchMeta['comment_removed'] ?? false);
+            if ($commentRemoved && $opportunity->comment_removed_at === null) {
+                $updates['comment_removed_at'] = now();
+                $updates['comment_removed_reason'] = 'comment_removed_by_mod';
+            }
 
             $opportunity->update($updates);
             $opportunity->refresh();
@@ -242,12 +301,158 @@ class OpportunityReplyTrackerService
             $evaluator = $this->activityEvaluator ?? app(OpportunityActivityEvaluator::class);
             $eval = $evaluator->evaluateOpportunity($opportunity->fresh(), $flags, true);
 
-            return ['new_replies' => $newReplies, 'dead_flagged' => $eval['flagged']];
-        } catch (\Throwable) {
+            return [
+                'new_replies' => $newReplies,
+                'dead_flagged' => $eval['flagged'],
+                'comment_removed' => $commentRemoved,
+            ];
+        } catch (\Throwable $e) {
+            Log::warning('Reddit reply check failed', [
+                'opportunity_id' => $opportunity->id,
+                'error' => $e->getMessage(),
+            ]);
             $opportunity->update(['reply_checked_at' => now()]);
 
             return ['new_replies' => 0, 'dead_flagged' => false];
         }
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public static function redditPollTelemetry(?int $teamId): ?array
+    {
+        $key = self::REDDIT_TELEMETRY_CACHE_PREFIX.($teamId ?? 'global');
+        $data = Cache::get($key);
+
+        return is_array($data) ? $data : null;
+    }
+
+    /**
+     * Fetch Reddit JSON via OAuth bearer token when configured, falling back to public JSON.
+     * Records explicit backoff telemetry on HTTP 403/429 instead of silently swallowing errors.
+     *
+     * @return array{ok: bool, status: int, data: mixed, rate_limited: bool}
+     */
+    protected function fetchRedditJson(string $publicJsonUrl, ?int $teamId): array
+    {
+        $userAgent = (string) config('laravel-crm.opportunities.reddit_user_agent', 'AlchemyCRM/1.0 (+https://techfusion-alchemy.xyz)');
+        $token = $this->resolveRedditOAuthToken($userAgent);
+
+        if ($token !== null) {
+            $oauthUrl = (string) preg_replace('#^https?://(?:www\.|old\.)?reddit\.com/#i', 'https://oauth.reddit.com/', $publicJsonUrl);
+            $res = Http::withHeaders([
+                'Authorization' => 'Bearer '.$token,
+                'User-Agent' => $userAgent,
+                'Accept' => 'application/json',
+            ])->timeout(6)->get($oauthUrl);
+        } else {
+            $res = Http::withHeaders([
+                'User-Agent' => $userAgent,
+                'Accept' => 'application/json',
+            ])->timeout(6)->get($publicJsonUrl);
+        }
+
+        $status = $res->status();
+        $cacheKey = self::REDDIT_TELEMETRY_CACHE_PREFIX.($teamId ?? 'global');
+
+        if (in_array($status, [403, 429], true)) {
+            $prev = Cache::get($cacheKey);
+            $consecutive = is_array($prev) ? ((int) ($prev['consecutive_errors'] ?? 0) + 1) : 1;
+            $retryAfter = is_numeric($res->header('Retry-After')) ? max(60, (int) $res->header('Retry-After')) : min(1800, 120 * $consecutive);
+            $telemetry = [
+                'status' => $status,
+                'consecutive_errors' => $consecutive,
+                'retry_after_seconds' => $retryAfter,
+                'backoff_until' => now()->addSeconds($retryAfter)->toIso8601String(),
+                'occurred_at' => now()->toIso8601String(),
+                'used_oauth' => $token !== null,
+            ];
+            Cache::put($cacheKey, $telemetry, now()->addHours(2));
+            Log::warning('Reddit JSON polling rate-limited or blocked', array_merge($telemetry, ['team_id' => $teamId]));
+
+            return ['ok' => false, 'status' => $status, 'data' => null, 'rate_limited' => true];
+        }
+
+        if ($res->successful()) {
+            Cache::forget($cacheKey);
+
+            return ['ok' => true, 'status' => $status, 'data' => $res->json(), 'rate_limited' => false];
+        }
+
+        return ['ok' => false, 'status' => $status, 'data' => null, 'rate_limited' => false];
+    }
+
+    protected function resolveRedditOAuthToken(string $userAgent): ?string
+    {
+        $clientId = trim((string) config('laravel-crm.opportunities.reddit_client_id', ''));
+        $clientSecret = trim((string) config('laravel-crm.opportunities.reddit_client_secret', ''));
+        if ($clientId === '' || $clientSecret === '') {
+            return null;
+        }
+
+        $cacheKey = 'alchemy:reddit_oauth_token:'.hash('sha256', $clientId);
+        $cached = Cache::get($cacheKey);
+        if (is_string($cached) && $cached !== '') {
+            return $cached;
+        }
+
+        try {
+            $res = Http::withBasicAuth($clientId, $clientSecret)
+                ->withHeaders(['User-Agent' => $userAgent])
+                ->asForm()
+                ->timeout(6)
+                ->post('https://www.reddit.com/api/v1/access_token', [
+                    'grant_type' => 'client_credentials',
+                ]);
+
+            if ($res->successful()) {
+                $accessToken = trim((string) ($res->json('access_token') ?? ''));
+                $expiresIn = max(300, min(3300, (int) ($res->json('expires_in') ?? 3600) - 300));
+                if ($accessToken !== '') {
+                    Cache::put($cacheKey, $accessToken, now()->addSeconds($expiresIn));
+
+                    return $accessToken;
+                }
+            }
+        } catch (\Throwable) {
+            // Fall through to unauthenticated public JSON.
+        }
+
+        return null;
+    }
+
+    protected function resolveOperatorRedditUsername(Opportunity $opportunity): ?string
+    {
+        $guardrail = $this->redditGuardrail ?? app(RedditGuardrailService::class);
+
+        $opportunity->loadMissing('opportunitySearch');
+        $campaignId = $opportunity->opportunitySearch?->linkedin_campaign_id;
+        if ($campaignId !== null) {
+            $campaign = LinkedinCampaign::withoutGlobalScope(BelongsToTeamsScope::class)->find($campaignId);
+            if ($campaign !== null) {
+                $fromCampaign = $guardrail->normalizeRedditUsername($campaign->account_key);
+                if ($fromCampaign !== null) {
+                    return $fromCampaign;
+                }
+            }
+        }
+
+        if (Schema::hasTable((new WorkspaceProfile)->getTable())) {
+            $profile = WorkspaceProfile::withoutGlobalScopes()
+                ->when($opportunity->team_id !== null, fn ($q) => $q->where('team_id', $opportunity->team_id))
+                ->first();
+
+            if ($profile !== null) {
+                $handles = is_array($profile->social_handles ?? null) ? $profile->social_handles : [];
+                $fromHandle = $guardrail->normalizeRedditUsername(is_string($handles['reddit'] ?? null) ? $handles['reddit'] : null);
+                if ($fromHandle !== null) {
+                    return $fromHandle;
+                }
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -346,7 +551,7 @@ class OpportunityReplyTrackerService
         Opportunity $opportunity,
         string $author,
         string $snippet,
-        Carbon $repliedAt,
+        CarbonInterface $repliedAt,
         int $newCount
     ): void {
         $cleanSnippet = Str::limit(trim($snippet), 500, '');
@@ -395,18 +600,30 @@ class OpportunityReplyTrackerService
                 'occurred_at' => $repliedAt,
             ]);
         }
+
+        if (strtolower((string) $opportunity->platform) === LinkedinCampaign::PLATFORM_REDDIT) {
+            $handoff = $this->redditHandoff ?? app(RedditWarmHandoffService::class);
+            $handoff->handleWarmReply($opportunity->fresh(), $author, $cleanSnippet, $repliedAt);
+        }
+
+        if (strtolower((string) $opportunity->platform) === 'hackernews') {
+            app(HackerNewsOpportunityCampaignService::class)->handleDetectedReply($opportunity->fresh(), $repliedAt);
+        }
     }
 
     /**
      * @param  array<int, mixed>  $nodes
      * @param  array<int, array{author: string, snippet: string, replied_at: Carbon}>  $replies
+     * @param  array{matched_permalink: ?string, comment_removed: bool}  $matchMeta
      */
     protected function collectRedditReplies(
         array $nodes,
         ?string $targetCommentId,
         string $draftPrefix,
         Carbon $since,
-        array &$replies
+        array &$replies,
+        ?string $operatorUsername = null,
+        array &$matchMeta = ['matched_permalink' => null, 'comment_removed' => false]
     ): void {
         foreach ($nodes as $node) {
             if (! is_array($node) || ($node['kind'] ?? '') !== 't1') {
@@ -419,11 +636,26 @@ class OpportunityReplyTrackerService
             }
 
             $commentId = (string) ($data['id'] ?? '');
+            $commentAuthor = trim((string) ($data['author'] ?? ''));
             $body = trim((string) ($data['body'] ?? ''));
             $normBody = $this->normalizeSnippetPrefix($body);
 
             $isTarget = ($targetCommentId !== null && $commentId !== '' && strcasecmp($commentId, $targetCommentId) === 0)
+                || ($operatorUsername !== null && $commentAuthor !== '' && strcasecmp($commentAuthor, $operatorUsername) === 0)
                 || ($targetCommentId === null && $draftPrefix !== '' && $normBody !== '' && str_starts_with($normBody, $draftPrefix));
+
+            if ($isTarget) {
+                $matchMeta['matched'] = true;
+                $permalink = trim((string) ($data['permalink'] ?? ''));
+                if ($permalink !== '' && empty($matchMeta['matched_permalink'])) {
+                    $matchMeta['matched_permalink'] = str_starts_with($permalink, 'http')
+                        ? $permalink
+                        : 'https://www.reddit.com'.(str_starts_with($permalink, '/') ? $permalink : '/'.$permalink);
+                }
+                if (strtolower($body) === '[removed]' || ! empty($data['removed_by_category'])) {
+                    $matchMeta['comment_removed'] = true;
+                }
+            }
 
             $childNodes = is_array($data['replies'] ?? null)
                 ? ($data['replies']['data']['children'] ?? [])
@@ -437,6 +669,9 @@ class OpportunityReplyTrackerService
                     $cData = $child['data'];
                     $author = (string) ($cData['author'] ?? 'redditor');
                     if (in_array(strtolower($author), ['[deleted]', '[removed]', 'automoderator'], true)) {
+                        continue;
+                    }
+                    if ($operatorUsername !== null && strcasecmp($author, $operatorUsername) === 0) {
                         continue;
                     }
                     $createdUtc = isset($cData['created_utc']) && is_numeric($cData['created_utc'])
@@ -454,7 +689,7 @@ class OpportunityReplyTrackerService
             }
 
             if (is_array($childNodes) && $childNodes !== []) {
-                $this->collectRedditReplies($childNodes, $targetCommentId, $draftPrefix, $since, $replies);
+                $this->collectRedditReplies($childNodes, $targetCommentId, $draftPrefix, $since, $replies, $operatorUsername, $matchMeta);
             }
         }
     }
@@ -595,7 +830,7 @@ class OpportunityReplyTrackerService
         if ($commentUrl === '') {
             return null;
         }
-        if (preg_match('#/comments/[a-z0-9]+/[^/]+/([a-z0-9]+)#i', $commentUrl, $m) === 1) {
+        if (preg_match('#/comments/[a-z0-9]+/[^/]+/([a-z0-9_]+)#i', $commentUrl, $m) === 1) {
             return $m[1];
         }
 

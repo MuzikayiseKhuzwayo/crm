@@ -1,0 +1,839 @@
+<?php
+
+namespace VentureDrake\LaravelCrm\Services\Opportunities;
+
+use Carbon\Carbon;
+use Carbon\CarbonInterface;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
+use Ramsey\Uuid\Uuid;
+use VentureDrake\LaravelCrm\Models\Lead;
+use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
+use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
+use VentureDrake\LaravelCrm\Models\Opportunity;
+use VentureDrake\LaravelCrm\Models\OpportunitySearch;
+use VentureDrake\LaravelCrm\Models\Person;
+use VentureDrake\LaravelCrm\Models\WorkspaceProfile;
+use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
+use VentureDrake\LaravelCrm\Services\LinkedinOutreachService;
+
+class OpportunityCampaignEnrollmentService
+{
+    public const DEFAULT_CAMPAIGN_PRIORITY = 10;
+
+    public const X_MAX_REPLY_CHARS = 280;
+
+    public const LINKEDIN_CONNECT_NOTE_MAX_CHARS = 295;
+
+    public function __construct(
+        private ?OpportunityDiscoveryService $discoveryService = null,
+        private ?LinkedinOutreachService $outreachService = null,
+    ) {}
+
+    /**
+     * Turn a Saved Opportunity Search into a priority outreach campaign (LinkedIn or X)
+     * or return the existing linked campaign.
+     */
+    public function createCampaignForSearch(
+        OpportunitySearch $search,
+        ?int $userId = null,
+        ?string $accountKey = null,
+        bool $activate = true
+    ): LinkedinCampaign {
+        if ($search->linkedin_campaign_id !== null) {
+            $existing = LinkedinCampaign::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->find($search->linkedin_campaign_id);
+            if ($existing !== null) {
+                return $existing;
+            }
+        }
+
+        $ownerId = $userId ?? $search->user_created_id;
+        $platform = $search->effectivePlatform();
+        $campaignName = mb_substr('Opportunity: '.trim($search->name ?: $search->query), 0, 190);
+
+        $attributes = match ($platform) {
+            LinkedinCampaign::PLATFORM_X => array_merge(LinkedinCampaign::xOpportunityDefaults(), [
+                'external_id' => (string) Str::uuid(),
+                'team_id' => $search->team_id,
+                'name' => $campaignName,
+                'account_key' => trim((string) ($accountKey ?: 'default')) ?: 'default',
+                'status' => $activate ? LinkedinCampaign::STATUS_ACTIVE : LinkedinCampaign::STATUS_DRAFT,
+                'priority' => self::DEFAULT_CAMPAIGN_PRIORITY,
+                'user_owner_id' => $ownerId,
+                'user_created_id' => $ownerId,
+                'user_updated_id' => $ownerId,
+            ]),
+            LinkedinCampaign::PLATFORM_INSTAGRAM => array_merge(LinkedinCampaign::instagramOpportunityDefaults(), [
+                'external_id' => (string) Str::uuid(),
+                'team_id' => $search->team_id,
+                'name' => $campaignName,
+                'account_key' => trim((string) ($accountKey ?: 'default')) ?: 'default',
+                'status' => $activate ? LinkedinCampaign::STATUS_ACTIVE : LinkedinCampaign::STATUS_DRAFT,
+                'priority' => self::DEFAULT_CAMPAIGN_PRIORITY,
+                'user_owner_id' => $ownerId,
+                'user_created_id' => $ownerId,
+                'user_updated_id' => $ownerId,
+            ]),
+            LinkedinCampaign::PLATFORM_FACEBOOK => array_merge(LinkedinCampaign::facebookOpportunityDefaults(), [
+                'external_id' => (string) Str::uuid(),
+                'team_id' => $search->team_id,
+                'name' => $campaignName,
+                'account_key' => trim((string) ($accountKey ?: 'default')) ?: 'default',
+                'status' => $activate ? LinkedinCampaign::STATUS_ACTIVE : LinkedinCampaign::STATUS_DRAFT,
+                'priority' => self::DEFAULT_CAMPAIGN_PRIORITY,
+                'user_owner_id' => $ownerId,
+                'user_created_id' => $ownerId,
+                'user_updated_id' => $ownerId,
+            ]),
+            default => [
+                'external_id' => (string) Str::uuid(),
+                'team_id' => $search->team_id,
+                'name' => $campaignName,
+                'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+                'account_key' => trim((string) ($accountKey ?: 'default')) ?: 'default',
+                'status' => $activate ? LinkedinCampaign::STATUS_ACTIVE : LinkedinCampaign::STATUS_DRAFT,
+                'priority' => self::DEFAULT_CAMPAIGN_PRIORITY,
+                'sequence_steps' => [
+                    [
+                        'step' => 1,
+                        'action' => 'comment',
+                        'delay_hours' => 0,
+                        'wait_for_reply' => false,
+                    ],
+                    [
+                        'step' => 2,
+                        'action' => 'connect',
+                        'delay_hours' => 0,
+                        'fallback_to_follow' => true,
+                    ],
+                    [
+                        'step' => 3,
+                        'action' => 'dm',
+                        'delay_hours' => 2,
+                        'body' => '',
+                    ],
+                ],
+                'user_owner_id' => $ownerId,
+                'user_created_id' => $ownerId,
+                'user_updated_id' => $ownerId,
+            ],
+        };
+
+        $campaign = LinkedinCampaign::create($attributes);
+
+        $nextSchedule = $search->schedule === OpportunitySearch::SCHEDULE_MANUAL
+            ? OpportunitySearch::SCHEDULE_DAILY
+            : $search->schedule;
+
+        $search->update([
+            'linkedin_campaign_id' => $campaign->id,
+            'schedule' => $nextSchedule,
+        ]);
+
+        return $campaign;
+    }
+
+    /**
+     * Run discovery for a Saved Opportunity Search and auto-enroll qualifying opportunities
+     * into its linked campaign when linked.
+     *
+     * @return array{discovered: int, enrolled: int, summary: array<string, mixed>}
+     */
+    public function runSearch(
+        OpportunitySearch $search,
+        WorkspaceProfile $profile,
+        int $maxPerSource = 5,
+        ?CarbonInterface $now = null
+    ): array {
+        $timestamp = $now ? Carbon::instance($now) : now();
+        $discovery = $this->discoveryService ?? app(OpportunityDiscoveryService::class);
+        $searchOptions = [
+            'only_platform' => $search->effectivePlatform(),
+            'max_post_age_days' => (int) ($search->max_post_age_days ?: OpportunitySearch::DEFAULT_MAX_POST_AGE_DAYS),
+        ];
+        if ($search->isInstagram()) {
+            $handles = $search->resolvedTargetHandles($profile);
+            if ($handles !== []) {
+                $searchOptions['instagram_target_handles'] = $handles;
+            }
+        }
+        $discovered = $discovery->withSearchOptions($searchOptions)->discoverForWorkspace($profile, $search->query, $maxPerSource);
+
+        foreach ($discovered as $opp) {
+            if ($opp instanceof Opportunity && $opp->opportunity_search_id === null) {
+                $opp->update(['opportunity_search_id' => $search->id]);
+            }
+        }
+
+        $summary = [
+            'evaluated' => $discovered->count(),
+            'enrolled' => 0,
+        ];
+
+        if ($search->isLinkedToCampaign()) {
+            $summary = $this->enrollOpportunitiesForSearch($search, $discovered, $timestamp);
+        } else {
+            $search->update([
+                'last_run_at' => $timestamp,
+                'last_discovered_count' => $discovered->count(),
+                'last_enrolled_count' => 0,
+            ]);
+        }
+
+        return [
+            'discovered' => $discovered->count(),
+            'enrolled' => (int) ($summary['enrolled'] ?? 0),
+            'summary' => $summary,
+        ];
+    }
+
+    /**
+     * Evaluate and enroll qualifying opportunities from a Saved Opportunity Search
+     * into its linked outreach campaign (LinkedIn or X).
+     *
+     * @param  Collection<int, Opportunity>|array<int, Opportunity>  $opportunities
+     * @return array{
+     *     evaluated: int,
+     *     enrolled: int,
+     *     skipped_ineligible: int,
+     *     skipped_no_profile: int,
+     *     skipped_duplicate: int,
+     *     skipped_platform: int,
+     *     skipped_intent: int,
+     *     skipped_stale: int,
+     *     skipped_crowded: int,
+     *     skipped_invalid_source: int,
+     *     skipped_dedupe: int,
+     *     skipped_blocked: int,
+     *     recipients: array<int, LinkedinCampaignRecipient>
+     * }
+     */
+    public function enrollOpportunitiesForSearch(
+        OpportunitySearch $search,
+        Collection|array $opportunities,
+        ?CarbonInterface $now = null
+    ): array {
+        $timestamp = $now ? Carbon::instance($now) : now();
+        $items = $opportunities instanceof Collection ? $opportunities : collect($opportunities);
+
+        $summary = [
+            'evaluated' => $items->count(),
+            'enrolled' => 0,
+            'skipped_ineligible' => 0,
+            'skipped_no_profile' => 0,
+            'skipped_duplicate' => 0,
+            'skipped_platform' => 0,
+            'skipped_intent' => 0,
+            'skipped_stale' => 0,
+            'skipped_crowded' => 0,
+            'skipped_invalid_source' => 0,
+            'skipped_dedupe' => 0,
+            'skipped_blocked' => 0,
+            'recipients' => [],
+        ];
+
+        $campaign = $search->linkedin_campaign_id
+            ? LinkedinCampaign::withoutGlobalScope(BelongsToTeamsScope::class)->find($search->linkedin_campaign_id)
+            : null;
+
+        if (! $campaign) {
+            return $summary;
+        }
+
+        $platform = $campaign->effectivePlatform();
+        $minIntent = $search->effectiveMinIntentScore();
+        $maxAgeHours = $search->effectiveMaxPostAgeHours();
+        $maxComments = $search->effectiveMaxCommentCount();
+        $dedupeWindowDays = match ($platform) {
+            LinkedinCampaign::PLATFORM_X => OpportunitySearch::DEFAULT_X_AUTHOR_DEDUPE_DAYS,
+            LinkedinCampaign::PLATFORM_INSTAGRAM => OpportunitySearch::DEFAULT_INSTAGRAM_AUTHOR_DEDUPE_DAYS,
+            LinkedinCampaign::PLATFORM_FACEBOOK => OpportunitySearch::DEFAULT_FACEBOOK_AUTHOR_DEDUPE_DAYS,
+            default => 0,
+        };
+
+        $outreach = $this->outreachService ?? app(LinkedinOutreachService::class);
+        $recentlyContactedHandles = $this->loadRecentContactedHandles($campaign->team_id, $platform, $dedupeWindowDays, $timestamp);
+        $seenInBatch = [];
+
+        foreach ($items as $opportunity) {
+            if (! $opportunity instanceof Opportunity) {
+                continue;
+            }
+
+            $oppPlatform = strtolower(trim((string) $opportunity->platform));
+            if ($oppPlatform === 'twitter') {
+                $oppPlatform = LinkedinCampaign::PLATFORM_X;
+            } elseif ($oppPlatform === 'ig') {
+                $oppPlatform = LinkedinCampaign::PLATFORM_INSTAGRAM;
+            } elseif ($oppPlatform === 'fb') {
+                $oppPlatform = LinkedinCampaign::PLATFORM_FACEBOOK;
+            }
+
+            if ($oppPlatform !== $platform) {
+                $summary['skipped_platform']++;
+                $summary['skipped_ineligible']++;
+
+                continue;
+            }
+
+            if ((int) $opportunity->intent_score < $minIntent) {
+                $summary['skipped_intent']++;
+                $summary['skipped_ineligible']++;
+
+                continue;
+            }
+
+            $postedAt = $opportunity->effectivePostedAt();
+            if ($postedAt && $postedAt->diffInHours($timestamp, false) > $maxAgeHours) {
+                $summary['skipped_stale']++;
+                $summary['skipped_ineligible']++;
+
+                continue;
+            }
+
+            if ($maxComments !== null && $opportunity->comment_count !== null && (int) $opportunity->comment_count > $maxComments) {
+                $summary['skipped_crowded']++;
+                $summary['skipped_ineligible']++;
+
+                continue;
+            }
+
+            $sourceUrl = trim((string) $opportunity->source_url);
+            if ($platform === LinkedinCampaign::PLATFORM_X && ! self::isValidXStatusUrl($sourceUrl)) {
+                $summary['skipped_invalid_source']++;
+                $summary['skipped_no_profile']++;
+
+                continue;
+            }
+            if ($platform === LinkedinCampaign::PLATFORM_INSTAGRAM && ! self::isValidInstagramPostUrl($sourceUrl)) {
+                $summary['skipped_invalid_source']++;
+                $summary['skipped_no_profile']++;
+
+                continue;
+            }
+            if ($platform === LinkedinCampaign::PLATFORM_FACEBOOK && ! self::isValidFacebookPostUrl($sourceUrl)) {
+                $summary['skipped_invalid_source']++;
+                $summary['skipped_no_profile']++;
+
+                continue;
+            }
+
+            $profileUrl = $this->resolveProfileUrl($opportunity, $platform);
+            if ($platform === LinkedinCampaign::PLATFORM_LINKEDIN && (! $profileUrl || ! self::isPersonalLinkedinProfileUrl($profileUrl))) {
+                $summary['skipped_invalid_source']++;
+                $summary['skipped_no_profile']++;
+
+                continue;
+            }
+            if ($platform === LinkedinCampaign::PLATFORM_FACEBOOK && (! $profileUrl || self::isFacebookPageOpportunity($opportunity, $profileUrl))) {
+                $summary['skipped_invalid_source']++;
+                $summary['skipped_no_profile']++;
+
+                continue;
+            }
+
+            $normalizedHandle = $profileUrl
+                ? LinkedinCampaignRecipient::normalizeProfileUrl($platform, $profileUrl)
+                : null;
+
+            if (! $profileUrl || ! $normalizedHandle) {
+                $summary['skipped_invalid_source']++;
+                $summary['skipped_no_profile']++;
+
+                continue;
+            }
+
+            if (isset($seenInBatch[$normalizedHandle]) || isset($recentlyContactedHandles[$normalizedHandle])) {
+                $summary['skipped_dedupe']++;
+                $summary['skipped_duplicate']++;
+                $this->logDuplicateAuthorNote($campaign, $platform, $normalizedHandle, $opportunity);
+
+                continue;
+            }
+
+            $lead = $this->resolveOrCreateLead($opportunity, $campaign, $platform, $profileUrl, $normalizedHandle);
+            if ($lead->isChannelBlocked($platform)) {
+                $summary['skipped_blocked']++;
+
+                continue;
+            }
+
+            $enrollResult = $outreach->enrollLeads($campaign, collect([$lead]));
+            if ($enrollResult['enrolled'] === 0 || empty($enrollResult['recipients'])) {
+                if (($enrollResult['skipped_blocked'] ?? 0) > 0) {
+                    $summary['skipped_blocked']++;
+                } else {
+                    $summary['skipped_dedupe']++;
+                    $summary['skipped_duplicate']++;
+                    $this->logDuplicateAuthorNote($campaign, $platform, $normalizedHandle, $opportunity);
+                }
+
+                continue;
+            }
+
+            /** @var LinkedinCampaignRecipient $recipient */
+            $recipient = $enrollResult['recipients'][0];
+            $meta = is_array($recipient->metadata) ? $recipient->metadata : [];
+
+            $commentDraft = $this->sanitizeCommentDraft((string) ($opportunity->ai_draft ?? ''), $platform);
+            $dmDraft = trim((string) ($opportunity->dm_draft ?? ''));
+            $connectNote = $platform === LinkedinCampaign::PLATFORM_LINKEDIN
+                ? $this->buildLinkedinConnectNote($opportunity, $search)
+                : null;
+
+            $oppMeta = is_array($opportunity->metadata) ? $opportunity->metadata : [];
+            $instagramMeta = [];
+            $effectivePostUrl = $sourceUrl;
+
+            if ($platform === LinkedinCampaign::PLATFORM_INSTAGRAM) {
+                $parentPostUrl = trim((string) ($oppMeta['parent_post_url'] ?? ''));
+                $isCommenterOpportunity = $parentPostUrl !== '' || str_contains($sourceUrl, '#comment-');
+                $cleanPostUrl = $parentPostUrl !== ''
+                    ? $parentPostUrl
+                    : preg_replace('/#.*$/', '', $sourceUrl);
+                $effectivePostUrl = trim((string) ($cleanPostUrl ?: $sourceUrl));
+
+                $instagramMeta = array_filter([
+                    'pre_dm_warmup' => false,
+                    'comment_mode' => $isCommenterOpportunity ? 'reply_to_comment' : 'post_comment',
+                    'reply_post_url' => $isCommenterOpportunity && $effectivePostUrl !== '' ? $effectivePostUrl : null,
+                    'reply_target_handle' => $isCommenterOpportunity ? $normalizedHandle : null,
+                    'opportunity_comment_id' => $oppMeta['comment_id'] ?? null,
+                    'opportunity_comment_text' => isset($oppMeta['comment_text']) ? mb_substr(trim((string) $oppMeta['comment_text']), 0, 500) : null,
+                    'parent_post_author' => $oppMeta['parent_post_author'] ?? null,
+                ], static fn ($value) => $value !== null);
+
+                if ($dmDraft === '') {
+                    $dmDraft = $this->buildInstagramPostContextDm($opportunity, $search, $isCommenterOpportunity, $oppMeta);
+                }
+            } elseif ($platform === LinkedinCampaign::PLATFORM_FACEBOOK) {
+                $isGroupPost = self::isFacebookGroupUrl($sourceUrl);
+                $instagramMeta = array_filter([
+                    'pre_dm_warmup' => false,
+                    'fb_is_group_post' => $isGroupPost,
+                    'fb_group_url' => $isGroupPost ? self::extractFacebookGroupUrl($sourceUrl) : null,
+                    'fb_needs_profile_resolution' => self::isFacebookGroupUserUrl($profileUrl),
+                ], static fn ($value) => $value !== null);
+
+                if ($dmDraft === '') {
+                    $dmDraft = $this->buildFacebookPostContextDm($opportunity, $search);
+                }
+            }
+
+            $meta = array_merge($meta, array_filter([
+                'source' => 'opportunity',
+                'opportunity_id' => $opportunity->id,
+                'opportunity_search_id' => $search->id,
+                'discovered_post_url' => $sourceUrl !== '' ? $sourceUrl : null,
+                'latest_post_url' => $effectivePostUrl !== '' ? $effectivePostUrl : null,
+                'opportunity_snippet' => mb_substr(trim((string) $opportunity->snippet), 0, 500),
+                'opportunity_intent_score' => (int) $opportunity->intent_score,
+                'opportunity_posted_at' => $postedAt?->toIso8601String(),
+                'comment_draft' => $commentDraft !== '' ? $commentDraft : null,
+                'dm_draft' => $dmDraft !== '' ? $dmDraft : null,
+                'connect_note' => $connectNote,
+            ], static fn ($value) => $value !== null), $instagramMeta);
+
+            $recipient->update([
+                'metadata' => $meta,
+                'next_action_at' => $timestamp,
+            ]);
+
+            $oppUpdates = [
+                'lead_id' => $opportunity->lead_id ?: $lead->id,
+                'opportunity_search_id' => $opportunity->opportunity_search_id ?: $search->id,
+            ];
+            if ($opportunity->status === Opportunity::STATUS_NEW) {
+                $oppUpdates['status'] = Opportunity::STATUS_PROMOTED;
+            }
+            $opportunity->update($oppUpdates);
+
+            $seenInBatch[$normalizedHandle] = true;
+            $recentlyContactedHandles[$normalizedHandle] = true;
+            $summary['enrolled']++;
+            $summary['recipients'][] = $recipient;
+        }
+
+        $search->update([
+            'last_run_at' => $timestamp,
+            'last_discovered_count' => $items->count(),
+            'last_enrolled_count' => $summary['enrolled'],
+        ]);
+
+        return $summary;
+    }
+
+    /**
+     * Alias for enrollOpportunitiesForSearch().
+     *
+     * @param  Collection<int, Opportunity>|array<int, Opportunity>  $opportunities
+     * @return array<string, mixed>
+     */
+    public function enrollFromSearch(
+        OpportunitySearch $search,
+        Collection|array $opportunities,
+        ?CarbonInterface $now = null
+    ): array {
+        return $this->enrollOpportunitiesForSearch($search, $opportunities, $now);
+    }
+
+    public static function isValidXStatusUrl(string $url): bool
+    {
+        return preg_match('#^https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/([a-z0-9_]{1,15})/status/(\d+)#i', trim($url)) === 1;
+    }
+
+    public static function isPersonalLinkedinProfileUrl(string $url): bool
+    {
+        return preg_match('~^https?://(?:www\.)?linkedin\.com/in/[^/?#]+~i', trim($url)) === 1;
+    }
+
+    public static function isValidInstagramPostUrl(string $url): bool
+    {
+        return preg_match('~^https?://(?:www\.|m\.|mbasic\.)?instagram\.com/(?:p|reel|reels|tv)/[^/?#]+~i', trim($url)) === 1;
+    }
+
+    public static function isValidFacebookPostUrl(string $url): bool
+    {
+        $trimmed = trim($url);
+        if ($trimmed === '') {
+            return false;
+        }
+
+        return preg_match(
+            '~^https?://(?:www\.|m\.|mbasic\.|web\.)?(?:facebook\.com|fb\.com|fb\.watch)/(?:groups/[^/?#]+/(?:posts|permalink)/\d+|permalink\.php|story\.php|[^/?#]+/(?:posts|videos|photos)/|reel/|share/p/|watch/?\?v=)~i',
+            $trimmed
+        ) === 1;
+    }
+
+    public static function isFacebookGroupUrl(string $url): bool
+    {
+        return preg_match('~facebook\.com/groups/[^/?#]+~i', trim($url)) === 1;
+    }
+
+    public static function extractFacebookGroupUrl(string $url): ?string
+    {
+        if (preg_match('~^https?://(?:www\.|m\.|mbasic\.|web\.)?facebook\.com/groups/([^/?#]+)~i', trim($url), $m) === 1) {
+            return 'https://www.facebook.com/groups/'.$m[1].'/';
+        }
+
+        return null;
+    }
+
+    public static function isFacebookGroupUserUrl(string $url): bool
+    {
+        return preg_match('~facebook\.com/groups/[^/?#]+/user/\d+~i', trim($url)) === 1;
+    }
+
+    /**
+     * Exclude known Facebook Business/Brand Pages so DM-oriented Opportunity Campaigns
+     * prioritize personal profiles (including group-scoped personal authors).
+     */
+    public static function isFacebookPageOpportunity(Opportunity $opportunity, string $profileUrl): bool
+    {
+        $oppMeta = is_array($opportunity->metadata) ? $opportunity->metadata : [];
+        if (($oppMeta['is_page'] ?? false) === true) {
+            return true;
+        }
+        $authorType = strtolower(trim((string) ($oppMeta['author_type'] ?? '')));
+        if (in_array($authorType, ['page', 'business_page', 'brand_page'], true)) {
+            return true;
+        }
+
+        $lowerUrl = strtolower(trim($profileUrl));
+        if (preg_match('~facebook\.com/(?:pages|pg|business|brand)/~i', $lowerUrl) === 1) {
+            return true;
+        }
+
+        return false;
+    }
+
+    protected function buildFacebookPostContextDm(
+        Opportunity $opportunity,
+        OpportunitySearch $search
+    ): string {
+        $authorName = trim((string) ($opportunity->author_name ?? ''));
+        $firstName = trim((string) (preg_split('/\s+/', ltrim($authorName, '@'), 2)[0] ?? 'there')) ?: 'there';
+        $topic = trim((string) ($opportunity->title ?: $opportunity->matched_keyword ?: $search->query ?: 'that post'));
+        $topic = Str::limit(preg_replace('/\s+/', ' ', $topic) ?? $topic, 80, '...');
+        $customTail = trim((string) ($search->connect_note_template ?? ''));
+
+        $opener = "Hey {$firstName}, just commented on your post about {$topic}";
+        $tail = $customTail !== ''
+            ? $customTail
+            : 'happy to share a few notes here if helpful.';
+
+        return trim($opener.' — '.$tail);
+    }
+
+    /**
+     * Build a personalized post/comment-context Instagram DM for Type A (commenter) or Type B (post author).
+     *
+     * @param  array<string, mixed>  $oppMeta
+     */
+    protected function buildInstagramPostContextDm(
+        Opportunity $opportunity,
+        OpportunitySearch $search,
+        bool $isCommenterOpportunity,
+        array $oppMeta = []
+    ): string {
+        $authorName = trim((string) ($opportunity->author_name ?? ''));
+        $firstName = trim((string) (preg_split('/\s+/', ltrim($authorName, '@'), 2)[0] ?? 'there')) ?: 'there';
+        $topic = trim((string) ($opportunity->title ?: $opportunity->matched_keyword ?: $search->query ?: 'that post'));
+        $topic = Str::limit(preg_replace('/\s+/', ' ', $topic) ?? $topic, 80, '...');
+        $parentAuthor = ltrim(trim((string) ($oppMeta['parent_post_author'] ?? '')), '@');
+        $customTail = trim((string) ($search->connect_note_template ?? ''));
+
+        if ($isCommenterOpportunity) {
+            $opener = $parentAuthor !== ''
+                ? "Hey {$firstName}, saw your comment on @{$parentAuthor}'s post and dropped a quick reply"
+                : "Hey {$firstName}, saw your comment about {$topic} and dropped a quick reply";
+        } else {
+            $opener = "Hey {$firstName}, just commented on your post about {$topic}";
+        }
+
+        $tail = $customTail !== ''
+            ? $customTail
+            : 'happy to share a few notes here if helpful.';
+
+        return trim($opener.' — '.$tail);
+    }
+
+    public static function sanitizeXReplyCopy(string $text): string
+    {
+        $stripped = (string) preg_replace('#https?://\S+#i', '', $text);
+        $stripped = trim((string) preg_replace('/\s+/', ' ', $stripped));
+
+        if (mb_strlen($stripped, 'UTF-8') > self::X_MAX_REPLY_CHARS) {
+            return rtrim(mb_substr($stripped, 0, self::X_MAX_REPLY_CHARS - 1, 'UTF-8')).'…';
+        }
+
+        return $stripped;
+    }
+
+    protected function buildLinkedinConnectNote(Opportunity $opportunity, OpportunitySearch $search): string
+    {
+        $authorName = trim((string) ($opportunity->author_name ?? ''));
+        $firstName = trim((string) (preg_split('/\s+/', ltrim($authorName, '@'), 2)[0] ?? 'there')) ?: 'there';
+        $topic = trim((string) ($opportunity->title ?: $opportunity->matched_keyword ?: $search->query ?: 'your post'));
+        $topic = Str::limit(preg_replace('/\s+/', ' ', $topic) ?? $topic, 90, '...');
+        $customTail = trim((string) ($search->connect_note_template ?? ''));
+
+        $note = "Hi {$firstName}, just commented on your post about {$topic}";
+        if ($customTail !== '') {
+            $note .= ' — '.$customTail;
+        } else {
+            $note .= ' — would love to connect.';
+        }
+
+        if (mb_strlen($note, 'UTF-8') > self::LINKEDIN_CONNECT_NOTE_MAX_CHARS) {
+            return rtrim(mb_substr($note, 0, self::LINKEDIN_CONNECT_NOTE_MAX_CHARS - 1, 'UTF-8')).'…';
+        }
+
+        return $note;
+    }
+
+    protected function logDuplicateAuthorNote(
+        LinkedinCampaign $campaign,
+        string $platform,
+        string $normalizedHandle,
+        Opportunity $opportunity
+    ): void {
+        try {
+            $existingRecipient = LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->where('platform', $platform)
+                ->where('normalized_handle', $normalizedHandle)
+                ->whereNotNull('lead_id')
+                ->latest('id')
+                ->first();
+
+            $lead = $existingRecipient?->lead_id
+                ? Lead::withoutGlobalScope(BelongsToTeamsScope::class)->find($existingRecipient->lead_id)
+                : null;
+
+            if (! $lead || ! method_exists($lead, 'notes')) {
+                return;
+            }
+
+            $lead->notes()->create([
+                'content' => "[{$campaign->name}] New high-intent {$platform} post detected (already enrolled; skipped duplicate): {$opportunity->source_url}",
+            ]);
+        } catch (\Throwable) {
+            // Non-fatal if notes relation/table is unavailable in minimal test schemas.
+        }
+    }
+
+    protected function sanitizeCommentDraft(string $draft, string $platform): string
+    {
+        $trimmed = trim($draft);
+        if ($trimmed === '') {
+            return '';
+        }
+
+        return $platform === LinkedinCampaign::PLATFORM_X
+            ? self::sanitizeXReplyCopy($trimmed)
+            : $trimmed;
+    }
+
+    /**
+     * @return array<string, true>
+     */
+    protected function loadRecentContactedHandles(?int $teamId, string $platform, int $dedupeDays, Carbon $now): array
+    {
+        if ($dedupeDays <= 0) {
+            return [];
+        }
+
+        $cutoff = $now->copy()->subDays($dedupeDays);
+
+        $rows = LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->when(
+                $teamId !== null,
+                fn ($q) => $q->where('team_id', $teamId),
+                fn ($q) => $q->whereNull('team_id')
+            )
+            ->where('platform', $platform)
+            ->where('created_at', '>=', $cutoff)
+            ->whereNotNull('normalized_handle')
+            ->pluck('normalized_handle');
+
+        $handles = [];
+        foreach ($rows as $handle) {
+            $normalized = strtolower(trim((string) $handle));
+            if ($normalized !== '') {
+                $handles[$normalized] = true;
+            }
+        }
+
+        return $handles;
+    }
+
+    protected function resolveProfileUrl(Opportunity $opportunity, string $platform): ?string
+    {
+        $authorUrl = trim((string) ($opportunity->author_url ?? ''));
+        if ($authorUrl !== '') {
+            return $authorUrl;
+        }
+
+        $handle = ltrim(trim((string) ($opportunity->author_handle ?? '')), '@/');
+        if ($platform === LinkedinCampaign::PLATFORM_X) {
+            if ($handle === '' && preg_match('#^https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/([a-z0-9_]{1,15})/status/#i', (string) $opportunity->source_url, $m) === 1) {
+                $handle = $m[1];
+            }
+
+            return $handle !== '' ? 'https://x.com/'.$handle : null;
+        }
+
+        if ($platform === LinkedinCampaign::PLATFORM_LINKEDIN && $handle !== '') {
+            return 'https://www.linkedin.com/in/'.$handle;
+        }
+
+        if ($platform === LinkedinCampaign::PLATFORM_INSTAGRAM && $handle !== '') {
+            $cleanHandle = strtolower(trim($handle, '@/'));
+            if ($cleanHandle !== '' && preg_match('/^[a-z0-9._]{1,30}$/', $cleanHandle) === 1) {
+                return 'https://www.instagram.com/'.$cleanHandle.'/';
+            }
+        }
+
+        if ($platform === LinkedinCampaign::PLATFORM_FACEBOOK && $handle !== '') {
+            $cleanHandle = trim($handle, '@/');
+            if ($cleanHandle !== '') {
+                if (ctype_digit($cleanHandle)) {
+                    return 'https://www.facebook.com/profile.php?id='.$cleanHandle;
+                }
+                if (preg_match('/^[a-zA-Z0-9._-]{3,80}$/', $cleanHandle) === 1) {
+                    return 'https://www.facebook.com/'.$cleanHandle;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    protected function resolveOrCreateLead(
+        Opportunity $opportunity,
+        LinkedinCampaign $campaign,
+        string $platform,
+        string $profileUrl,
+        string $normalizedHandle
+    ): Lead {
+        if ($opportunity->lead_id) {
+            $existingLead = Lead::withoutGlobalScope(BelongsToTeamsScope::class)->find($opportunity->lead_id);
+            if ($existingLead) {
+                $this->backfillLeadProfile($existingLead, $platform, $profileUrl, $normalizedHandle);
+
+                return $existingLead;
+            }
+        }
+
+        $authorName = trim((string) ($opportunity->author_name ?: ('@'.$normalizedHandle)));
+        $parts = preg_split('/\s+/', ltrim($authorName, '@'), 2) ?: [$normalizedHandle];
+        $firstName = trim((string) ($parts[0] ?? $normalizedHandle)) ?: $normalizedHandle;
+        $lastName = trim((string) ($parts[1] ?? ''));
+
+        $personAttrs = [
+            'external_id' => (string) Uuid::uuid4(),
+            'team_id' => $campaign->team_id,
+            'first_name' => Str::limit($firstName, 120, ''),
+            'last_name' => $lastName !== '' ? Str::limit($lastName, 120, '') : null,
+        ];
+
+        $personTable = (new Person)->getTable();
+        if ($platform === LinkedinCampaign::PLATFORM_X && Schema::hasColumn($personTable, 'x_handle')) {
+            $personAttrs['x_handle'] = $normalizedHandle;
+        }
+        if ($platform === LinkedinCampaign::PLATFORM_LINKEDIN && Schema::hasColumn($personTable, 'linkedin')) {
+            $personAttrs['linkedin'] = $profileUrl;
+        }
+        if ($platform === LinkedinCampaign::PLATFORM_INSTAGRAM && Schema::hasColumn($personTable, 'instagram')) {
+            $personAttrs['instagram'] = $profileUrl;
+        }
+        if ($platform === LinkedinCampaign::PLATFORM_FACEBOOK && Schema::hasColumn($personTable, 'facebook')) {
+            $personAttrs['facebook'] = $profileUrl;
+        }
+
+        $person = Person::create($personAttrs);
+
+        $leadAttrs = [
+            'external_id' => (string) Uuid::uuid4(),
+            'team_id' => $campaign->team_id,
+            'person_id' => $person->id,
+            'title' => Str::limit($opportunity->title ?: (ucfirst($platform).' Opportunity · '.$authorName), 180, ''),
+            'description' => Str::limit((string) $opportunity->snippet, 500, ''),
+        ];
+
+        $leadTable = (new Lead)->getTable();
+        if ($platform === LinkedinCampaign::PLATFORM_X && Schema::hasColumn($leadTable, 'x_handle')) {
+            $leadAttrs['x_handle'] = $normalizedHandle;
+        }
+        if ($platform === LinkedinCampaign::PLATFORM_LINKEDIN && Schema::hasColumn($leadTable, 'linkedin')) {
+            $leadAttrs['linkedin'] = $profileUrl;
+        }
+        if ($platform === LinkedinCampaign::PLATFORM_INSTAGRAM && Schema::hasColumn($leadTable, 'instagram')) {
+            $leadAttrs['instagram'] = $profileUrl;
+        }
+        if ($platform === LinkedinCampaign::PLATFORM_FACEBOOK && Schema::hasColumn($leadTable, 'facebook')) {
+            $leadAttrs['facebook'] = $profileUrl;
+        }
+
+        return Lead::create($leadAttrs);
+    }
+
+    protected function backfillLeadProfile(Lead $lead, string $platform, string $profileUrl, string $normalizedHandle): void
+    {
+        $leadTable = $lead->getTable();
+        if ($platform === LinkedinCampaign::PLATFORM_X && Schema::hasColumn($leadTable, 'x_handle') && empty($lead->x_handle)) {
+            $lead->forceFill(['x_handle' => $normalizedHandle])->saveQuietly();
+        }
+        if ($platform === LinkedinCampaign::PLATFORM_LINKEDIN && Schema::hasColumn($leadTable, 'linkedin') && empty($lead->linkedin)) {
+            $lead->forceFill(['linkedin' => $profileUrl])->saveQuietly();
+        }
+        if ($platform === LinkedinCampaign::PLATFORM_INSTAGRAM && Schema::hasColumn($leadTable, 'instagram') && empty($lead->instagram)) {
+            $lead->forceFill(['instagram' => $profileUrl])->saveQuietly();
+        }
+        if ($platform === LinkedinCampaign::PLATFORM_FACEBOOK && Schema::hasColumn($leadTable, 'facebook') && empty($lead->facebook)) {
+            $lead->forceFill(['facebook' => $profileUrl])->saveQuietly();
+        }
+    }
+}

@@ -1812,6 +1812,7 @@ class TestSchema
                 $table->unsignedInteger('daily_follow_limit')->default(30);
                 $table->unsignedInteger('daily_like_limit')->default(60);
                 $table->unsignedInteger('daily_comment_limit')->default(15);
+                $table->unsignedInteger('per_subreddit_daily_limit')->nullable()->default(2);
                 $table->unsignedInteger('min_delay_seconds')->default(180);
                 $table->unsignedInteger('max_delay_seconds')->default(420);
                 $table->json('active_days')->nullable();
@@ -2288,8 +2289,10 @@ class TestSchema
                 $table->unsignedBigInteger('team_id')->nullable()->index();
                 $table->unsignedBigInteger('user_id')->nullable()->index();
                 $table->unsignedBigInteger('lead_id')->nullable()->index();
+                $table->unsignedBigInteger('opportunity_search_id')->nullable()->index();
                 $table->string('type', 32)->default('comment_post')->index();
                 $table->string('platform', 32)->default('linkedin')->index();
+                $table->string('subreddit', 120)->nullable()->index();
                 $table->string('source_provider', 32)->default('treg');
                 $table->string('treg_call_id', 128)->nullable();
                 $table->unsignedBigInteger('cost_micro_usd')->default(0);
@@ -2308,9 +2311,15 @@ class TestSchema
                 $table->text('intent_reason')->nullable();
                 $table->text('ai_draft')->nullable();
                 $table->text('dm_draft')->nullable();
+                $table->text('reply_followup_draft')->nullable();
                 $table->string('draft_mode', 32)->default('helpful');
                 $table->string('draft_size', 16)->default('medium');
                 $table->json('draft_history_json')->nullable();
+                $table->json('metadata')->nullable();
+                $table->json('author_enrichment_json')->nullable();
+                $table->timestamp('author_enriched_at')->nullable()->index();
+                $table->timestamp('cross_channel_enrolled_at')->nullable()->index();
+                $table->string('cross_channel_platform', 32)->nullable();
                 $table->string('status', 32)->default('new')->index();
                 $table->string('stage_reason', 64)->nullable()->index();
                 $table->string('stage_note', 500)->nullable();
@@ -2325,12 +2334,47 @@ class TestSchema
                 $table->unsignedInteger('engagement_score')->nullable();
                 $table->timestamp('dead_flagged_at')->nullable()->index();
                 $table->string('dead_reason', 64)->nullable();
+                $table->timestamp('comment_removed_at')->nullable();
+                $table->string('comment_removed_reason', 120)->nullable();
                 $table->string('comment_url', 1000)->nullable();
                 $table->unsignedInteger('comment_reply_count')->default(0);
                 $table->timestamp('last_reply_at')->nullable()->index();
+                $table->timestamp('dm_sent_at')->nullable();
                 $table->string('last_reply_author', 255)->nullable();
                 $table->text('last_reply_snippet')->nullable();
                 $table->timestamp('reply_checked_at')->nullable();
+                $table->timestamps();
+                $table->softDeletes();
+            });
+        }
+
+        if (! Schema::hasTable($prefix.'opportunity_searches')) {
+            Schema::create($prefix.'opportunity_searches', function (Blueprint $table) {
+                $table->bigIncrements('id');
+                $table->string('external_id')->unique();
+                $table->unsignedBigInteger('team_id')->nullable()->index();
+                $table->unsignedBigInteger('user_created_id')->nullable()->index();
+                $table->string('name', 160);
+                $table->string('query', 255);
+                $table->string('platform', 32)->default('linkedin')->index();
+                $table->json('target_subreddits')->nullable();
+                $table->json('excluded_subreddits')->nullable();
+                $table->json('target_handles')->nullable();
+                $table->unsignedTinyInteger('min_intent_score')->default(75);
+                $table->unsignedSmallInteger('max_post_age_days')->default(7);
+                $table->unsignedSmallInteger('max_post_age_hours')->nullable();
+                $table->unsignedInteger('max_comment_count')->nullable();
+                $table->string('schedule', 24)->default('manual')->index();
+                $table->boolean('is_active')->default(true)->index();
+                $table->unsignedBigInteger('linkedin_campaign_id')->nullable()->index();
+                $table->string('connect_note_template', 300)->nullable();
+                $table->string('hn_trigger_mode', 24)->default('after_comment');
+                $table->json('hn_types')->nullable();
+                $table->json('target_campaign_ids')->nullable();
+                $table->json('channel_priority')->nullable();
+                $table->timestamp('last_run_at')->nullable()->index();
+                $table->unsignedInteger('last_discovered_count')->default(0);
+                $table->unsignedInteger('last_enrolled_count')->default(0);
                 $table->timestamps();
                 $table->softDeletes();
             });

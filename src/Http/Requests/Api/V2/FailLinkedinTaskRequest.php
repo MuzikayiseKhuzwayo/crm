@@ -25,6 +25,11 @@ class FailLinkedinTaskRequest extends FormRequest
         'account_suspended',
         'auth_expired',
         'level_locked',
+        'group_join_pending',
+        'comments_locked',
+        'post_unavailable',
+        'privacy_restricted',
+        'connect_unavailable',
         'transient_dom_error',
     ];
 

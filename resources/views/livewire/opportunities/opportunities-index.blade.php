@@ -20,6 +20,18 @@
             />
             <button
                 type="button"
+                wire:click="$toggle('showSavedSearchesPanel')"
+                aria-expanded="{{ $showSavedSearchesPanel ? 'true' : 'false' }}"
+                class="btn btn-sm {{ $showSavedSearchesPanel ? 'btn-primary' : 'btn-outline' }}"
+            >
+                <x-mary-icon name="o-rocket-launch" class="w-4 h-4" />
+                <span>Saved Searches</span>
+                @if ($savedSearches->isNotEmpty())
+                    <span class="badge badge-xs badge-neutral tabular-nums">{{ $savedSearches->count() }}</span>
+                @endif
+            </button>
+            <button
+                type="button"
                 wire:click="$toggle('showTargetingPanel')"
                 aria-expanded="{{ $showTargetingPanel ? 'true' : 'false' }}"
                 class="btn btn-sm {{ $showTargetingPanel ? 'btn-primary' : 'btn-outline' }}"
@@ -60,6 +72,306 @@
             @endif
         </div>
     </div>
+
+    {{-- Collapsible Saved Opportunity Searches & Campaigns Panel --}}
+    @if ($showSavedSearchesPanel)
+        <div class="rounded-2xl border border-base-content/10 bg-base-100 p-4 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                    <h2 class="text-sm font-semibold text-base-content">Saved Opportunity Searches &amp; LinkedIn Campaigns</h2>
+                    <p class="text-xs text-base-content/60">
+                        Save niche searches and turn any search into a priority LinkedIn campaign (Comment on post → Connect with post-context opener → DM on accept).
+                    </p>
+                </div>
+            </div>
+
+            <form wire:submit="saveOpportunitySearch" class="grid grid-cols-1 md:grid-cols-12 gap-3 rounded-xl border border-base-content/10 bg-base-200/40 p-3">
+                <div class="md:col-span-2">
+                    <label for="saved-search-platform" class="block text-xs font-medium text-base-content mb-1">Platform</label>
+                    <select id="saved-search-platform" wire:model.live="newSearchPlatform" class="select select-bordered select-sm w-full">
+                        <option value="linkedin">LinkedIn</option>
+                        <option value="facebook">Facebook</option>
+                        <option value="instagram">Instagram</option>
+                        <option value="x">X (Twitter)</option>
+                        <option value="reddit">Reddit (HITL)</option>
+                        <option value="hackernews">Hacker News (HITL + Bridge)</option>
+                    </select>
+                </div>
+                <div class="md:col-span-3">
+                    <label for="saved-search-name" class="block text-xs font-medium text-base-content mb-1">Niche Name</label>
+                    <input
+                        id="saved-search-name"
+                        type="text"
+                        wire:model="newSearchName"
+                        placeholder="e.g. Cold Email Deliverability"
+                        class="input input-bordered input-sm w-full"
+                    />
+                </div>
+                <div class="md:col-span-3">
+                    <label for="saved-search-query" class="block text-xs font-medium text-base-content mb-1">Search Query</label>
+                    <input
+                        id="saved-search-query"
+                        type="text"
+                        wire:model="newSearchQuery"
+                        placeholder="cold email deliverability help"
+                        class="input input-bordered input-sm w-full"
+                    />
+                </div>
+                <div class="md:col-span-1">
+                    <label for="saved-search-intent" class="block text-xs font-medium text-base-content mb-1">Intent</label>
+                    <input
+                        id="saved-search-intent"
+                        type="number"
+                        min="0"
+                        max="100"
+                        wire:model="newSearchMinIntent"
+                        class="input input-bordered input-sm w-full tabular-nums"
+                    />
+                </div>
+                <div class="md:col-span-1">
+                    <label for="saved-search-age" class="block text-xs font-medium text-base-content mb-1">Days</label>
+                    <input
+                        id="saved-search-age"
+                        type="number"
+                        min="1"
+                        max="90"
+                        wire:model="newSearchMaxAgeDays"
+                        class="input input-bordered input-sm w-full tabular-nums"
+                    />
+                </div>
+                <div class="md:col-span-2">
+                    <label for="saved-search-schedule" class="block text-xs font-medium text-base-content mb-1">Schedule</label>
+                    <select id="saved-search-schedule" wire:model="newSearchSchedule" class="select select-bordered select-sm w-full">
+                        @foreach ($scheduleOptions as $schedKey => $schedLabel)
+                            <option value="{{ $schedKey }}">{{ $schedLabel }}</option>
+                        @endforeach
+                    </select>
+                </div>
+                @if ($newSearchPlatform === 'reddit')
+                    <div class="md:col-span-4">
+                        <label for="saved-search-target-subs" class="block text-xs font-medium text-base-content mb-1">Target Subreddits (optional CSV)</label>
+                        <input
+                            id="saved-search-target-subs"
+                            type="text"
+                            wire:model="newSearchTargetSubreddits"
+                            placeholder="SaaS, sales, entrepreneur"
+                            class="input input-bordered input-sm w-full"
+                        />
+                    </div>
+                    <div class="md:col-span-3">
+                        <label for="saved-search-excluded-subs" class="block text-xs font-medium text-base-content mb-1">Exclude Subreddits</label>
+                        <input
+                            id="saved-search-excluded-subs"
+                            type="text"
+                            wire:model="newSearchExcludedSubreddits"
+                            placeholder="jobs, forhire"
+                            class="input input-bordered input-sm w-full"
+                        />
+                    </div>
+                    <div class="md:col-span-2">
+                        <label for="saved-search-max-comments" class="block text-xs font-medium text-base-content mb-1">Max Comments</label>
+                        <input
+                            id="saved-search-max-comments"
+                            type="number"
+                            min="1"
+                            max="500"
+                            wire:model="newSearchMaxCommentCount"
+                            class="input input-bordered input-sm w-full tabular-nums"
+                        />
+                    </div>
+                @elseif ($newSearchPlatform === 'instagram')
+                    <div class="md:col-span-4">
+                        <label for="saved-search-target-handles" class="block text-xs font-medium text-base-content mb-1">Target Creator/Competitor Handles (optional)</label>
+                        <input
+                            id="saved-search-target-handles"
+                            type="text"
+                            wire:model="newSearchTargetHandles"
+                            placeholder="@creator1, @competitor2 (falls back to Workspace handles)"
+                            class="input input-bordered input-sm w-full"
+                        />
+                    </div>
+                    <div class="md:col-span-5">
+                        <label for="saved-search-connect-note" class="block text-xs font-medium text-base-content mb-1">
+                            DM Follow-up Context (appended after post/comment opener)
+                        </label>
+                        <input
+                            id="saved-search-connect-note"
+                            type="text"
+                            maxlength="300"
+                            wire:model="newSearchConnectNote"
+                            placeholder="happy to share the exact workflow we use for this."
+                            class="input input-bordered input-sm w-full"
+                        />
+                    </div>
+                @elseif ($newSearchPlatform === 'hackernews')
+                    <div class="md:col-span-3">
+                        <label for="saved-search-hn-trigger" class="block text-xs font-medium text-base-content mb-1">Cross-Channel Enrollment Trigger</label>
+                        <select id="saved-search-hn-trigger" wire:model="newSearchHnTriggerMode" class="select select-bordered select-sm w-full">
+                            @foreach ($hnTriggerModes as $modeKey => $modeLabel)
+                                <option value="{{ $modeKey }}">{{ $modeLabel }}</option>
+                            @endforeach
+                        </select>
+                    </div>
+                    <div class="md:col-span-3">
+                        <span class="block text-xs font-medium text-base-content mb-1">HN Thread Types</span>
+                        <div class="flex flex-wrap gap-2 pt-1">
+                            @foreach ($hnTypeOptions as $typeKey => $typeLabel)
+                                <label class="inline-flex items-center gap-1 text-xs cursor-pointer">
+                                    <input type="checkbox" value="{{ $typeKey }}" wire:model="newSearchHnTypes" class="checkbox checkbox-xs" />
+                                    <span>{{ $typeLabel }}</span>
+                                </label>
+                            @endforeach
+                        </div>
+                    </div>
+                    <div class="md:col-span-3">
+                        <label for="saved-search-connect-note" class="block text-xs font-medium text-base-content mb-1">
+                            Bridge Tail Context (after truthful HN opener)
+                        </label>
+                        <input
+                            id="saved-search-connect-note"
+                            type="text"
+                            maxlength="300"
+                            wire:model="newSearchConnectNote"
+                            placeholder="happy to share the exact setup we used on our side."
+                            class="input input-bordered input-sm w-full"
+                        />
+                    </div>
+                @elseif ($newSearchPlatform === 'facebook')
+                    <div class="md:col-span-9">
+                        <label for="saved-search-connect-note" class="block text-xs font-medium text-base-content mb-1">
+                            Messenger DM Context (appended after automatic post-context opener)
+                        </label>
+                        <input
+                            id="saved-search-connect-note"
+                            type="text"
+                            maxlength="300"
+                            wire:model="newSearchConnectNote"
+                            placeholder="happy to share the exact setup we used on our side."
+                            class="input input-bordered input-sm w-full"
+                        />
+                    </div>
+                @else
+                    <div class="md:col-span-9">
+                        <label for="saved-search-connect-note" class="block text-xs font-medium text-base-content mb-1">
+                            Connection Note Context (appended after the automatic post-context opener)
+                        </label>
+                        <input
+                            id="saved-search-connect-note"
+                            type="text"
+                            maxlength="300"
+                            wire:model="newSearchConnectNote"
+                            placeholder="we built an internal warmup + deliverability stack and would love to compare notes."
+                            class="input input-bordered input-sm w-full"
+                        />
+                    </div>
+                @endif
+                <div class="md:col-span-3 flex items-end">
+                    <button type="submit" class="btn btn-sm btn-primary w-full">
+                        Save Niche Search
+                    </button>
+                </div>
+            </form>
+
+            @if ($savedSearches->isEmpty())
+                <p class="text-xs text-base-content/60">
+                    No saved niche searches yet. Save one above to run on demand or turn into an automated LinkedIn campaign.
+                </p>
+            @else
+                <div class="space-y-2">
+                    @foreach ($savedSearches as $savedSearch)
+                        <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-base-content/10 px-3 py-2.5">
+                            <div class="min-w-0 space-y-0.5">
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <span class="badge badge-xs {{ $savedSearch->isReddit() ? 'badge-warning' : ($savedSearch->isHackerNews() ? 'badge-accent' : 'badge-info') }}">{{ strtoupper($savedSearch->platform) }}</span>
+                                    <span class="text-sm font-semibold text-base-content">{{ $savedSearch->name }}</span>
+                                    <span class="badge badge-xs badge-outline tabular-nums">Intent {{ $savedSearch->min_intent_score }}+</span>
+                                    <span class="badge badge-xs badge-outline tabular-nums">&le; {{ $savedSearch->max_post_age_days }}d</span>
+                                    @if ($savedSearch->isReddit() && $savedSearch->resolvedMaxCommentCount() !== null)
+                                        <span class="badge badge-xs badge-outline tabular-nums">&le; {{ $savedSearch->resolvedMaxCommentCount() }} comments</span>
+                                    @endif
+                                    @if ($savedSearch->isHackerNews())
+                                        <span class="badge badge-xs badge-outline">{{ $hnTriggerModes[$savedSearch->resolvedHnTriggerMode()] ?? $savedSearch->resolvedHnTriggerMode() }}</span>
+                                        <span class="badge badge-xs badge-ghost font-mono">{{ implode(',', $savedSearch->resolvedHnTypes()) }}</span>
+                                    @endif
+                                    <span class="badge badge-xs badge-ghost">{{ $scheduleOptions[$savedSearch->schedule] ?? $savedSearch->schedule }}</span>
+                                    <button
+                                        type="button"
+                                        wire:click="$set('searchFilter', '{{ $searchFilter === (string) $savedSearch->id ? '' : (string) $savedSearch->id }}')"
+                                        class="btn btn-ghost btn-xs"
+                                    >
+                                        {{ $searchFilter === (string) $savedSearch->id ? 'Clear Filter' : 'Filter Feed' }}
+                                    </button>
+                                    @if ($savedSearch->campaign)
+                                        <span class="badge badge-xs badge-success badge-soft">
+                                            Campaign: {{ $savedSearch->campaign->name }}
+                                        </span>
+                                    @endif
+                                </div>
+                                <p class="text-xs text-base-content/60 truncate">
+                                    Query: <span class="font-mono">{{ $savedSearch->query }}</span>
+                                    @if ($savedSearch->last_run_at)
+                                        · Last run {{ $savedSearch->last_run_at->diffForHumans() }}
+                                        (<span class="tabular-nums">{{ $savedSearch->last_discovered_count }} found, {{ $savedSearch->last_enrolled_count }} enrolled</span>)
+                                    @endif
+                                </p>
+                                @if ($savedSearch->isHackerNews() && $savedSearch->isLinkedToCampaign())
+                                    @php $hnTargets = $savedSearch->resolvedTargetCampaignIds(); @endphp
+                                    <div class="flex flex-wrap items-center gap-2 pt-1.5 text-xs">
+                                        <span class="text-base-content/60 font-medium">Waterfall:</span>
+                                        @foreach (['email' => '1. Email', 'linkedin' => '2. LinkedIn', 'x' => '3. X'] as $chKey => $chLabel)
+                                            <label class="inline-flex items-center gap-1">
+                                                <span class="text-base-content/70">{{ $chLabel }}</span>
+                                                <select
+                                                    aria-label="{{ $chLabel }} fallback campaign for {{ $savedSearch->name }}"
+                                                    wire:change="bindHnFallbackCampaign({{ $savedSearch->id }}, '{{ $chKey }}', $event.target.value)"
+                                                    class="select select-bordered select-xs"
+                                                >
+                                                    <option value="">None</option>
+                                                    @foreach ($fallbackCampaignOptions[$chKey] ?? [] as $opt)
+                                                        <option value="{{ $opt['id'] }}" @selected(($hnTargets[$chKey] ?? null) === $opt['id'])>{{ $opt['name'] }}</option>
+                                                    @endforeach
+                                                </select>
+                                            </label>
+                                        @endforeach
+                                    </div>
+                                @endif
+                            </div>
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <button
+                                    type="button"
+                                    wire:click="runSavedSearch({{ $savedSearch->id }})"
+                                    wire:loading.attr="disabled"
+                                    aria-label="Run saved search {{ $savedSearch->name }}"
+                                    class="btn btn-xs btn-outline"
+                                >
+                                    Run Now
+                                </button>
+                                @if (! $savedSearch->campaign)
+                                    <button
+                                        type="button"
+                                        wire:click="turnSearchIntoCampaign({{ $savedSearch->id }})"
+                                        wire:loading.attr="disabled"
+                                        aria-label="Turn {{ $savedSearch->name }} into LinkedIn campaign"
+                                        class="btn btn-xs btn-primary"
+                                    >
+                                        Turn into Campaign
+                                    </button>
+                                @endif
+                                <button
+                                    type="button"
+                                    wire:click="deleteSavedSearch({{ $savedSearch->id }})"
+                                    aria-label="Delete saved search {{ $savedSearch->name }}"
+                                    class="btn btn-xs btn-ghost text-error"
+                                >
+                                    Delete
+                                </button>
+                            </div>
+                        </div>
+                    @endforeach
+                </div>
+            @endif
+        </div>
+    @endif
 
     {{-- Collapsible Workspace Targeting & Platform Weights Panel --}}
     @if ($showTargetingPanel)
@@ -199,6 +511,13 @@
                 spinner="discover"
                 :disabled="! $discoveryUsage['allowed']"
             />
+            <button
+                type="button"
+                wire:click="openSaveCurrentSearch"
+                class="btn btn-outline"
+            >
+                Save Search
+            </button>
         </div>
 
         @if ($discoveryUsage['limit'] !== null)
@@ -575,6 +894,26 @@
                                 @if ($opp->comment_reply_count > 0)
                                     <span class="badge badge-success badge-sm font-medium tabular-nums">
                                         {{ $opp->comment_reply_count }} {{ \Illuminate\Support\Str::plural('Reply', $opp->comment_reply_count) }} Received
+                                    </span>
+                                @endif
+                                @if ($opp->platform === 'hackernews' && is_array($opp->author_enrichment_json))
+                                    @php $hnEnrich = $opp->author_enrichment_json; @endphp
+                                    @if (! empty($hnEnrich['email']))
+                                        <span class="badge badge-success badge-outline badge-sm font-mono" title="{{ $hnEnrich['email'] }}">Email</span>
+                                    @endif
+                                    @if (! empty($hnEnrich['linkedin_url']))
+                                        <span class="badge badge-info badge-outline badge-sm font-mono" title="{{ $hnEnrich['linkedin_url'] }}">LI</span>
+                                    @endif
+                                    @if (! empty($hnEnrich['x_url']))
+                                        <span class="badge badge-neutral badge-outline badge-sm font-mono" title="{{ $hnEnrich['x_url'] }}">X</span>
+                                    @endif
+                                    @if (! empty($hnEnrich['github_url']))
+                                        <span class="badge badge-ghost badge-sm font-mono" title="{{ $hnEnrich['github_url'] }}">GH</span>
+                                    @endif
+                                @endif
+                                @if ($opp->cross_channel_enrolled_at && $opp->cross_channel_platform)
+                                    <span class="badge badge-primary badge-soft badge-sm font-medium">
+                                        Enrolled · {{ strtoupper($opp->cross_channel_platform) }}
                                     </span>
                                 @endif
                                 @if ($opp->status === 'dead')
