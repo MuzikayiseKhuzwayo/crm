@@ -12,6 +12,7 @@ use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\InvoiceController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\LeadController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\LinkedinOutreachController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\McpController;
+use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\MeetingPerformanceController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\MonitorController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OrderController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OrganizationController;
@@ -158,6 +159,10 @@ Route::middleware(['auth:sanctum', 'crm-api', 'laravel-crm.api.team'])->group(fu
             ->name('laravel-crm.api.v2.outreach.reply_drafts.index');
         Route::get('outreach/precall-bookings', [PreCallBookingController::class, 'index'])
             ->name('laravel-crm.api.v2.outreach.precall_bookings.index');
+        Route::get('meetings/outcomes', [MeetingPerformanceController::class, 'index'])
+            ->name('laravel-crm.api.v2.meetings.outcomes.index');
+        Route::get('meetings/performance/report', [MeetingPerformanceController::class, 'report'])
+            ->name('laravel-crm.api.v2.meetings.performance.report');
         Route::get('outreach/campaigns', [OutreachIngestController::class, 'listCampaigns'])
             ->name('laravel-crm.api.v2.outreach.campaigns.index');
         Route::get('outreach/campaigns/{campaign}', [OutreachIngestController::class, 'showCampaign'])
@@ -222,6 +227,14 @@ Route::middleware(['auth:sanctum', 'crm-api', 'laravel-crm.api.team'])->group(fu
             ->name('laravel-crm.api.v2.outreach.precall_bookings.reschedule');
         Route::post('outreach/precall-bookings/{booking}/cancel', [PreCallBookingController::class, 'cancel'])
             ->name('laravel-crm.api.v2.outreach.precall_bookings.cancel');
+        Route::post('meetings/prep', [MeetingPerformanceController::class, 'prep'])
+            ->name('laravel-crm.api.v2.meetings.prep');
+        Route::post('meetings/artifacts/{provider}', [MeetingPerformanceController::class, 'ingestArtifact'])
+            ->name('laravel-crm.api.v2.meetings.artifacts.ingest');
+        Route::post('meetings/outcomes/{outcome}/close', [MeetingPerformanceController::class, 'close'])
+            ->name('laravel-crm.api.v2.meetings.outcomes.close');
+        Route::post('meetings/outcomes/{outcome}/audit-lag', [MeetingPerformanceController::class, 'auditLag'])
+            ->name('laravel-crm.api.v2.meetings.outcomes.audit_lag');
         Route::post('outreach/assets/generate', [OutreachAssetController::class, 'generate'])
             ->name('laravel-crm.api.v2.outreach.assets.generate');
         Route::post('outreach/assets/upload', [OutreachAssetController::class, 'upload'])

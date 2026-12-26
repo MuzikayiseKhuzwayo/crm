@@ -88,4 +88,9 @@ class Meeting extends Model
     {
         return $this->morphMany(Contact::class, 'contactable');
     }
+
+    public function outcome()
+    {
+        return $this->hasOne(MeetingOutcome::class, 'meeting_id');
+    }
 }
