@@ -12,6 +12,7 @@ use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\InvoiceController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\LeadController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\LinkedinOutreachController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\McpController;
+use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\MeetingInboundEmailController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\MeetingPerformanceController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\MonitorController;
 use VentureDrake\LaravelCrm\Http\Controllers\Api\V2\OrderController;
@@ -52,6 +53,11 @@ Route::post('internal/whop/provision', [WhopProvisionController::class, 'provisi
 Route::post('internal/whop/resend', [WhopProvisionController::class, 'resend'])
     ->middleware('throttle:10,1')
     ->name('laravel-crm.api.v2.internal.whop.resend');
+
+// Internal Cloudflare Email Worker -> Alchemy universal meeting notes ingestion (HMAC/Bearer guarded)
+Route::post('internal/meetings/inbound-email', [MeetingInboundEmailController::class, 'ingest'])
+    ->middleware('throttle:120,1')
+    ->name('laravel-crm.api.v2.internal.meetings.inbound_email');
 
 // Allow unauthenticated CORS preflight for Chrome extension outreach clients.
 Route::options('linkedin/{any}', fn () => response('', 204))
@@ -163,6 +169,8 @@ Route::middleware(['auth:sanctum', 'crm-api', 'laravel-crm.api.team'])->group(fu
             ->name('laravel-crm.api.v2.meetings.outcomes.index');
         Route::get('meetings/performance/report', [MeetingPerformanceController::class, 'report'])
             ->name('laravel-crm.api.v2.meetings.performance.report');
+        Route::get('meetings/ingest-config', [MeetingPerformanceController::class, 'ingestConfig'])
+            ->name('laravel-crm.api.v2.meetings.ingest_config');
         Route::get('outreach/campaigns', [OutreachIngestController::class, 'listCampaigns'])
             ->name('laravel-crm.api.v2.outreach.campaigns.index');
         Route::get('outreach/campaigns/{campaign}', [OutreachIngestController::class, 'showCampaign'])
@@ -235,6 +243,8 @@ Route::middleware(['auth:sanctum', 'crm-api', 'laravel-crm.api.team'])->group(fu
             ->name('laravel-crm.api.v2.meetings.outcomes.close');
         Route::post('meetings/outcomes/{outcome}/audit-lag', [MeetingPerformanceController::class, 'auditLag'])
             ->name('laravel-crm.api.v2.meetings.outcomes.audit_lag');
+        Route::post('meetings/ingest-config/rotate', [MeetingPerformanceController::class, 'rotateIngestConfig'])
+            ->name('laravel-crm.api.v2.meetings.ingest_config.rotate');
         Route::post('outreach/assets/generate', [OutreachAssetController::class, 'generate'])
             ->name('laravel-crm.api.v2.outreach.assets.generate');
         Route::post('outreach/assets/upload', [OutreachAssetController::class, 'upload'])

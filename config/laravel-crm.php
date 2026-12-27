@@ -583,6 +583,13 @@ return [
         'opportunities_min_intent' => (int) env('LARAVEL_CRM_OPPORTUNITY_DIGEST_MIN_INTENT', 55),
     ],
 
+    'meeting_ingest' => [
+        'secret' => env('LARAVEL_CRM_MEETING_INGEST_SECRET', ''),
+        'domain' => env('LARAVEL_CRM_MEETING_INGEST_DOMAIN', 'ingest.techfusion-alchemy.xyz'),
+        'local_prefix' => env('LARAVEL_CRM_MEETING_INGEST_PREFIX', 'notes'),
+        'hmac_window_seconds' => (int) env('LARAVEL_CRM_MEETING_INGEST_HMAC_WINDOW', 300),
+    ],
+
     'whop' => [
         'provision_secret' => env('LARAVEL_CRM_WHOP_PROVISION_SECRET', ''),
         'checkout_urls' => [

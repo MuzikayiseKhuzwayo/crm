@@ -7,6 +7,8 @@
 @php
     if (request()->routeIs('laravel-crm.integrations.calendar*')) {
         $activeIntegrationTab = 'calendar';
+    } elseif (request()->routeIs('laravel-crm.integrations.meeting-notes*')) {
+        $activeIntegrationTab = 'meeting-notes';
     } elseif (request()->routeIs('laravel-crm.integrations.paypal*')) {
         $activeIntegrationTab = 'paypal';
     } elseif (request()->routeIs('laravel-crm.integrations.sms*') || request()->routeIs('laravel-crm.integrations.clicksend*')) {
@@ -19,6 +21,7 @@
         ['key' => 'xero', 'label' => 'Xero', 'url' => route('laravel-crm.integrations.xero')],
         ['key' => 'paypal', 'label' => 'PayPal', 'url' => route('laravel-crm.integrations.paypal')],
         ['key' => 'calendar', 'label' => 'Calendar', 'url' => route('laravel-crm.integrations.calendar')],
+        ['key' => 'meeting-notes', 'label' => 'Meeting Notes', 'url' => route('laravel-crm.integrations.meeting-notes')],
     ];
 
     if (\VentureDrake\LaravelCrm\Support\Modules::enabled('sms-marketing')) {
