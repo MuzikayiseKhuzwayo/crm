@@ -5,6 +5,7 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\View;
 use VentureDrake\LaravelCrm\Http\Middleware\HasCrmAccess;
 use VentureDrake\LaravelCrm\Livewire\Calendar\CalendarIndex;
+use VentureDrake\LaravelCrm\Livewire\Meetings\MeetingPerformanceIndex;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\Calendar\CalendarConnect;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\PayPal\PayPalConnect;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\Sms\SmsProviderConnect;
@@ -932,6 +933,9 @@ Route::group(['prefix' => 'calls', 'middleware' => 'auth.laravel-crm'], function
 /* Meetings */
 
 Route::group(['prefix' => 'meetings', 'middleware' => 'auth.laravel-crm'], function () {
+    Route::get('performance', MeetingPerformanceIndex::class)
+        ->name('laravel-crm.meetings.performance');
+
     Route::get('', 'VentureDrake\LaravelCrm\Http\Controllers\MeetingController@index')
         ->name('laravel-crm.meetings.index')
         ->middleware(['can:viewAny,VentureDrake\LaravelCrm\Models\Meeting']);

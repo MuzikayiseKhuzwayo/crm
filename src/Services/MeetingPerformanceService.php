@@ -72,6 +72,13 @@ class MeetingPerformanceService
             );
         }
 
+        if ($booking) {
+            return MeetingOutcome::query()->updateOrCreate(
+                ['pre_call_booking_id' => $booking->id],
+                array_merge($attributes, ['user_created_id' => $data['user_id'] ?? null])
+            );
+        }
+
         return MeetingOutcome::query()->create(array_merge($attributes, [
             'user_created_id' => $data['user_id'] ?? null,
         ]));

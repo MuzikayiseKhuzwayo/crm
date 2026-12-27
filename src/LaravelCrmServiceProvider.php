@@ -207,6 +207,7 @@ use VentureDrake\LaravelCrm\Livewire\LinkedinTemplates\LinkedinTemplateIndex;
 use VentureDrake\LaravelCrm\Livewire\Lunches\LunchItem;
 use VentureDrake\LaravelCrm\Livewire\Lunches\LunchRelated;
 use VentureDrake\LaravelCrm\Livewire\Meetings\MeetingItem;
+use VentureDrake\LaravelCrm\Livewire\Meetings\MeetingPerformanceIndex;
 use VentureDrake\LaravelCrm\Livewire\Meetings\MeetingRelated;
 use VentureDrake\LaravelCrm\Livewire\ModelAddresses;
 use VentureDrake\LaravelCrm\Livewire\ModelEmails;
@@ -1212,6 +1213,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
         Livewire::component('crm-clicksend-connect', ClickSendConnect::class);
         Livewire::component('crm-calendar-connect', CalendarConnect::class);
         Livewire::component('crm-calendar-index', CalendarIndex::class);
+        Livewire::component('crm-meeting-performance-index', MeetingPerformanceIndex::class);
         Livewire::component('crm-paypal-connect', PayPalConnect::class);
         Livewire::component('crm-sms-provider-connect', SmsProviderConnect::class);
         Livewire::component('crm-deal-index', DealIndex::class);
