@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\View;
 use VentureDrake\LaravelCrm\Http\Middleware\HasCrmAccess;
 use VentureDrake\LaravelCrm\Livewire\Calendar\CalendarIndex;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\Calendar\CalendarConnect;
+use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\MeetingNotes\MeetingNotesConnect;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\PayPal\PayPalConnect;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\Sms\SmsProviderConnect;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\Xero\XeroConnect;
@@ -1722,6 +1723,10 @@ Route::group(['prefix' => 'integrations', 'middleware' => 'auth.laravel-crm'], f
 
     Route::group(['prefix' => 'calendar'], function () {
         Route::get('', CalendarConnect::class)->name('laravel-crm.integrations.calendar');
+    });
+
+    Route::group(['prefix' => 'meeting-notes'], function () {
+        Route::get('', MeetingNotesConnect::class)->name('laravel-crm.integrations.meeting-notes');
     });
 
     Route::group(['prefix' => 'sms'], function () {

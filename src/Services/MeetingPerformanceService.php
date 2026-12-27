@@ -104,10 +104,15 @@ class MeetingPerformanceService
             $outcome = MeetingOutcome::query()->where('meeting_id', $payload['meeting_id'])->first();
         }
         if (! $outcome && ! empty($canonical['external_doc_id'])) {
-            $outcome = MeetingOutcome::query()
+            $outcomeQuery = MeetingOutcome::withoutGlobalScopes()
                 ->where('source_provider', $provider)
-                ->where('external_doc_id', $canonical['external_doc_id'])
-                ->first();
+                ->where('external_doc_id', $canonical['external_doc_id']);
+
+            if (array_key_exists('team_id', $payload) && $payload['team_id'] !== null) {
+                $outcomeQuery->where('team_id', $payload['team_id']);
+            }
+
+            $outcome = $outcomeQuery->first();
         }
 
         $attendeeCount = (int) ($payload['attendee_count'] ?? max(count($canonical['speakers']), 2));

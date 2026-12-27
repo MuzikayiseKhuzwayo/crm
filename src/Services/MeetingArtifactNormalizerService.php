@@ -24,13 +24,24 @@ class MeetingArtifactNormalizerService
 
         if (! empty($payload['raw_markdown']) || ! empty($payload['raw_transcript'])) {
             $raw = (string) ($payload['raw_markdown'] ?? $payload['raw_transcript']);
+            $detectedProvider = isset($payload['detected_provider']) ? trim((string) $payload['detected_provider']) : null;
 
-            if ($provider === MeetingOutcome::PROVIDER_GOOGLE_MEET_GEMINI) {
+            if ($provider === MeetingOutcome::PROVIDER_GOOGLE_MEET_GEMINI || $detectedProvider === MeetingOutcome::PROVIDER_GOOGLE_MEET_GEMINI) {
                 $canonical = $this->normalizeGoogleMeetGemini($raw, $hostName, $docId);
+                $canonical['source_provider'] = $provider;
+                if ($title && ($canonical['title'] === 'Untitled Meeting' || empty($canonical['title']))) {
+                    $canonical['title'] = $title;
+                }
             } else {
                 $canonical = $this->normalizeGenericTranscript($raw, $provider, $hostName, $title, $docId);
             }
 
+            if ($detectedProvider) {
+                $canonical['detected_provider'] = $detectedProvider;
+            }
+            if (! empty($payload['attendee_emails']) && is_array($payload['attendee_emails'])) {
+                $canonical['attendee_emails'] = array_values(array_unique(array_filter(array_map('strval', $payload['attendee_emails']))));
+            }
             if ($docUrl) {
                 $canonical['external_doc_url'] = $docUrl;
             }

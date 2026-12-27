@@ -6,6 +6,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 use VentureDrake\LaravelCrm\Models\MeetingOutcome;
+use VentureDrake\LaravelCrm\Services\MeetingInboundEmailService;
 use VentureDrake\LaravelCrm\Services\MeetingPerformanceService;
 
 class MeetingPerformanceController extends ApiController
@@ -194,6 +195,38 @@ class MeetingPerformanceController extends ApiController
 
         return response()->json([
             'data' => $updated->toApiArray(),
+        ]);
+    }
+
+    public function ingestConfig(Request $request, MeetingInboundEmailService $inboundEmailService): JsonResponse
+    {
+        $teamId = $this->resolveTeamId($request);
+        $config = $inboundEmailService->getOrCreateTeamConfig($teamId);
+
+        return response()->json([
+            'data' => [
+                'ingest_email' => $config['ingest_email'],
+                'domain' => $config['domain'],
+                'local_prefix' => $config['local_prefix'],
+                'rotated_at' => $config['rotated_at'],
+                'setup_guides' => $config['setup_guides'],
+            ],
+        ]);
+    }
+
+    public function rotateIngestConfig(Request $request, MeetingInboundEmailService $inboundEmailService): JsonResponse
+    {
+        $teamId = $this->resolveTeamId($request);
+        $config = $inboundEmailService->rotateTeamToken($teamId);
+
+        return response()->json([
+            'data' => [
+                'ingest_email' => $config['ingest_email'],
+                'domain' => $config['domain'],
+                'local_prefix' => $config['local_prefix'],
+                'rotated_at' => $config['rotated_at'],
+                'setup_guides' => $config['setup_guides'],
+            ],
         ]);
     }
 

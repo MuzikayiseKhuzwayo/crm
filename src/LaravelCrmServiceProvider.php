@@ -285,6 +285,7 @@ use VentureDrake\LaravelCrm\Livewire\Settings\Features\FeatureStatusCreate;
 use VentureDrake\LaravelCrm\Livewire\Settings\Features\FeatureStatusEdit;
 use VentureDrake\LaravelCrm\Livewire\Settings\Features\FeatureStatusIndex;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\Calendar\CalendarConnect;
+use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\MeetingNotes\MeetingNotesConnect;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\ClickSend\ClickSendConnect;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\PayPal\PayPalConnect;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\Sms\SmsProviderConnect;
@@ -1211,6 +1212,7 @@ class LaravelCrmServiceProvider extends ServiceProvider
         Livewire::component('crm-outreach-brand-voice-manager', OutreachBrandVoiceManager::class);
         Livewire::component('crm-clicksend-connect', ClickSendConnect::class);
         Livewire::component('crm-calendar-connect', CalendarConnect::class);
+        Livewire::component('crm-meeting-notes-connect', MeetingNotesConnect::class);
         Livewire::component('crm-calendar-index', CalendarIndex::class);
         Livewire::component('crm-paypal-connect', PayPalConnect::class);
         Livewire::component('crm-sms-provider-connect', SmsProviderConnect::class);
