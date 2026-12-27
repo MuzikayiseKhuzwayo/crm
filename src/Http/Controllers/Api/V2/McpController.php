@@ -10,6 +10,8 @@ use VentureDrake\LaravelCrm\Http\Requests\Api\V2\IngestOutreachLeadsRequest;
 use VentureDrake\LaravelCrm\Http\Requests\Api\V2\ResetOutreachCampaignRequest;
 use VentureDrake\LaravelCrm\Http\Requests\Api\V2\SetupOutreachCampaignRequest;
 use VentureDrake\LaravelCrm\Http\Requests\Api\V2\UpdateOutreachCampaignRequest;
+use VentureDrake\LaravelCrm\Models\MeetingOutcome;
+use VentureDrake\LaravelCrm\Services\MeetingPerformanceService;
 use VentureDrake\LaravelCrm\Support\ApiKeyScopes;
 
 class McpController extends ApiController
@@ -22,7 +24,7 @@ class McpController extends ApiController
 
         return response()->json([
             'server' => 'alchemy-crm',
-            'version' => '1.3.0',
+            'version' => '1.4.0',
             'protocolVersion' => self::PROTOCOL_VERSION,
             'transport' => 'streamable-http-jsonrpc',
             'endpoint' => $request->url(),
@@ -48,7 +50,7 @@ class McpController extends ApiController
                 ],
                 'serverInfo' => [
                     'name' => 'alchemy-crm',
-                    'version' => '1.3.0',
+                    'version' => '1.4.0',
                 ],
             ]);
         }
@@ -267,6 +269,116 @@ class McpController extends ApiController
                     ],
                 ],
             ],
+            [
+                'scope' => ApiKeyScopes::OUTREACH_READ,
+                'name' => 'alchemy_list_meeting_outcomes',
+                'description' => 'List meeting outcomes for the workspace with optional mode, series_key, attendance_status, lag_status, or pending_lag filters.',
+                'inputSchema' => [
+                    'type' => 'object',
+                    'properties' => [
+                        'mode' => ['type' => 'string', 'enum' => MeetingOutcome::MODES],
+                        'series_key' => ['type' => 'string'],
+                        'attendance_status' => ['type' => 'string', 'enum' => MeetingOutcome::ATTENDANCE_STATUSES],
+                        'lag_status' => ['type' => 'string', 'enum' => MeetingOutcome::LAG_STATUSES],
+                        'pending_lag' => ['type' => 'boolean'],
+                        'min_days' => ['type' => 'integer', 'minimum' => 0],
+                        'limit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 100],
+                    ],
+                ],
+            ],
+            [
+                'scope' => ApiKeyScopes::OUTREACH_READ,
+                'name' => 'alchemy_meeting_report',
+                'description' => 'Fetch the weekly meeting performance report (show rate, verified HIT rate, FALSE HIT rate, host scorecards, top defects, and hard triggers).',
+                'inputSchema' => [
+                    'type' => 'object',
+                    'properties' => [
+                        'days' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 365],
+                    ],
+                ],
+            ],
+            [
+                'scope' => ApiKeyScopes::OUTREACH_DRAFT,
+                'name' => 'alchemy_meeting_prep',
+                'description' => 'Lock a binary success_criterion before a call and generate a structured pre-meeting prep brief (C.L.O.S.E.R. checklist or internal ops gates).',
+                'inputSchema' => [
+                    'type' => 'object',
+                    'required' => ['success_criterion'],
+                    'properties' => [
+                        'success_criterion' => ['type' => 'string'],
+                        'mode' => ['type' => 'string', 'enum' => MeetingOutcome::MODES],
+                        'series_key' => ['type' => 'string'],
+                        'decision_topic_key' => ['type' => 'string'],
+                        'title' => ['type' => 'string'],
+                        'meeting_at' => ['type' => 'string'],
+                        'prospect_context' => ['type' => 'string'],
+                        'lead_id' => ['type' => 'integer'],
+                        'deal_id' => ['type' => 'integer'],
+                        'pre_call_booking_id' => ['type' => 'integer'],
+                        'meeting_id' => ['type' => 'integer'],
+                    ],
+                ],
+            ],
+            [
+                'scope' => ApiKeyScopes::OUTREACH_DRAFT,
+                'name' => 'alchemy_ingest_meeting_artifact',
+                'description' => 'Ingest a post-meeting transcript or notes from any provider (google_meet_gemini, fireflies, fathom, otter, granola, read_ai, zoom, teams, email_forward, manual), compute talk-share/diagnostics, and optionally spawn CRM tasks.',
+                'inputSchema' => [
+                    'type' => 'object',
+                    'required' => ['provider'],
+                    'properties' => [
+                        'provider' => ['type' => 'string', 'enum' => MeetingOutcome::PROVIDERS],
+                        'raw_markdown' => ['type' => 'string'],
+                        'raw_transcript' => ['type' => 'string'],
+                        'summary' => ['type' => 'string'],
+                        'decisions' => ['type' => 'array', 'items' => ['type' => 'string']],
+                        'actions' => ['type' => 'array', 'items' => ['type' => 'object']],
+                        'utterances' => ['type' => 'array', 'items' => ['type' => 'object']],
+                        'host_name' => ['type' => 'string'],
+                        'mode' => ['type' => 'string', 'enum' => MeetingOutcome::MODES],
+                        'series_key' => ['type' => 'string'],
+                        'decision_topic_key' => ['type' => 'string'],
+                        'title' => ['type' => 'string'],
+                        'meeting_at' => ['type' => 'string'],
+                        'success_criterion' => ['type' => 'string'],
+                        'attendance_status' => ['type' => 'string', 'enum' => MeetingOutcome::ATTENDANCE_STATUSES],
+                        'meeting_outcome_id' => ['type' => 'integer'],
+                        'meeting_id' => ['type' => 'integer'],
+                        'pre_call_booking_id' => ['type' => 'integer'],
+                        'lead_id' => ['type' => 'integer'],
+                        'deal_id' => ['type' => 'integer'],
+                        'external_doc_id' => ['type' => 'string'],
+                        'external_doc_url' => ['type' => 'string'],
+                        'duration_minutes' => ['type' => 'number'],
+                        'attendee_count' => ['type' => 'integer'],
+                        'closer_score' => ['type' => 'integer', 'minimum' => 0, 'maximum' => 7],
+                        'closer_breakdown' => ['type' => 'object'],
+                        'create_tasks' => ['type' => 'boolean'],
+                    ],
+                ],
+            ],
+            [
+                'scope' => ApiKeyScopes::OUTREACH_DRAFT,
+                'name' => 'alchemy_close_meeting_outcome',
+                'description' => 'Close a meeting outcome as hit (requires artifact_type + artifact_summary) or miss (requires defect_code), with optional C.L.O.S.E.R. score.',
+                'inputSchema' => [
+                    'type' => 'object',
+                    'required' => ['outcome_id', 'outcome_status'],
+                    'properties' => [
+                        'outcome_id' => ['type' => 'string', 'description' => 'Meeting outcome numeric ID or external_id UUID.'],
+                        'outcome_status' => ['type' => 'string', 'enum' => MeetingOutcome::OUTCOME_STATUSES],
+                        'artifact_type' => ['type' => 'string', 'enum' => MeetingOutcome::ARTIFACT_TYPES],
+                        'artifact_summary' => ['type' => 'string'],
+                        'defect_code' => ['type' => 'string', 'enum' => MeetingOutcome::DEFECT_CODES],
+                        'attendance_status' => ['type' => 'string', 'enum' => MeetingOutcome::ATTENDANCE_STATUSES],
+                        'closer_score' => ['type' => 'integer', 'minimum' => 0, 'maximum' => 7],
+                        'closer_breakdown' => ['type' => 'object'],
+                        'decision_topic_key' => ['type' => 'string'],
+                        'deal_id' => ['type' => 'integer'],
+                        'next_meeting_id' => ['type' => 'integer'],
+                    ],
+                ],
+            ],
         ];
 
         $visible = [];
@@ -301,6 +413,11 @@ class McpController extends ApiController
             'alchemy_list_reply_drafts' => ApiKeyScopes::OUTREACH_READ,
             'alchemy_push_leads' => ApiKeyScopes::OUTREACH_INGEST,
             'alchemy_draft_comment' => ApiKeyScopes::OUTREACH_DRAFT,
+            'alchemy_list_meeting_outcomes' => ApiKeyScopes::OUTREACH_READ,
+            'alchemy_meeting_report' => ApiKeyScopes::OUTREACH_READ,
+            'alchemy_meeting_prep' => ApiKeyScopes::OUTREACH_DRAFT,
+            'alchemy_ingest_meeting_artifact' => ApiKeyScopes::OUTREACH_DRAFT,
+            'alchemy_close_meeting_outcome' => ApiKeyScopes::OUTREACH_DRAFT,
         ];
 
         if (! array_key_exists($toolName, $scopeMap)) {
@@ -329,6 +446,14 @@ class McpController extends ApiController
             'alchemy_list_reply_drafts' => app(OutreachReplyDraftController::class)->index($this->subRequest($request, 'GET', $arguments)),
             'alchemy_push_leads' => $this->callIngest($request, $arguments),
             'alchemy_draft_comment' => $this->callDraftComment($request, $arguments),
+            'alchemy_list_meeting_outcomes' => app(MeetingPerformanceController::class)->index($this->subRequest($request, 'GET', $arguments)),
+            'alchemy_meeting_report' => app(MeetingPerformanceController::class)->report(
+                $this->subRequest($request, 'GET', $arguments),
+                app(MeetingPerformanceService::class)
+            ),
+            'alchemy_meeting_prep' => $this->callMeetingPrep($request, $arguments),
+            'alchemy_ingest_meeting_artifact' => $this->callIngestMeetingArtifact($request, $arguments),
+            'alchemy_close_meeting_outcome' => $this->callCloseMeetingOutcome($request, $arguments),
         };
 
         $payload = json_decode((string) $response->getContent(), true);
@@ -440,6 +565,67 @@ class McpController extends ApiController
         }
 
         return app(OutreachIngestController::class)->resetCampaign($sub, $campaignId);
+    }
+
+    protected function callMeetingPrep(Request $request, array $arguments): JsonResponse
+    {
+        try {
+            return app(MeetingPerformanceController::class)->prep(
+                $this->subRequest($request, 'POST', $arguments),
+                app(MeetingPerformanceService::class)
+            );
+        } catch (ValidationException $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'errors' => $e->errors(),
+            ], 422);
+        }
+    }
+
+    protected function callIngestMeetingArtifact(Request $request, array $arguments): JsonResponse
+    {
+        $provider = trim((string) ($arguments['provider'] ?? ''));
+        if ($provider === '') {
+            return response()->json(['message' => 'provider is required.'], 422);
+        }
+
+        unset($arguments['provider']);
+
+        try {
+            return app(MeetingPerformanceController::class)->ingestArtifact(
+                $this->subRequest($request, 'POST', $arguments),
+                $provider,
+                app(MeetingPerformanceService::class)
+            );
+        } catch (ValidationException $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'errors' => $e->errors(),
+            ], 422);
+        }
+    }
+
+    protected function callCloseMeetingOutcome(Request $request, array $arguments): JsonResponse
+    {
+        $outcomeId = trim((string) ($arguments['outcome_id'] ?? $arguments['id'] ?? ''));
+        if ($outcomeId === '') {
+            return response()->json(['message' => 'outcome_id is required.'], 422);
+        }
+
+        unset($arguments['outcome_id'], $arguments['id']);
+
+        try {
+            return app(MeetingPerformanceController::class)->close(
+                $this->subRequest($request, 'POST', $arguments),
+                $outcomeId,
+                app(MeetingPerformanceService::class)
+            );
+        } catch (ValidationException $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'errors' => $e->errors(),
+            ], 422);
+        }
     }
 
     protected function subRequest(Request $original, string $method, array $params): Request
