@@ -396,6 +396,44 @@ class LinkedinOutreachController extends ApiController
             $platformTelemetry[$brokenPlat]['circuit_broken'] = true;
         }
 
+        // Clamp per-platform telemetry limits and remaining_today by the account-level safety ceiling
+        // so N active campaigns on one account never report N× the safe account-wide quota.
+        foreach ($platformTelemetry as $plat => &$bucket) {
+            if (($bucket['active_campaigns_count'] ?? 0) <= 0) {
+                continue;
+            }
+            $acctLimits = $this->safetyGovernor->resolveAccountLimits($plat);
+            if ($acctLimits === null) {
+                continue;
+            }
+            $bucket['limits']['daily_connect_limit'] = min((int) $bucket['limits']['daily_connect_limit'], $acctLimits['daily_connect']);
+            $bucket['limits']['weekly_connect_limit'] = min((int) $bucket['limits']['weekly_connect_limit'], $acctLimits['weekly_connect']);
+            $bucket['limits']['daily_dm_limit'] = min((int) $bucket['limits']['daily_dm_limit'], $acctLimits['daily_dm']);
+
+            $acctConnectRem = max(0, min(
+                $acctLimits['daily_connect'] - (int) ($bucket['sent_today']['connect'] ?? 0),
+                $acctLimits['weekly_connect'] - (int) ($bucket['sent_this_week']['connect'] ?? 0)
+            ));
+            $acctDmRem = max(0, $acctLimits['daily_dm'] - (int) ($bucket['sent_today']['dm'] ?? 0));
+
+            $bucket['remaining_today']['connect'] = min((int) $bucket['remaining_today']['connect'], $acctConnectRem);
+            $bucket['remaining_today']['dm'] = min((int) $bucket['remaining_today']['dm'], $acctDmRem);
+        }
+        unset($bucket);
+
+        $remainingToday = [
+            'connect' => 0,
+            'dm' => 0,
+            'follow' => 0,
+            'like_posts' => 0,
+            'comment' => 0,
+        ];
+        foreach ($platformTelemetry as $bucket) {
+            foreach (LinkedinOutreachService::SUPPORTED_ACTIONS as $act) {
+                $remainingToday[$act] += (int) ($bucket['remaining_today'][$act] ?? 0);
+            }
+        }
+
         $responseRemainingToday = $this->isLegacyLinkedinRoute($request)
             ? [
                 'connect' => $remainingToday['connect'],
@@ -665,6 +703,8 @@ class LinkedinOutreachController extends ApiController
                 [
                     'recipient_external_id' => $conv['recipient_external_id'] ?? null,
                     'handle' => $conv['handle'] ?? null,
+                    'member_urn' => $conv['member_urn'] ?? null,
+                    'participant_name' => $conv['participant_name'] ?? null,
                     'thread_url' => $conv['thread_url'] ?? null,
                     'source' => OutreachActivity::SOURCE_THREAD_SCRAPE,
                     'mode' => $mode,

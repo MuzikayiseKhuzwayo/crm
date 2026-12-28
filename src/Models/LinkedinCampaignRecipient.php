@@ -93,6 +93,7 @@ class LinkedinCampaignRecipient extends Model
     protected $searchable = [
         'linkedin_url',
         'normalized_linkedin_slug',
+        'platform_member_id',
         'profile_url',
         'normalized_handle',
     ];
@@ -141,6 +142,39 @@ class LinkedinCampaignRecipient extends Model
     public function replyDrafts()
     {
         return $this->hasMany(OutreachReplyDraft::class, 'recipient_id');
+    }
+
+    /**
+     * Extract a platform-specific opaque member ID (e.g. LinkedIn ACoAA... member URN)
+     * from one or more URLs, URNs, or handle strings.
+     */
+    public static function extractPlatformMemberId(string $platform, ?string ...$sources): ?string
+    {
+        $normalizedPlatform = strtolower(trim($platform));
+        if ($normalizedPlatform !== '' && $normalizedPlatform !== LinkedinCampaign::PLATFORM_LINKEDIN) {
+            return null;
+        }
+
+        foreach ($sources as $raw) {
+            if (! is_string($raw) || trim($raw) === '') {
+                continue;
+            }
+            $decoded = rawurldecode(trim($raw));
+            if (preg_match('/(?:fsd_profile:|member:|recipient=|\/in\/|^)(acoa[a-z0-9_-]{12,80})(?:[^a-z0-9_-]|$)/i', $decoded, $matches) === 1) {
+                return strtolower($matches[1]);
+            }
+        }
+
+        return null;
+    }
+
+    public static function isOpaqueLinkedinMemberId(?string $value): bool
+    {
+        if (! is_string($value) || trim($value) === '') {
+            return false;
+        }
+
+        return preg_match('/^acoa[a-z0-9_-]{12,80}$/i', trim($value)) === 1;
     }
 
     /**

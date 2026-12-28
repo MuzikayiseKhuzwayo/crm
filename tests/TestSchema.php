@@ -1850,6 +1850,7 @@ class TestSchema
                 $table->json('metadata')->nullable();
                 $table->string('linkedin_url')->index();
                 $table->string('normalized_linkedin_slug')->nullable()->index();
+                $table->string('platform_member_id', 128)->nullable()->index();
                 $table->text('personalized_opener')->nullable();
                 $table->string('status')->default('queued')->index();
                 $table->unsignedTinyInteger('current_step')->default(0);

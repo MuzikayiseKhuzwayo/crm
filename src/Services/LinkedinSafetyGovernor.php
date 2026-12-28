@@ -22,6 +22,47 @@ class LinkedinSafetyGovernor
     ];
 
     /**
+     * Hard per-account safety ceilings across all campaigns sharing (team_id, platform, account_key).
+     * Prevents N active campaigns on one account from multiplying safe daily/weekly limits by N.
+     */
+    public const DEFAULT_ACCOUNT_LIMITS = [
+        LinkedinCampaign::PLATFORM_LINKEDIN => [
+            'daily_connect' => 30,
+            'weekly_connect' => 100,
+            'daily_dm' => 50,
+        ],
+    ];
+
+    /**
+     * @param  array{daily_cap_percent: int, min_delay_seconds: ?int, allow_dm: bool}|null  $healthThrottle
+     * @return array{daily_connect: int, weekly_connect: int, daily_dm: int}|null
+     */
+    public function resolveAccountLimits(string $platform, ?array $healthThrottle = null): ?array
+    {
+        $normalized = strtolower(trim($platform));
+        $defaults = self::DEFAULT_ACCOUNT_LIMITS[$normalized] ?? null;
+        if ($defaults === null) {
+            return null;
+        }
+
+        $configured = config("laravel-crm.outreach.account_limits.{$normalized}", []);
+        $limits = [
+            'daily_connect' => max(1, (int) ($configured['daily_connect'] ?? $defaults['daily_connect'])),
+            'weekly_connect' => max(1, (int) ($configured['weekly_connect'] ?? $defaults['weekly_connect'])),
+            'daily_dm' => max(1, (int) ($configured['daily_dm'] ?? $defaults['daily_dm'])),
+        ];
+
+        if ($healthThrottle !== null && ($healthThrottle['daily_cap_percent'] ?? 100) < 100) {
+            $capPercent = (int) $healthThrottle['daily_cap_percent'];
+            $limits['daily_connect'] = $this->applyCapPercent($limits['daily_connect'], $capPercent);
+            $limits['weekly_connect'] = $this->applyCapPercent($limits['weekly_connect'], $capPercent);
+            $limits['daily_dm'] = $this->applyCapPercent($limits['daily_dm'], $capPercent);
+        }
+
+        return $limits;
+    }
+
+    /**
      * Evaluate all requested actions for a campaign in a single batched pass
      * (2 grouped COUNT queries + at most 1 cooldown query instead of 8 queries per action).
      *
@@ -127,11 +168,53 @@ class LinkedinSafetyGovernor
             }
         }
 
+        $accountLimits = $this->resolveAccountLimits($platform, $healthThrottle);
+        $accountConnectsToday = 0;
+        $accountConnectsThisWeek = 0;
+        $accountDmsToday = 0;
+        if ($accountLimits !== null) {
+            $acctTodayRows = $this->accountEventsQuery($campaign->team_id, $platform, $accountKey)
+                ->whereIn('action', [
+                    LinkedinOutreachEvent::ACTION_CONNECT_SENT,
+                    LinkedinOutreachEvent::ACTION_DM_SENT,
+                ])
+                ->where('occurred_at', '>=', $startOfDayUtc)
+                ->where('occurred_at', '<=', $nowUtc)
+                ->selectRaw('action, COUNT(*) as aggregate_count')
+                ->groupBy('action')
+                ->pluck('aggregate_count', 'action');
+
+            $accountConnectsToday = (int) ($acctTodayRows[LinkedinOutreachEvent::ACTION_CONNECT_SENT] ?? 0);
+            $accountDmsToday = (int) ($acctTodayRows[LinkedinOutreachEvent::ACTION_DM_SENT] ?? 0);
+            $accountConnectsThisWeek = (int) $this->accountEventsQuery($campaign->team_id, $platform, $accountKey)
+                ->where('action', LinkedinOutreachEvent::ACTION_CONNECT_SENT)
+                ->where('occurred_at', '>=', $rollingWeekStartUtc)
+                ->where('occurred_at', '<=', $nowUtc)
+                ->count();
+        }
+
+        $connectRemaining = max(0, min($dailyConnectLimit - $connectsToday, $weeklyConnectLimit - $connectsThisWeek));
+        $dmRemaining = $weeklyDmLimit !== null
+            ? max(0, min($dailyDmLimit - $dmsToday, $weeklyDmLimit - $dmsThisWeek))
+            : max(0, $dailyDmLimit - $dmsToday);
+
+        if ($accountLimits !== null) {
+            $connectRemaining = min(
+                $connectRemaining,
+                max(0, min(
+                    $accountLimits['daily_connect'] - $accountConnectsToday,
+                    $accountLimits['weekly_connect'] - $accountConnectsThisWeek
+                ))
+            );
+            $dmRemaining = min(
+                $dmRemaining,
+                max(0, $accountLimits['daily_dm'] - $accountDmsToday)
+            );
+        }
+
         $remainingToday = [
-            'connect' => max(0, min($dailyConnectLimit - $connectsToday, $weeklyConnectLimit - $connectsThisWeek)),
-            'dm' => $weeklyDmLimit !== null
-                ? max(0, min($dailyDmLimit - $dmsToday, $weeklyDmLimit - $dmsThisWeek))
-                : max(0, $dailyDmLimit - $dmsToday),
+            'connect' => $connectRemaining,
+            'dm' => $dmRemaining,
             'follow' => max(0, $dailyFollowLimit - $followsToday),
             'like_posts' => max(0, $dailyLikeLimit - $likesToday),
             'comment' => max(0, $dailyCommentLimit - $commentsToday),
@@ -166,6 +249,37 @@ class LinkedinSafetyGovernor
             }
 
             if ($normalizedAction === 'connect') {
+                if ($accountLimits !== null && $accountConnectsToday >= $accountLimits['daily_connect']) {
+                    $nextWindow = $this->nextWorkingWindow($nowLocal->copy()->addDay()->startOfDay(), $activeDays, $startHour, $endHour);
+                    $results[$action] = $this->result(false, 'account_daily_connect_limit_reached', $remainingToday, $nextWindow, $sentToday, $sentThisWeek);
+
+                    continue;
+                }
+
+                if ($accountLimits !== null && $accountConnectsThisWeek >= $accountLimits['weekly_connect']) {
+                    $excessOffset = max(0, $accountConnectsThisWeek - max(1, $accountLimits['weekly_connect']));
+                    $expiringConnect = $this->accountEventsQuery($campaign->team_id, $platform, $accountKey)
+                        ->where('action', LinkedinOutreachEvent::ACTION_CONNECT_SENT)
+                        ->where('occurred_at', '>=', $rollingWeekStartUtc)
+                        ->orderBy('occurred_at', 'asc')
+                        ->orderBy('id', 'asc')
+                        ->skip($excessOffset)
+                        ->first();
+
+                    $nextEligible = $expiringConnect
+                        ? $this->alignToWorkingWindow(
+                            Carbon::instance($expiringConnect->occurred_at)->copy()->addDays(7)->addSecond()->setTimezone($timezone),
+                            $activeDays,
+                            $startHour,
+                            $endHour
+                        )
+                        : $this->nextWorkingWindow($nowLocal->copy()->addDay()->startOfDay(), $activeDays, $startHour, $endHour);
+
+                    $results[$action] = $this->result(false, 'account_weekly_connect_limit_reached', $remainingToday, $nextEligible, $sentToday, $sentThisWeek);
+
+                    continue;
+                }
+
                 if ($connectsToday >= $dailyConnectLimit) {
                     $nextWindow = $this->nextWorkingWindow($nowLocal->copy()->addDay()->startOfDay(), $activeDays, $startHour, $endHour);
                     $results[$action] = $this->result(false, 'daily_connect_limit_reached', $remainingToday, $nextWindow, $sentToday, $sentThisWeek);
@@ -200,6 +314,13 @@ class LinkedinSafetyGovernor
                 if (! $allowDm) {
                     $nextWindow = $this->nextWorkingWindow($nowLocal->copy()->addDay()->startOfDay(), $activeDays, $startHour, $endHour);
                     $results[$action] = $this->result(false, 'warmup_stage_blocks_dm', $remainingToday, $nextWindow, $sentToday, $sentThisWeek);
+
+                    continue;
+                }
+
+                if ($accountLimits !== null && $accountDmsToday >= $accountLimits['daily_dm']) {
+                    $nextWindow = $this->nextWorkingWindow($nowLocal->copy()->addDay()->startOfDay(), $activeDays, $startHour, $endHour);
+                    $results[$action] = $this->result(false, 'account_daily_dm_limit_reached', $remainingToday, $nextWindow, $sentToday, $sentThisWeek);
 
                     continue;
                 }

@@ -27,6 +27,8 @@ class SyncOutreachActivitiesRequest extends FormRequest
             'conversations' => ['nullable', 'array', 'max:100'],
             'conversations.*.recipient_external_id' => ['nullable', 'string', 'max:255'],
             'conversations.*.handle' => ['nullable', 'string', 'max:512'],
+            'conversations.*.member_urn' => ['nullable', 'string', 'max:255'],
+            'conversations.*.participant_name' => ['nullable', 'string', 'max:255'],
             'conversations.*.platform' => ['nullable', 'string', Rule::in(LinkedinCampaign::PLATFORMS)],
             'conversations.*.account_key' => ['nullable', 'string', 'max:64'],
             'conversations.*.thread_url' => ['nullable', 'string', 'max:2048'],

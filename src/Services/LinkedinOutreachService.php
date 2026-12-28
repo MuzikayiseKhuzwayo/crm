@@ -589,6 +589,50 @@ class LinkedinOutreachService
                 }
             }
 
+            if (count($allowedCampaignStatuses) > 1) {
+                $todayWorkerCounts = LinkedinOutreachEvent::withoutGlobalScope(BelongsToTeamsScope::class)
+                    ->whereIn('linkedin_campaign_id', array_keys($allowedCampaignStatuses))
+                    ->whereIn('action', [
+                        LinkedinOutreachEvent::ACTION_CONNECT_SENT,
+                        LinkedinOutreachEvent::ACTION_DM_SENT,
+                        LinkedinOutreachEvent::ACTION_FOLLOW_SENT,
+                        LinkedinOutreachEvent::ACTION_LIKES_SENT,
+                        LinkedinOutreachEvent::ACTION_COMMENT_SENT,
+                    ])
+                    ->where('occurred_at', '>=', $now->copy()->startOfDay())
+                    ->where(function (Builder $q): void {
+                        $q->whereNull('payload')
+                            ->orWhere(function (Builder $sub): void {
+                                $sub->where('payload', 'not like', '%"source":"inbox_sync"%')
+                                    ->where('payload', 'not like', '%"source": "inbox_sync"%');
+                            });
+                    })
+                    ->selectRaw('linkedin_campaign_id, COUNT(*) as cnt')
+                    ->groupBy('linkedin_campaign_id')
+                    ->pluck('cnt', 'linkedin_campaign_id')
+                    ->map(fn ($v): int => (int) $v)
+                    ->all();
+
+                $burstThreshold = 10;
+                $hasUnderBurstCampaign = false;
+                $overBurstIds = [];
+                foreach (array_keys($allowedCampaignStatuses) as $cid) {
+                    $sentCount = $todayWorkerCounts[$cid] ?? 0;
+                    if ($sentCount >= $burstThreshold) {
+                        $overBurstIds[] = (int) $cid;
+                    } else {
+                        $hasUnderBurstCampaign = true;
+                    }
+                }
+
+                // Prevent a single high-priority campaign from taking 100% of daily account sends
+                // once it has already completed a burst of 10+ worker sends today while peer campaigns wait.
+                if ($hasUnderBurstCampaign && ! empty($overBurstIds)) {
+                    $burstCase = implode(',', $overBurstIds);
+                    $candidatesQuery->orderByRaw("CASE WHEN linkedin_campaign_id IN ({$burstCase}) THEN 1 ELSE 0 END ASC");
+                }
+            }
+
             if (! empty($prioritizedCampaigns)) {
                 $caseParts = [];
                 foreach ($prioritizedCampaigns as $cid => $prio) {
@@ -601,11 +645,19 @@ class LinkedinOutreachService
             $tasksTable = $prefix.'tasks';
             $recipientsTable = $prefix.'linkedin_campaign_recipients';
 
-            // Always prefer fresh (attempt_count = 0) leads ahead of retrying leads so
-            // repeated transient/lease failures—even on leads with overdue CRM tasks—cannot
-            // starve untouched prospects in the same campaign priority tier.
+            // Always prefer fresh (attempt_count = 0) leads ahead of recent retries so retry loops
+            // cannot starve untouched prospects; however, warm leads (in_sequence, connected) stranded
+            // >24h past their next_action_at age back into priority 0 so they never starve behind cold queues.
+            $warmRetryAgingCutoff = $now->copy()->subHours(24)->toDateTimeString();
             $candidatesQuery
-                ->orderByRaw('CASE WHEN attempt_count = 0 THEN 0 ELSE 1 END')
+                ->orderByRaw(
+                    "CASE
+                        WHEN attempt_count = 0 THEN 0
+                        WHEN status IN ('in_sequence', 'connected') AND next_action_at IS NOT NULL AND next_action_at <= ? THEN 0
+                        ELSE 1
+                    END",
+                    [$warmRetryAgingCutoff]
+                )
                 ->orderByRaw(
                     "CASE WHEN EXISTS (
                         SELECT 1 FROM {$tasksTable} t
@@ -1077,6 +1129,17 @@ class LinkedinOutreachService
                 'last_error_code' => null,
                 'last_error_message' => null,
             ];
+
+            $extractedMemberId = LinkedinCampaignRecipient::extractPlatformMemberId(
+                $platform,
+                is_string($result['member_urn'] ?? null) ? $result['member_urn'] : null,
+                is_string($result['platform_member_id'] ?? null) ? $result['platform_member_id'] : null,
+                is_string($result['page_url'] ?? null) ? $result['page_url'] : null,
+                is_string($result['thread_url'] ?? null) ? $result['thread_url'] : null
+            );
+            if ($extractedMemberId !== null && $recipient->platform_member_id !== $extractedMemberId) {
+                $updates['platform_member_id'] = $extractedMemberId;
+            }
 
             if ($isConnect) {
                 $updates['status'] = LinkedinCampaignRecipient::STATUS_CONNECT_SENT;
@@ -2551,14 +2614,30 @@ class LinkedinOutreachService
                 $repliedAt = $this->parseInboxTimestamp($reply['replied_at'] ?? null, $now);
                 $timestampPrecision = $reply['timestamp_precision'] ?? (! empty($reply['replied_at']) ? 'parsed' : 'estimated');
 
-                $matchingRecipients = $slug !== null
+                $candidateMemberId = LinkedinCampaignRecipient::extractPlatformMemberId(
+                    $targetPlatform,
+                    is_string($item['member_urn'] ?? null) ? $item['member_urn'] : null,
+                    is_string($item['slug'] ?? null) ? $item['slug'] : null,
+                    is_string($item['thread_url'] ?? null) ? $item['thread_url'] : null
+                );
+
+                $matchingRecipients = ($slug !== null || $candidateMemberId !== null)
                     ? $this->teamRecipientsQuery($teamId)
                         ->where('platform', $targetPlatform)
                         ->when($campaignIdsFilter !== null, fn (Builder $q) => $q->whereIn('linkedin_campaign_id', $campaignIdsFilter))
-                        ->where(function (Builder $q) use ($slug, $targetPlatform): void {
-                            $q->where('normalized_handle', $slug);
-                            if ($targetPlatform === LinkedinCampaign::PLATFORM_LINKEDIN) {
-                                $q->orWhere('normalized_linkedin_slug', $slug);
+                        ->where(function (Builder $q) use ($slug, $candidateMemberId, $targetPlatform): void {
+                            $hasCond = false;
+                            if ($slug !== null) {
+                                $q->where('normalized_handle', $slug);
+                                $hasCond = true;
+                                if ($targetPlatform === LinkedinCampaign::PLATFORM_LINKEDIN) {
+                                    $q->orWhere('normalized_linkedin_slug', $slug);
+                                }
+                            }
+                            if ($candidateMemberId !== null) {
+                                $hasCond
+                                    ? $q->orWhere('platform_member_id', $candidateMemberId)
+                                    : $q->where('platform_member_id', $candidateMemberId);
                             }
                         })
                         ->whereNotIn('status', [
@@ -2804,14 +2883,30 @@ class LinkedinOutreachService
                 $sentAt = $this->parseInboxTimestamp($item['sent_at'] ?? null, $now);
                 $timestampPrecision = $item['timestamp_precision'] ?? (! empty($item['sent_at']) ? 'parsed' : 'estimated');
 
-                $matchingRecipients = $slug !== null
+                $candidateMemberId = LinkedinCampaignRecipient::extractPlatformMemberId(
+                    $targetPlatform,
+                    is_string($item['member_urn'] ?? null) ? $item['member_urn'] : null,
+                    is_string($item['slug'] ?? null) ? $item['slug'] : null,
+                    is_string($item['thread_url'] ?? null) ? $item['thread_url'] : null
+                );
+
+                $matchingRecipients = ($slug !== null || $candidateMemberId !== null)
                     ? $this->teamRecipientsQuery($teamId)
                         ->where('platform', $targetPlatform)
                         ->when($campaignIdsFilter !== null, fn (Builder $q) => $q->whereIn('linkedin_campaign_id', $campaignIdsFilter))
-                        ->where(function (Builder $q) use ($slug, $targetPlatform): void {
-                            $q->where('normalized_handle', $slug);
-                            if ($targetPlatform === LinkedinCampaign::PLATFORM_LINKEDIN) {
-                                $q->orWhere('normalized_linkedin_slug', $slug);
+                        ->where(function (Builder $q) use ($slug, $candidateMemberId, $targetPlatform): void {
+                            $hasCond = false;
+                            if ($slug !== null) {
+                                $q->where('normalized_handle', $slug);
+                                $hasCond = true;
+                                if ($targetPlatform === LinkedinCampaign::PLATFORM_LINKEDIN) {
+                                    $q->orWhere('normalized_linkedin_slug', $slug);
+                                }
+                            }
+                            if ($candidateMemberId !== null) {
+                                $hasCond
+                                    ? $q->orWhere('platform_member_id', $candidateMemberId)
+                                    : $q->where('platform_member_id', $candidateMemberId);
                             }
                         })
                         ->whereNotIn('status', [
@@ -2870,6 +2965,55 @@ class LinkedinOutreachService
                         && $sentAt->lt($recipient->last_dm_sent_at->copy()->subMinutes(2));
 
                     if ($this->isAlreadyRecordedOutboundSnippet($recipient, $campaign, $cleanSnippet)) {
+                        continue;
+                    }
+
+                    $firstStep = $this->sortedSteps($campaign)[0] ?? null;
+                    $campaignStartsWithConnect = $firstStep !== null
+                        && $this->normalizeStepAction((string) ($firstStep['action'] ?? '')) === 'connect';
+                    if (
+                        $campaignStartsWithConnect
+                        && (int) $recipient->current_step <= 1
+                        && $recipient->last_dm_sent_at === null
+                        && $this->looksLikeConnectNoteMessage($cleanSnippet)
+                    ) {
+                        $connectStepNum = max(1, (int) ($firstStep['step'] ?? 1));
+                        $recordedNote = $this->recordMessageIfUnseen(
+                            $recipient,
+                            $campaign,
+                            LinkedinOutreachMessage::DIRECTION_OUTBOUND,
+                            LinkedinOutreachMessage::SOURCE_INBOX_SYNC,
+                            $cleanSnippet,
+                            $connectStepNum,
+                            $sentAt
+                        );
+                        if ($recordedNote) {
+                            $this->outreachActivityService->record([
+                                'team_id' => $recipient->team_id ?? $campaign->team_id,
+                                'campaign' => $campaign,
+                                'recipient' => $recipient,
+                                'platform' => $campaign->effectivePlatform(),
+                                'account_key' => $campaign->effectiveAccountKey(),
+                                'activity_type' => OutreachActivity::TYPE_CONNECTION_SENT,
+                                'actor' => OutreachActivity::ACTOR_USER,
+                                'direction' => OutreachActivity::DIRECTION_OUTBOUND,
+                                'step' => $connectStepNum,
+                                'body' => $cleanSnippet,
+                                'sender_handle' => $resolvedSlug,
+                                'source' => OutreachActivity::SOURCE_INBOX_SYNC,
+                                'metadata' => ['timestamp_precision' => $timestampPrecision],
+                                'occurred_at' => $sentAt,
+                            ]);
+                            $noteUpdates = [
+                                'connect_sent_at' => $recipient->connect_sent_at ?? $sentAt,
+                                'current_step' => max($connectStepNum, (int) $recipient->current_step),
+                            ];
+                            if ($candidateMemberId !== null && $recipient->platform_member_id !== $candidateMemberId) {
+                                $noteUpdates['platform_member_id'] = $candidateMemberId;
+                            }
+                            $recipient->update($noteUpdates);
+                        }
+
                         continue;
                     }
 

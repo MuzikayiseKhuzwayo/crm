@@ -404,15 +404,31 @@ class OutreachActivityService
             ? $this->normalizeHandle($platform, (string) $context['handle'])
             : ($recipient?->resolvedNormalizedHandle());
 
-        if (! $recipient && $normalizedHandle) {
+        $candidateMemberId = LinkedinCampaignRecipient::extractPlatformMemberId(
+            $platform,
+            is_string($context['member_urn'] ?? null) ? $context['member_urn'] : null,
+            is_string($context['handle'] ?? null) ? $context['handle'] : null,
+            is_string($context['thread_url'] ?? null) ? $context['thread_url'] : null
+        );
+
+        if (! $recipient && ($normalizedHandle || $candidateMemberId !== null)) {
             $matchingRecipients = LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
                 ->with('campaign')
                 ->when($teamId !== null, fn (Builder $q) => $q->where('team_id', $teamId))
                 ->where('platform', $platform)
-                ->where(function (Builder $q) use ($normalizedHandle, $platform): void {
-                    $q->where('normalized_handle', $normalizedHandle);
-                    if ($platform === LinkedinCampaign::PLATFORM_LINKEDIN) {
-                        $q->orWhere('normalized_linkedin_slug', $normalizedHandle);
+                ->where(function (Builder $q) use ($normalizedHandle, $candidateMemberId, $platform): void {
+                    $hasCond = false;
+                    if ($normalizedHandle) {
+                        $q->where('normalized_handle', $normalizedHandle);
+                        $hasCond = true;
+                        if ($platform === LinkedinCampaign::PLATFORM_LINKEDIN) {
+                            $q->orWhere('normalized_linkedin_slug', $normalizedHandle);
+                        }
+                    }
+                    if ($candidateMemberId !== null) {
+                        $hasCond
+                            ? $q->orWhere('platform_member_id', $candidateMemberId)
+                            : $q->where('platform_member_id', $candidateMemberId);
                     }
                 })
                 ->orderByDesc('updated_at')
@@ -432,6 +448,37 @@ class OutreachActivityService
             if (! $recipient && ! $isBackfill) {
                 $recipient = $matchingRecipients->first();
             }
+        }
+
+        $rawThreadUrlForMatch = isset($context['thread_url']) ? trim((string) $context['thread_url']) : '';
+        if (! $recipient && $rawThreadUrlForMatch !== '') {
+            $priorActivity = OutreachActivity::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->when($teamId !== null, fn (Builder $q) => $q->where('team_id', $teamId))
+                ->where('platform', $platform)
+                ->where('thread_url', $rawThreadUrlForMatch)
+                ->where(function (Builder $q): void {
+                    $q->whereNotNull('linkedin_campaign_recipient_id')
+                        ->orWhereNotNull('lead_id');
+                })
+                ->orderByDesc('id')
+                ->first();
+
+            if ($priorActivity) {
+                if ($priorActivity->linkedin_campaign_recipient_id) {
+                    $recipient = LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
+                        ->find($priorActivity->linkedin_campaign_recipient_id);
+                }
+                if (! $lead && $priorActivity->lead_id) {
+                    $lead = Lead::withoutGlobalScope(BelongsToTeamsScope::class)->find($priorActivity->lead_id);
+                }
+                if (! $person && $priorActivity->person_id) {
+                    $person = Person::withoutGlobalScope(BelongsToTeamsScope::class)->find($priorActivity->person_id);
+                }
+            }
+        }
+
+        if ($recipient && $candidateMemberId !== null && $recipient->platform_member_id !== $candidateMemberId) {
+            $recipient->update(['platform_member_id' => $candidateMemberId]);
         }
 
         if ($recipient && ! $campaign) {

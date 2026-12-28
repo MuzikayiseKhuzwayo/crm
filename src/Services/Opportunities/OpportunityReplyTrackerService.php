@@ -336,6 +336,23 @@ class OpportunityReplyTrackerService
      */
     protected function fetchRedditJson(string $publicJsonUrl, ?int $teamId): array
     {
+        $cacheKey = self::REDDIT_TELEMETRY_CACHE_PREFIX.($teamId ?? 'global');
+        $prev = Cache::get($cacheKey);
+        if (is_array($prev) && ! empty($prev['backoff_until'])) {
+            try {
+                if (now()->lt(Carbon::parse((string) $prev['backoff_until']))) {
+                    return [
+                        'ok' => false,
+                        'status' => (int) ($prev['status'] ?? 429),
+                        'data' => null,
+                        'rate_limited' => true,
+                    ];
+                }
+            } catch (\Throwable) {
+                // Ignore malformed cached timestamp and proceed.
+            }
+        }
+
         $userAgent = (string) config('laravel-crm.opportunities.reddit_user_agent', 'AlchemyCRM/1.0 (+https://techfusion-alchemy.xyz)');
         $token = $this->resolveRedditOAuthToken($userAgent);
 
@@ -354,12 +371,12 @@ class OpportunityReplyTrackerService
         }
 
         $status = $res->status();
-        $cacheKey = self::REDDIT_TELEMETRY_CACHE_PREFIX.($teamId ?? 'global');
 
         if (in_array($status, [403, 429], true)) {
-            $prev = Cache::get($cacheKey);
             $consecutive = is_array($prev) ? ((int) ($prev['consecutive_errors'] ?? 0) + 1) : 1;
-            $retryAfter = is_numeric($res->header('Retry-After')) ? max(60, (int) $res->header('Retry-After')) : min(1800, 120 * $consecutive);
+            $headerRetry = is_numeric($res->header('Retry-After')) ? max(60, (int) $res->header('Retry-After')) : 0;
+            $expBackoff = (int) min(21600, 120 * (2 ** min($consecutive - 1, 7)));
+            $retryAfter = max($headerRetry, $expBackoff);
             $telemetry = [
                 'status' => $status,
                 'consecutive_errors' => $consecutive,
@@ -368,8 +385,10 @@ class OpportunityReplyTrackerService
                 'occurred_at' => now()->toIso8601String(),
                 'used_oauth' => $token !== null,
             ];
-            Cache::put($cacheKey, $telemetry, now()->addHours(2));
-            Log::warning('Reddit JSON polling rate-limited or blocked', array_merge($telemetry, ['team_id' => $teamId]));
+            Cache::put($cacheKey, $telemetry, now()->addSeconds(max(7200, $retryAfter + 600)));
+            if (in_array($consecutive, [1, 3, 10], true) || ($consecutive % 25) === 0) {
+                Log::warning('Reddit JSON polling rate-limited or blocked', array_merge($telemetry, ['team_id' => $teamId]));
+            }
 
             return ['ok' => false, 'status' => $status, 'data' => null, 'rate_limited' => true];
         }
