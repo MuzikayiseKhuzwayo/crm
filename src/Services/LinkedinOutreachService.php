@@ -645,18 +645,20 @@ class LinkedinOutreachService
             $tasksTable = $prefix.'tasks';
             $recipientsTable = $prefix.'linkedin_campaign_recipients';
 
-            // Always prefer fresh (attempt_count = 0) leads ahead of recent retries so retry loops
-            // cannot starve untouched prospects; however, warm leads (in_sequence, connected) stranded
-            // >24h past their next_action_at age back into priority 0 so they never starve behind cold queues.
+            // Prefer fresh (attempt_count = 0) leads ahead of recent retries so retry loops cannot
+            // starve untouched prospects; age warm retries (>24h) and cold queued retries (>72h)
+            // back into priority 0 so overdue leads never starve permanently behind fresh queues.
             $warmRetryAgingCutoff = $now->copy()->subHours(24)->toDateTimeString();
+            $coldRetryAgingCutoff = $now->copy()->subHours(72)->toDateTimeString();
             $candidatesQuery
                 ->orderByRaw(
                     "CASE
                         WHEN attempt_count = 0 THEN 0
                         WHEN status IN ('in_sequence', 'connected') AND next_action_at IS NOT NULL AND next_action_at <= ? THEN 0
+                        WHEN status = 'queued' AND next_action_at IS NOT NULL AND next_action_at <= ? THEN 0
                         ELSE 1
                     END",
-                    [$warmRetryAgingCutoff]
+                    [$warmRetryAgingCutoff, $coldRetryAgingCutoff]
                 )
                 ->orderByRaw(
                     "CASE WHEN EXISTS (

@@ -303,3 +303,173 @@ test('Reddit JSON polling honors cached exponential backoff_until without hammer
         ->and($telemetry['status'])->toBe(403)
         ->and($telemetry['retry_after_seconds'])->toBeGreaterThanOrEqual(120);
 });
+
+test('claimNextTask keeps recent queued retries (<72h) behind fresh leads but ages overdue queued retries (>72h) back into priority 0', function () {
+    $now = Carbon::parse('2026-12-29 08:00:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    $campaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Cold Retry Aging Campaign',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'techfusion_automata',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'daily_connect_limit' => 20,
+        'daily_dm_limit' => 20,
+        'weekly_connect_limit' => 80,
+        'min_delay_seconds' => 0,
+        'active_days' => [1, 2, 3, 4, 5, 6, 7],
+        'active_start_hour' => 0,
+        'active_end_hour' => 24,
+        'timezone' => 'UTC',
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'body' => 'Connect'],
+        ],
+    ]);
+
+    $recentRetry = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'linkedin_url' => 'https://www.linkedin.com/in/recent-cold-retry/',
+        'normalized_linkedin_slug' => 'recent-cold-retry',
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+        'current_step' => 0,
+        'attempt_count' => 1,
+        'last_error_code' => 'transient_dom_error',
+        'next_action_at' => $now->copy()->subHours(12),
+    ]);
+
+    $freshLead = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'linkedin_url' => 'https://www.linkedin.com/in/fresh-cold-lead/',
+        'normalized_linkedin_slug' => 'fresh-cold-lead',
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+        'current_step' => 0,
+        'attempt_count' => 0,
+        'next_action_at' => $now->copy()->subHours(2),
+    ]);
+
+    $agedRetry = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $campaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'linkedin_url' => 'https://www.linkedin.com/in/aged-cold-retry/',
+        'normalized_linkedin_slug' => 'aged-cold-retry',
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+        'current_step' => 0,
+        'attempt_count' => 1,
+        'last_error_code' => 'lease_expired',
+        'next_action_at' => $now->copy()->subHours(73),
+    ]);
+
+    $service = new LinkedinOutreachService;
+
+    // 1st claim: aged >72h retry has priority 0 and earliest next_action_at (-73h), so it is no longer starved.
+    $first = $service->claimNextTask(1, 'worker-aging-1');
+    expect($first)->not->toBeNull()
+        ->and($first['recipient_external_id'])->toBe($agedRetry->external_id);
+
+    // 2nd claim: fresh lead (attempt_count=0) still beats recent (<72h) retry even though recent retry has earlier next_action_at (-12h vs -2h).
+    $second = $service->claimNextTask(1, 'worker-aging-2');
+    expect($second)->not->toBeNull()
+        ->and($second['recipient_external_id'])->toBe($freshLead->external_id);
+
+    // 3rd claim: recent retry is claimed once fresh queue is drained.
+    $third = $service->claimNextTask(1, 'worker-aging-3');
+    expect($third)->not->toBeNull()
+        ->and($third['recipient_external_id'])->toBe($recentRetry->external_id);
+});
+
+test('claimNextTask rotates from high-priority campaign after 10 daily worker sends so peer campaign warm retries drain', function () {
+    $now = Carbon::parse('2026-12-29 08:00:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    $highPriority = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'High Priority Campaign',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'techfusion_automata',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'priority' => 405,
+        'daily_connect_limit' => 30,
+        'daily_dm_limit' => 30,
+        'weekly_connect_limit' => 80,
+        'min_delay_seconds' => 0,
+        'active_days' => [1, 2, 3, 4, 5, 6, 7],
+        'active_start_hour' => 0,
+        'active_end_hour' => 24,
+        'timezone' => 'UTC',
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'body' => 'Connect'],
+            ['step' => 2, 'action' => 'dm', 'delay_hours' => 4, 'body' => 'DM 1'],
+        ],
+    ]);
+
+    $peerCampaign = LinkedinCampaign::create([
+        'team_id' => 1,
+        'name' => 'Peer Campaign',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'techfusion_automata',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'priority' => 106,
+        'daily_connect_limit' => 30,
+        'daily_dm_limit' => 30,
+        'weekly_connect_limit' => 80,
+        'min_delay_seconds' => 0,
+        'active_days' => [1, 2, 3, 4, 5, 6, 7],
+        'active_start_hour' => 0,
+        'active_end_hour' => 24,
+        'timezone' => 'UTC',
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'body' => 'Connect'],
+            ['step' => 2, 'action' => 'dm', 'delay_hours' => 4, 'body' => 'DM 1'],
+        ],
+    ]);
+
+    for ($i = 0; $i < 10; $i++) {
+        LinkedinOutreachEvent::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $highPriority->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'account_key' => 'techfusion_automata',
+            'action' => LinkedinOutreachEvent::ACTION_CONNECT_SENT,
+            'payload' => ['mode' => 'copilot'],
+            'occurred_at' => $now->copy()->subMinutes(5 + $i),
+        ]);
+    }
+
+    LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $highPriority->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'linkedin_url' => 'https://www.linkedin.com/in/high-prio-fresh/',
+        'normalized_linkedin_slug' => 'high-prio-fresh',
+        'status' => LinkedinCampaignRecipient::STATUS_QUEUED,
+        'current_step' => 0,
+        'attempt_count' => 0,
+        'next_action_at' => $now->copy()->subDays(5),
+    ]);
+
+    $peerWarmRetry = LinkedinCampaignRecipient::create([
+        'team_id' => 1,
+        'linkedin_campaign_id' => $peerCampaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'linkedin_url' => 'https://www.linkedin.com/in/peer-warm-retry/',
+        'normalized_linkedin_slug' => 'peer-warm-retry',
+        'status' => LinkedinCampaignRecipient::STATUS_CONNECTED,
+        'current_step' => 1,
+        'attempt_count' => 1,
+        'connected_at' => $now->copy()->subDays(4),
+        'next_action_at' => $now->copy()->subDays(2),
+    ]);
+
+    $service = new LinkedinOutreachService;
+    $claimed = $service->claimNextTask(1, 'worker-burst-rotation');
+
+    expect($claimed)->not->toBeNull()
+        ->and($claimed['recipient_external_id'])->toBe($peerWarmRetry->external_id)
+        ->and($claimed['campaign_id'])->toBe($peerCampaign->external_id);
+});
