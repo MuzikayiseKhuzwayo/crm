@@ -30,6 +30,8 @@ class LinkedinOutreachEvent extends Model
 
     public const ACTION_SKIPPED = 'skipped';
 
+    public const ACTION_DISCONNECTED = 'disconnected';
+
     public const ACTION_FAILED = 'failed';
 
     public const ACTION_CIRCUIT_BREAKER_TRIPPED = 'circuit_breaker_tripped';
@@ -48,6 +50,7 @@ class LinkedinOutreachEvent extends Model
         self::ACTION_LEVEL_LOCKED,
         self::ACTION_REPLY_RECEIVED,
         self::ACTION_SKIPPED,
+        self::ACTION_DISCONNECTED,
         self::ACTION_FAILED,
         self::ACTION_CIRCUIT_BREAKER_TRIPPED,
         self::ACTION_STEP_RECONCILED,

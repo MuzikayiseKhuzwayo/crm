@@ -1009,3 +1009,55 @@ test('POST linkedin/tasks/claim accepts Co-Pilot 900s lease and POST fail honors
 
     expect($other->fresh()->lease_token)->toBe($otherClaim['lease_token']);
 });
+
+test('POST linkedin/tasks/claim exposes was_connected and POST fail with connection_removed immediately skips without retries and logs disconnected event', function () {
+    $user = linkedinApiUser();
+    $headers = linkedinApiHeaders($user);
+    $campaign = makeActiveCampaign();
+    $connectedAt = now()->subDays(3);
+
+    $recipient = makeDueRecipient($campaign, [
+        'linkedin_url' => 'https://www.linkedin.com/in/disconnected-prospect/',
+        'normalized_linkedin_slug' => 'disconnected-prospect',
+        'normalized_handle' => 'disconnected-prospect',
+        'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+        'current_step' => 1,
+        'connected_at' => $connectedAt,
+        'last_dm_sent_at' => now()->subDays(2),
+    ]);
+
+    $claim = $this->withHeaders($headers)
+        ->postJson('/crm/api/v2/linkedin/tasks/claim', ['worker_id' => 'ext-disconnect-1'])
+        ->assertOk()
+        ->json('data');
+
+    expect($claim['recipient_external_id'])->toBe($recipient->external_id)
+        ->and($claim['was_connected'])->toBeTrue();
+
+    $this->withHeaders($headers)
+        ->postJson("/crm/api/v2/linkedin/tasks/{$recipient->external_id}/fail", [
+            'lease_token' => $claim['lease_token'],
+            'error_code' => 'connection_removed',
+            'error_message' => 'Recipient disconnected from us on LinkedIn.',
+            'metadata' => ['relation' => 'not_connected', 'was_connected' => true],
+        ])
+        ->assertOk()
+        ->assertJsonPath('data.status', LinkedinCampaignRecipient::STATUS_SKIPPED)
+        ->assertJsonPath('data.last_error_code', 'connection_removed');
+
+    $fresh = $recipient->fresh();
+    expect($fresh->status)->toBe(LinkedinCampaignRecipient::STATUS_SKIPPED)
+        ->and($fresh->attempt_count)->toBe(0)
+        ->and($fresh->next_action_at)->toBeNull()
+        ->and($fresh->last_error_code)->toBe('connection_removed')
+        ->and($fresh->metadata['connection_removed'] ?? null)->toBeTrue()
+        ->and($fresh->metadata['disconnected_at'] ?? null)->not->toBeNull();
+
+    $event = LinkedinOutreachEvent::query()
+        ->where('linkedin_campaign_recipient_id', $recipient->id)
+        ->where('action', LinkedinOutreachEvent::ACTION_DISCONNECTED)
+        ->first();
+
+    expect($event)->not->toBeNull()
+        ->and($event->payload['error_code'] ?? null)->toBe('connection_removed');
+});

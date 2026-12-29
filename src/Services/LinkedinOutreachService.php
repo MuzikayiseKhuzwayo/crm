@@ -70,6 +70,7 @@ class LinkedinOutreachService
         'email_required',
         'profile_unavailable',
         'cannot_message',
+        'connection_removed',
         'dm_disabled',
         'page_messaging_disabled',
         'privacy_restricted',
@@ -79,6 +80,7 @@ class LinkedinOutreachService
 
     public const CHANNEL_BLOCK_ERROR_CODES = [
         'cannot_message',
+        'connection_removed',
         'dm_disabled',
         'page_messaging_disabled',
         'privacy_restricted',
@@ -906,6 +908,11 @@ class LinkedinOutreachService
                     'company_name' => $companyName,
                     'lead_stage' => $lead?->pipelineStage?->name,
                     'has_connect_note' => $this->hasConnectNoteEvidence($campaign, $recipient),
+                    'was_connected' => $recipient->connected_at !== null
+                        || in_array($recipient->status, [
+                            LinkedinCampaignRecipient::STATUS_CONNECTED,
+                            LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+                        ], true),
                     'outbound_messages_count' => $outboundCount,
                     'step_messages' => $stepMessages,
                     'metadata' => $recipientMetadata,
@@ -1983,6 +1990,60 @@ class LinkedinOutreachService
                     ]),
                     'occurred_at' => $now,
                 ]);
+
+                return;
+            }
+
+            if ($code === 'connection_removed') {
+                $platform = $campaign->effectivePlatform();
+                $existingMeta = is_array($recipient->metadata) ? $recipient->metadata : [];
+                $mergedMeta = array_merge($existingMeta, $metadata, [
+                    'connection_removed' => true,
+                    'disconnected_at' => $now->toIso8601String(),
+                    'disconnected_at_step' => (int) $recipient->current_step + 1,
+                    'previous_connected_at' => $recipient->connected_at?->toIso8601String(),
+                ]);
+
+                $resolvedMessage = trim((string) $errorMessage) !== ''
+                    ? trim((string) $errorMessage)
+                    : 'Recipient disconnected from us on '.ucfirst($platform).'.';
+
+                $recipient->update(array_merge($clearLease, [
+                    'status' => LinkedinCampaignRecipient::STATUS_SKIPPED,
+                    'next_action_at' => null,
+                    'attempt_count' => 0,
+                    'last_error_code' => 'connection_removed',
+                    'last_error_message' => $resolvedMessage,
+                    'metadata' => $mergedMeta,
+                ]));
+
+                LinkedinOutreachEvent::create([
+                    'team_id' => $recipient->team_id ?? $campaign->team_id,
+                    'linkedin_campaign_id' => $campaign->id,
+                    'linkedin_campaign_recipient_id' => $recipient->id,
+                    'platform' => $platform,
+                    'account_key' => $campaign->effectiveAccountKey(),
+                    'action' => LinkedinOutreachEvent::ACTION_DISCONNECTED,
+                    'step' => (int) $recipient->current_step + 1,
+                    'payload' => array_merge($metadata, [
+                        'error_code' => 'connection_removed',
+                        'message' => $resolvedMessage,
+                        'previous_connected_at' => $recipient->connected_at?->toIso8601String(),
+                    ]),
+                    'occurred_at' => $now,
+                ]);
+
+                if ($platform !== LinkedinCampaign::PLATFORM_EMAIL) {
+                    $this->handleChannelUnreachable(
+                        $recipient,
+                        $campaign,
+                        'connection_removed',
+                        $resolvedMessage,
+                        $metadata,
+                        $now,
+                        1
+                    );
+                }
 
                 return;
             }
