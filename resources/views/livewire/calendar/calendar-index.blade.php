@@ -14,6 +14,37 @@
                 grid-template-columns: repeat(7, minmax(0, 1fr));
             }
         }
+        .alchemy-cal-agenda-row {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr);
+            gap: 0.75rem;
+        }
+        @media (min-width: 768px) {
+            .alchemy-cal-agenda-row {
+                grid-template-columns: 11.5rem minmax(0, 1fr);
+                gap: 1.25rem;
+                align-items: start;
+            }
+        }
+        .alchemy-cal-agenda-card {
+            display: flex;
+            flex-direction: column;
+            gap: 0.75rem;
+            min-width: 0;
+            width: 100%;
+        }
+        @media (min-width: 640px) {
+            .alchemy-cal-agenda-card {
+                flex-direction: row;
+                align-items: center;
+                justify-content: space-between;
+                gap: 1rem;
+            }
+        }
+        .alchemy-cal-wrap {
+            overflow-wrap: anywhere;
+            word-break: break-word;
+        }
         .alchemy-cal-dot {
             display: inline-block;
             width: 0.5rem;
@@ -219,7 +250,7 @@
         {{-- Week View --}}
         <div class="alchemy-cal-week-7">
             @foreach($days as $day)
-                <div class="rounded-xl border border-base-300 bg-base-100 p-3 flex flex-col gap-2 min-h-72">
+                <div class="rounded-xl border border-base-300 bg-base-100 p-3 flex flex-col gap-2 min-h-72 min-w-0">
                     <div class="flex items-center justify-between pb-2 border-b border-base-300">
                         <div>
                             <div class="text-xs opacity-70">{{ $day['weekday'] }}</div>
@@ -250,7 +281,7 @@
                                         <span class="tabular-nums opacity-75">{{ $event['time_label'] }}</span>
                                         <span class="badge badge-xs {{ $event['badge_class'] }}">{{ $event['source_label'] }}</span>
                                     </div>
-                                    <div class="text-xs font-medium leading-snug">{{ $event['title'] }}</div>
+                                    <div class="text-xs font-medium leading-snug alchemy-cal-wrap">{{ $event['title'] }}</div>
                                     @if($event['meeting_url'])
                                         <div class="text-[11px] text-primary truncate">Video link attached</div>
                                     @endif
@@ -271,8 +302,8 @@
                 </div>
             @else
                 @foreach($groupedDays as $day)
-                    <div class="p-4 grid grid-cols-1 md:grid-cols-12 gap-3">
-                        <div class="md:col-span-3">
+                    <div class="p-4 alchemy-cal-agenda-row" data-slot="calendar-agenda-day">
+                        <div class="min-w-0">
                             <div class="text-sm font-semibold tabular-nums {{ $day['is_today'] ? 'text-primary' : '' }}">
                                 {{ $day['weekday'] }}, {{ $day['month_short'] }} {{ $day['day_number'] }}
                                 @if($day['is_today'])
@@ -281,40 +312,47 @@
                             </div>
                             <div class="text-xs opacity-65 tabular-nums">{{ count($day['events']) }} item(s)</div>
                         </div>
-                        <div class="md:col-span-9 grid gap-2">
+                        <div class="min-w-0 grid gap-2.5" data-slot="calendar-agenda-events">
                             @foreach($day['events'] as $event)
-                                <div class="p-3 rounded-lg border border-base-300 bg-base-200/40 flex flex-wrap items-center justify-between gap-3">
+                                <div class="p-3.5 rounded-lg border border-base-300 bg-base-200/40 alchemy-cal-agenda-card" data-slot="calendar-agenda-card">
                                     <button
                                         type="button"
                                         wire:click="openEvent('{{ $event['kind'] }}', {{ $event['record_id'] }})"
                                         aria-label="Inspect {{ $event['source_label'] }} {{ $event['title'] }} at {{ $event['time_label'] }}"
-                                        class="text-left min-w-0 flex-1 grid gap-1"
+                                        class="text-left min-w-0 flex-1 grid gap-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary rounded-sm"
                                     >
-                                        <div class="flex flex-wrap items-center gap-2">
-                                            <span class="text-xs font-mono tabular-nums opacity-80">{{ $event['time_label'] }}</span>
-                                            <span class="badge badge-xs {{ $event['badge_class'] }}">{{ $event['source_label'] }}</span>
+                                        <div class="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+                                            <span class="text-xs font-mono tabular-nums opacity-80 shrink-0">{{ $event['time_label'] }}</span>
+                                            <span class="badge badge-xs shrink-0 {{ $event['badge_class'] }}">{{ $event['source_label'] }}</span>
                                             @if($event['account_label'])
-                                                <span class="text-xs opacity-65">{{ $event['account_label'] }}</span>
+                                                <span class="text-xs opacity-65 alchemy-cal-wrap">{{ $event['account_label'] }}</span>
                                             @endif
                                         </div>
-                                        <div class="text-sm font-medium">{{ $event['title'] }}</div>
+                                        <div class="text-sm font-medium leading-snug alchemy-cal-wrap">{{ $event['title'] }}</div>
                                         @if($event['linked_label'])
-                                            <div class="text-xs opacity-75">{{ $event['linked_label'] }}</div>
+                                            <div class="text-xs opacity-75 leading-relaxed alchemy-cal-wrap">{{ $event['linked_label'] }}</div>
                                         @endif
                                     </button>
-                                    <div class="flex items-center gap-2 shrink-0">
-                                        @if($event['meeting_url'])
-                                            <a
-                                                href="{{ $event['meeting_url'] }}"
-                                                target="_blank"
-                                                rel="noopener noreferrer"
-                                                class="btn btn-primary btn-xs text-white"
-                                            >Join</a>
-                                        @endif
-                                        @if($event['linked_url'])
-                                            <a href="{{ $event['linked_url'] }}" class="btn btn-outline btn-xs">Open Record</a>
-                                        @endif
-                                    </div>
+                                    @if($event['meeting_url'] || $event['linked_url'])
+                                        <div class="flex flex-wrap items-center gap-2 shrink-0 sm:self-center">
+                                            @if($event['meeting_url'])
+                                                <a
+                                                    href="{{ $event['meeting_url'] }}"
+                                                    target="_blank"
+                                                    rel="noopener noreferrer"
+                                                    aria-label="Join {{ $event['title'] }}"
+                                                    class="btn btn-primary btn-xs text-white"
+                                                >Join</a>
+                                            @endif
+                                            @if($event['linked_url'])
+                                                <a
+                                                    href="{{ $event['linked_url'] }}"
+                                                    aria-label="Open record for {{ $event['title'] }}"
+                                                    class="btn btn-outline btn-xs"
+                                                >Open Record</a>
+                                            @endif
+                                        </div>
+                                    @endif
                                 </div>
                             @endforeach
                         </div>
