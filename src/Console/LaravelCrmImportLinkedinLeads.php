@@ -133,7 +133,6 @@ class LaravelCrmImportLinkedinLeads extends Command
                 $leadSource,
                 $pipeline,
                 $pipelineStage,
-                $playbookService,
                 &$leadsCreated,
                 &$peopleCreated,
                 &$organizationsCreated,
@@ -269,10 +268,6 @@ class LaravelCrmImportLinkedinLeads extends Command
                         'currency' => 'USD',
                     ]);
                     $leadsCreated++;
-
-                    if ($playbookService->ensureInitialTaskForLead($lead)) {
-                        $tasksCreated++;
-                    }
                 }
             });
         }

@@ -119,7 +119,6 @@ class LaravelCrmImportOutreachLeads extends Command
                 $defaultSource,
                 $pipeline,
                 $pipelineStage,
-                $playbookService,
                 &$createdLeads,
                 &$createdPeople,
                 &$createdOrgs,
@@ -216,10 +215,6 @@ class LaravelCrmImportOutreachLeads extends Command
                     'currency' => config('laravel-crm.currency', 'USD'),
                 ]);
                 $createdLeads++;
-
-                if ($playbookService->ensureInitialTaskForLead($lead)) {
-                    $createdTasks++;
-                }
             });
         }
 

@@ -53,48 +53,53 @@ test('evaluates healthy social account in advisory mode with non-round engagemen
 
 test('account_suspended incident triggers 14-day probation with enforced safety pacing even in advisory mode', function () {
     $now = Carbon::parse('2026-12-09 14:00:00');
+    Carbon::setTestNow($now);
 
-    $campaign = LinkedinCampaign::create([
-        'name' => 'IG Cold',
-        'platform' => 'instagram',
-        'account_key' => 'default',
-        'status' => LinkedinCampaign::STATUS_ACTIVE,
-        'dms_sent_count' => 43,
-        'replied_count' => 1, // 2.3% reply rate -> low engagement (7/25)
-    ]);
-
-    for ($i = 0; $i < 4; $i++) {
-        LinkedinCampaignRecipient::create([
-            'linkedin_campaign_id' => $campaign->id,
-            'linkedin_url' => "https://www.instagram.com/user{$i}/",
-            'status' => LinkedinCampaignRecipient::STATUS_FAILED,
-            'last_error_code' => 'transient_dom_error',
-            'updated_at' => $now->copy()->subHours(1),
+    try {
+        $campaign = LinkedinCampaign::create([
+            'name' => 'IG Cold',
+            'platform' => 'instagram',
+            'account_key' => 'default',
+            'status' => LinkedinCampaign::STATUS_ACTIVE,
+            'dms_sent_count' => 43,
+            'replied_count' => 1, // 2.3% reply rate -> low engagement (7/25)
         ]);
+
+        for ($i = 0; $i < 4; $i++) {
+            LinkedinCampaignRecipient::create([
+                'linkedin_campaign_id' => $campaign->id,
+                'linkedin_url' => "https://www.instagram.com/user{$i}/",
+                'status' => LinkedinCampaignRecipient::STATUS_FAILED,
+                'last_error_code' => 'transient_dom_error',
+                'updated_at' => $now->copy()->subHours(1),
+            ]);
+        }
+
+        $service = app(SocialAccountHealthService::class);
+        $health = $service->recordIncident('instagram', 'default', 'account_suspended', null, $now);
+
+        expect($health->last_incident_code)->toBe('account_suspended')
+            ->and($health->probation_until)->not->toBeNull()
+            ->and((int) round($now->diffInDays($health->probation_until)))->toBe(14)
+            ->and($health->isProbationActive($now))->toBeTrue()
+            ->and($health->status)->toBeIn([SocialAccountHealth::STATUS_WARNING, SocialAccountHealth::STATUS_CRITICAL])
+            ->and($health->score)->toBeLessThan(80);
+
+        $payload = $service->toWorkerPayload($health);
+        expect($payload['probation_active'])->toBeTrue()
+            ->and($payload['pacing_policy']['delay_multiplier'])->toBe(2.0)
+            ->and($payload['pacing_policy']['daily_cap_percent'])->toBe(40)
+            ->and($payload['pacing_policy']['disable_backfill'])->toBeTrue()
+            ->and($payload['pacing_policy']['min_delay_seconds'])->toBe(90);
+
+        // Clearing probation restores non-probation advisory pacing
+        $cleared = $service->clearProbation($health, $now);
+        expect($cleared->isProbationActive($now))->toBeFalse()
+            ->and($cleared->pacingPolicy()['disable_backfill'])->toBeFalse()
+            ->and($cleared->pacingPolicy()['delay_multiplier'])->toBe(1.0);
+    } finally {
+        Carbon::setTestNow();
     }
-
-    $service = app(SocialAccountHealthService::class);
-    $health = $service->recordIncident('instagram', 'default', 'account_suspended', null, $now);
-
-    expect($health->last_incident_code)->toBe('account_suspended')
-        ->and($health->probation_until)->not->toBeNull()
-        ->and((int) round($now->diffInDays($health->probation_until)))->toBe(14)
-        ->and($health->isProbationActive())->toBeTrue()
-        ->and($health->status)->toBeIn([SocialAccountHealth::STATUS_WARNING, SocialAccountHealth::STATUS_CRITICAL])
-        ->and($health->score)->toBeLessThan(80);
-
-    $payload = $service->toWorkerPayload($health);
-    expect($payload['probation_active'])->toBeTrue()
-        ->and($payload['pacing_policy']['delay_multiplier'])->toBe(2.0)
-        ->and($payload['pacing_policy']['daily_cap_percent'])->toBe(40)
-        ->and($payload['pacing_policy']['disable_backfill'])->toBeTrue()
-        ->and($payload['pacing_policy']['min_delay_seconds'])->toBe(90);
-
-    // Clearing probation restores non-probation advisory pacing
-    $cleared = $service->clearProbation($health, $now);
-    expect($cleared->isProbationActive())->toBeFalse()
-        ->and($cleared->pacingPolicy()['disable_backfill'])->toBeFalse()
-        ->and($cleared->pacingPolicy()['delay_multiplier'])->toBe(1.0);
 });
 
 test('outreach status endpoint exposes platform_health and fail endpoint accepts account_suspended', function () {

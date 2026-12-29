@@ -343,7 +343,7 @@ it('bulk releases standby leads across the CRM while skipping disqualified compa
         ->and($standbyDnc->fresh()->relay_status)->toBe('standby');
 });
 
-it('does not assign initial playbook tasks to standby leads and assigns them on activation', function () {
+it('does not auto-assign legacy LinkedIn Note playbook tasks to standby leads or on activation', function () {
     $user = User::first() ?: User::create([
         'name' => 'Test Agent',
         'email' => 'agent-standby@example.com',
@@ -373,13 +373,12 @@ it('does not assign initial playbook tasks to standby leads and assigns them on 
         ->and($playbook->ensureInitialTaskForLead($standbyLead))->toBeNull()
         ->and($standbyLead->tasks()->count())->toBe(0);
 
-    // Activating the standby lead assigns its initial task immediately
+    // Activating the standby lead flips relay_status to active without spawning a legacy LinkedIn Note task
     $activated = app(AccountRelayService::class)->activateStandbyLead($standbyLead);
 
     $tasks = $activated->tasks()->whereNull('completed_at')->get();
     expect($activated->relay_status)->toBe('active')
-        ->and($tasks)->toHaveCount(1)
-        ->and($tasks->first()->due_at->isFuture())->toBeTrue();
+        ->and($tasks)->toHaveCount(0);
 });
 
 it('defers incomplete tasks when an active lead is moved to standby while preserving completed tasks', function () {

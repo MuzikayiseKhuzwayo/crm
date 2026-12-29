@@ -1100,16 +1100,7 @@ class OutreachIngestController extends ApiController
                     }
                 }
 
-                // 7. Mandate / backfill initial playbook task for active non-suppressed, non-enrolled leads
-                $initialTask = null;
-                if (! $isSuppressed) {
-                    $playbookService = $this->playbookService ?? app(SalesPlaybookService::class);
-                    $initialTask = $playbookService->ensureInitialTaskForLead($lead);
-                    if ($initialTask) {
-                        $summary['tasks_created']++;
-                    }
-                }
-
+                // Cold outreach is managed at campaign level; do not auto-create per-lead playbook tasks on ingest.
                 return [
                     'client_ref' => $item['client_ref'] ?? null,
                     'action' => $leadAction,
@@ -1118,8 +1109,8 @@ class OutreachIngestController extends ApiController
                     'organization_id' => $organization?->external_id,
                     'owner_id' => $rowOwnerId,
                     'pipeline_stage' => $stage?->name,
-                    'task_id' => $initialTask?->external_id,
-                    'task_name' => $initialTask?->name,
+                    'task_id' => null,
+                    'task_name' => null,
                     'enrollments' => $enrollments,
                 ];
             });

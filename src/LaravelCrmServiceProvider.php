@@ -286,8 +286,8 @@ use VentureDrake\LaravelCrm\Livewire\Settings\Features\FeatureStatusCreate;
 use VentureDrake\LaravelCrm\Livewire\Settings\Features\FeatureStatusEdit;
 use VentureDrake\LaravelCrm\Livewire\Settings\Features\FeatureStatusIndex;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\Calendar\CalendarConnect;
-use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\MeetingNotes\MeetingNotesConnect;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\ClickSend\ClickSendConnect;
+use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\MeetingNotes\MeetingNotesConnect;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\PayPal\PayPalConnect;
 use VentureDrake\LaravelCrm\Livewire\Settings\Integrations\Sms\SmsProviderConnect;
 use VentureDrake\LaravelCrm\Livewire\Settings\Labels\LabelCreate;
@@ -1457,11 +1457,6 @@ class LaravelCrmServiceProvider extends ServiceProvider
                 $schedule->command('laravelcrm:rotate-account-relay')
                     ->name('laravelCrmRotateAccountRelay')
                     ->daily()
-                    ->withoutOverlapping();
-
-                $schedule->command('laravelcrm:generate-playbook-tasks')
-                    ->name('laravelCrmGeneratePlaybookTasks')
-                    ->hourly()
                     ->withoutOverlapping();
 
                 $schedule->command('laravelcrm:reconcile-outreach-tasks --cleanup-stale')

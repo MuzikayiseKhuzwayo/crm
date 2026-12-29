@@ -323,20 +323,19 @@ class AccountRelayService
             $lead->update($updates);
         }
 
-        // Restore any soft-deleted tasks and rebase overdue pending tasks so they are actionable
-        $lead->tasks()->onlyTrashed()->each(function (Task $task) {
-            $task->restore();
-        });
+        // Restore non-legacy soft-deleted tasks and rebase overdue pending tasks so they are actionable
+        $lead->tasks()->onlyTrashed()
+            ->where(function ($q) {
+                $q->whereNull('name')
+                    ->orWhere('name', 'not like', 'LinkedIn Note:%');
+            })
+            ->each(function (Task $task) {
+                $task->restore();
+            });
 
         $lead->tasks()->whereNull('completed_at')->where('due_at', '<', Carbon::now())->each(function (Task $overdueTask) {
             $overdueTask->update(['due_at' => Carbon::now()->addDay()]);
         });
-
-        // Assign initial playbook task on activation when the lead has no open tasks yet
-        $freshLead = $lead->fresh();
-        if ($freshLead && ! $freshLead->tasks()->whereNull('completed_at')->exists()) {
-            app(SalesPlaybookService::class)->ensureInitialTaskForLead($freshLead);
-        }
 
         return $lead->fresh();
     }
