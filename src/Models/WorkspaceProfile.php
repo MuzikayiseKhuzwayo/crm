@@ -488,4 +488,61 @@ class WorkspaceProfile extends Model
 
         return self::sanitizeInstagramHandles(is_array($raw) || is_string($raw) ? $raw : []);
     }
+
+    /**
+     * Build a structured single-offer + ICP brief for semantic opportunity matching and drafting.
+     */
+    public function resolvedOfferBrief(?string $searchOfferContext = null): string
+    {
+        $icp = is_array($this->icp_structured_json) ? $this->icp_structured_json : [];
+        $lines = [];
+
+        $company = trim((string) ($this->company_name ?? ''));
+        $summary = trim((string) ($this->business_summary ?? ''));
+        if ($company !== '' || $summary !== '') {
+            $lines[] = 'Company & Core Offer: '.trim($company.($company !== '' && $summary !== '' ? ' — ' : '').$summary);
+        }
+
+        $formatField = static function (mixed $value): string {
+            if (is_array($value)) {
+                $parts = array_values(array_filter(array_map(
+                    static fn ($item): string => is_scalar($item) ? trim((string) $item) : '',
+                    $value
+                ), static fn (string $v): bool => $v !== ''));
+
+                return implode(', ', array_slice($parts, 0, 12));
+            }
+
+            return is_scalar($value) ? trim((string) $value) : '';
+        };
+
+        $fieldMap = [
+            'Offer / Product' => ['offer', 'product', 'product_description', 'value_proposition', 'core_offer'],
+            'Target Audience / ICP' => ['target_audience', 'icp_summary', 'ideal_customer', 'target_personas', 'target_titles'],
+            'Pain Points Solved' => ['pain_points', 'problems_solved', 'buyer_pains'],
+            'Target Industries' => ['industries', 'target_industries', 'verticals'],
+        ];
+
+        foreach ($fieldMap as $label => $keys) {
+            foreach ($keys as $key) {
+                $formatted = $formatField($icp[$key] ?? null);
+                if ($formatted !== '') {
+                    $lines[] = "{$label}: {$formatted}";
+                    break;
+                }
+            }
+        }
+
+        $keywords = $this->resolvedSearchKeywords();
+        if ($keywords !== []) {
+            $lines[] = 'Offer Keywords: '.implode(', ', array_slice($keywords, 0, 10));
+        }
+
+        $override = trim((string) ($searchOfferContext ?? ''));
+        if ($override !== '') {
+            $lines[] = 'Search Offer Focus: '.$override;
+        }
+
+        return implode("\n", $lines);
+    }
 }

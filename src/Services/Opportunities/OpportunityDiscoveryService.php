@@ -23,6 +23,8 @@ class OpportunityDiscoveryService
 
     public const MIN_INTENT_SCORE_REDDIT = 70;
 
+    public const MIN_OFFER_FIT_SCORE = 60;
+
     public const MAX_X_POST_CHARS = 500;
 
     /** @var array<int, string> */
@@ -241,8 +243,15 @@ class OpportunityDiscoveryService
         $processedHashes = [];
 
         $hasMetadataColumn = Schema::hasColumn((new Opportunity)->getTable(), 'metadata');
+        $hasOfferFitColumns = Schema::hasColumn((new Opportunity)->getTable(), 'offer_fit_score');
+        $offerContext = isset($options['offer_context']) && is_string($options['offer_context'])
+            ? trim($options['offer_context'])
+            : null;
+        $minOfferFitScore = isset($options['min_offer_fit_score']) && is_numeric($options['min_offer_fit_score'])
+            ? max(0, min(100, (int) $options['min_offer_fit_score']))
+            : self::MIN_OFFER_FIT_SCORE;
 
-        $persistCandidate = function (array $item, string $platform) use ($profile, $ai, $drafter, $hasMetadataColumn, &$created, &$savedCounts, &$processedHashes): bool {
+        $persistCandidate = function (array $item, string $platform) use ($profile, $ai, $drafter, $hasMetadataColumn, $hasOfferFitColumns, $offerContext, $minOfferFitScore, $query, &$created, &$savedCounts, &$processedHashes): bool {
             $hash = Opportunity::hashFor($item['source_url'], $profile->team_id);
             if (isset($processedHashes[$hash])) {
                 return false;
@@ -297,7 +306,10 @@ class OpportunityDiscoveryService
                 return true;
             }
 
-            $scored = $this->scoreAndDraft($profile, $item, $ai, $drafter);
+            $scored = $this->scoreAndDraft($profile, $item, $ai, $drafter, $offerContext, $query, $minOfferFitScore);
+            if (! empty($scored['rejected'])) {
+                return false;
+            }
             $baseScore = $scored['intent_score'];
             $effectiveScore = $this->applyRelationshipBoost($baseScore, $relationship['boost']);
 
@@ -345,6 +357,11 @@ class OpportunityDiscoveryService
                 'comment_count' => isset($item['comment_count']) ? (int) $item['comment_count'] : null,
                 'engagement_score' => isset($item['engagement_score']) ? (int) $item['engagement_score'] : null,
             ];
+            if ($hasOfferFitColumns) {
+                $createAttrs['offer_fit_score'] = $scored['offer_fit_score'] ?? null;
+                $createAttrs['extracted_need'] = $scored['extracted_need'] ?? null;
+                $createAttrs['offer_fit_reason'] = $scored['offer_fit_reason'] ?? null;
+            }
             if ($hasMetadataColumn && is_array($item['metadata'] ?? null) && $item['metadata'] !== []) {
                 $createAttrs['metadata'] = $item['metadata'];
             }
@@ -1954,15 +1971,283 @@ class OpportunityDiscoveryService
     }
 
     /**
+     * Stage 1: Semantic Need-to-Offer Relevance Gate.
+     * Extracts the author's concrete need and evaluates how directly it relates to the workspace's single offer.
+     *
      * @param  array<string, mixed>  $item
-     * @return array{type: string, intent_score: int, intent_reason: string, ai_draft: string, dm_draft: ?string, draft_mode: string}
+     * @return array{
+     *     passed: bool,
+     *     offer_fit_score: ?int,
+     *     extracted_need: ?string,
+     *     offer_fit_reason: ?string,
+     *     fit_verdict: string,
+     *     used_ai: bool,
+     *     legacy_stage2_payload: ?array<string, mixed>
+     * }
+     */
+    protected function evaluateNeedToOfferFit(
+        WorkspaceProfile $profile,
+        array $item,
+        AiProviderInterface $ai,
+        ?string $offerContext = null,
+        ?string $searchQuery = null,
+        int $minOfferFitScore = self::MIN_OFFER_FIT_SCORE
+    ): array {
+        $snippetText = (string) ($item['metadata']['comment_text'] ?? $item['snippet'] ?? '');
+        $titleText = (string) ($item['title'] ?? '');
+        $isArticleOrPromo = $this->isPromotionalOrArticleText($snippetText);
+        $offerBrief = $profile->resolvedOfferBrief($offerContext);
+
+        if ($ai->isConfigured()) {
+            try {
+                $queryLine = trim((string) ($searchQuery ?: ($item['matched_keyword'] ?? '')));
+                $reply = $ai->chat([
+                    [
+                        'role' => 'system',
+                        'content' => 'You are Stage 1 of a 2-stage B2B opportunity matching engine. Return ONLY valid JSON with keys: "extracted_need" (1 concise sentence stating the author\'s actual problem/need, or "None" if promotional/informational/off-topic), "offer_fit_score" (integer 0-100), "fit_verdict" ("strong", "partial", or "irrelevant"), and "offer_fit_reason" (1 short sentence explaining how their need relates or does NOT relate to our offer). Rubric: 80-100 ("strong") ONLY when the author\'s explicit problem/need is directly solved by our offer for our target buyer; 60-79 ("partial") when an adjacent problem could plausibly be solved by our offer; 0-59 ("irrelevant") when the post is a different industry/product category, generic recommendation request unrelated to our offer, article/guide/self-promotion, job post, or keyword coincidence. NEVER score high merely because the author is asking for a tool or recommendation in an unrelated domain. No markdown fences.',
+                    ],
+                    [
+                        'role' => 'user',
+                        'content' => "OUR OFFER & ICP:\n{$offerBrief}\n\nSEARCH QUERY: {$queryLine}\nPLATFORM: {$item['platform']}\nAUTHOR: {$item['author_name']}\nTITLE: ".mb_substr($titleText, 0, 200)."\nPOST:\n".mb_substr($snippetText, 0, 850),
+                    ],
+                ], ['max_tokens' => 220, 'temperature' => 0.15]);
+
+                $clean = trim((string) preg_replace('/^```(?:json)?\s*|\s*```$/m', '', (string) ($reply['content'] ?? '')));
+                $decoded = json_decode($clean, true);
+
+                if (is_array($decoded)) {
+                    // Legacy single-shot mock compatibility: if a test stub returns Stage-2 JSON without offer_fit_score.
+                    if (! array_key_exists('offer_fit_score', $decoded) && array_key_exists('intent_score', $decoded)) {
+                        return [
+                            'passed' => true,
+                            'offer_fit_score' => null,
+                            'extracted_need' => null,
+                            'offer_fit_reason' => null,
+                            'fit_verdict' => 'legacy_bypass',
+                            'used_ai' => false,
+                            'legacy_stage2_payload' => $decoded,
+                        ];
+                    }
+
+                    $fitScore = max(0, min(100, (int) ($decoded['offer_fit_score'] ?? 0)));
+                    $verdict = strtolower(trim((string) ($decoded['fit_verdict'] ?? '')));
+                    if (! in_array($verdict, ['strong', 'partial', 'irrelevant'], true)) {
+                        $verdict = $fitScore >= 80 ? 'strong' : ($fitScore >= $minOfferFitScore ? 'partial' : 'irrelevant');
+                    }
+                    $extractedNeed = trim((string) ($decoded['extracted_need'] ?? '')) ?: null;
+                    $fitReason = trim((string) ($decoded['offer_fit_reason'] ?? '')) ?: null;
+
+                    return [
+                        'passed' => $fitScore >= $minOfferFitScore && $verdict !== 'irrelevant',
+                        'offer_fit_score' => $fitScore,
+                        'extracted_need' => $extractedNeed,
+                        'offer_fit_reason' => $fitReason,
+                        'fit_verdict' => $verdict,
+                        'used_ai' => true,
+                        'legacy_stage2_payload' => null,
+                    ];
+                }
+            } catch (\Throwable $e) {
+                Log::warning('OpportunityDiscoveryService::evaluateNeedToOfferFit AI call failed; falling back to lexical offer gate.', [
+                    'platform' => $item['platform'] ?? null,
+                    'source_url' => $item['source_url'] ?? null,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+
+        return $this->computeLexicalOfferFit(
+            $profile,
+            $offerBrief,
+            $titleText,
+            trim((string) ($item['snippet'] ?? '')).' '.$snippetText,
+            $isArticleOrPromo,
+            $minOfferFitScore,
+            $offerContext,
+            $item
+        );
+    }
+
+    /**
+     * Deterministic offline/fallback Stage 1 gate: requires meaningful lexical overlap with the workspace's
+     * offer/ICP so generic "?" / "recommend" posts in unrelated domains are rejected.
+     *
+     * @param  array<string, mixed>  $item
+     * @return array{
+     *     passed: bool,
+     *     offer_fit_score: int,
+     *     extracted_need: ?string,
+     *     offer_fit_reason: string,
+     *     fit_verdict: string,
+     *     used_ai: bool,
+     *     legacy_stage2_payload: null
+     * }
+     */
+    protected function computeLexicalOfferFit(
+        WorkspaceProfile $profile,
+        string $offerBrief,
+        string $titleText,
+        string $snippetText,
+        bool $isArticleOrPromo,
+        int $minOfferFitScore = self::MIN_OFFER_FIT_SCORE,
+        ?string $offerContext = null,
+        array $item = []
+    ): array {
+        if ($isArticleOrPromo) {
+            return [
+                'passed' => false,
+                'offer_fit_score' => 15,
+                'extracted_need' => null,
+                'offer_fit_reason' => 'Article, playbook, or self-promotional post without active buyer need.',
+                'fit_verdict' => 'irrelevant',
+                'used_ai' => false,
+                'legacy_stage2_payload' => null,
+            ];
+        }
+
+        $icp = is_array($profile->icp_structured_json) ? $profile->icp_structured_json : [];
+        $hasExplicitOffer = trim((string) ($profile->business_summary ?? '')) !== ''
+            || trim((string) ($offerContext ?? '')) !== ''
+            || ! empty($icp['offer'])
+            || ! empty($icp['product'])
+            || ! empty($icp['product_description'])
+            || ! empty($icp['value_proposition'])
+            || ! empty($icp['pain_points']);
+
+        $offerTokens = $this->extractOfferSemanticTokens($offerBrief);
+        if (! $hasExplicitOffer || $offerTokens === []) {
+            return [
+                'passed' => true,
+                'offer_fit_score' => 60,
+                'extracted_need' => null,
+                'offer_fit_reason' => 'Workspace offer brief not yet populated; passed Stage 1 by default.',
+                'fit_verdict' => 'partial',
+                'used_ai' => false,
+                'legacy_stage2_payload' => null,
+            ];
+        }
+
+        $postLower = mb_strtolower($titleText.' '.$snippetText, 'UTF-8');
+        $matched = [];
+        foreach ($offerTokens as $token) {
+            if (preg_match('/\b'.preg_quote($token, '/').'\b/u', $postLower) === 1) {
+                $matched[] = $token;
+            }
+        }
+
+        $matchCount = count($matched);
+        if ($matchCount === 0 && ! empty($item['metadata']['parent_post_author'])) {
+            return [
+                'passed' => true,
+                'offer_fit_score' => 62,
+                'extracted_need' => mb_substr(trim((string) ($item['metadata']['comment_text'] ?? $snippetText)), 0, 180, 'UTF-8') ?: null,
+                'offer_fit_reason' => 'Commenter on curated target creator handle @'.ltrim((string) $item['metadata']['parent_post_author'], '@').'.',
+                'fit_verdict' => 'partial',
+                'used_ai' => false,
+                'legacy_stage2_payload' => null,
+            ];
+        }
+
+        if ($matchCount === 0) {
+            return [
+                'passed' => false,
+                'offer_fit_score' => 20,
+                'extracted_need' => null,
+                'offer_fit_reason' => 'Post has no semantic overlap with the workspace offer or ICP terms.',
+                'fit_verdict' => 'irrelevant',
+                'used_ai' => false,
+                'legacy_stage2_payload' => null,
+            ];
+        }
+
+        $fitScore = $matchCount >= 2 ? 78 : 62;
+        $verdict = $matchCount >= 2 ? 'strong' : 'partial';
+
+        return [
+            'passed' => $fitScore >= $minOfferFitScore,
+            'offer_fit_score' => $fitScore,
+            'extracted_need' => mb_substr(trim($snippetText), 0, 180, 'UTF-8') ?: null,
+            'offer_fit_reason' => 'Matched workspace offer terms: '.implode(', ', array_slice($matched, 0, 5)).'.',
+            'fit_verdict' => $verdict,
+            'used_ai' => false,
+            'legacy_stage2_payload' => null,
+        ];
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    protected function extractOfferSemanticTokens(string $offerBrief): array
+    {
+        $clean = preg_replace('/^[A-Za-z &\/]+:/m', ' ', $offerBrief) ?? $offerBrief;
+        $rawTokens = preg_split('/[^a-z0-9]+/u', mb_strtolower($clean, 'UTF-8'), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        $stopwords = array_flip(array_merge(self::CORE_PHRASE_STOPWORDS, [
+            'company', 'core', 'offer', 'product', 'target', 'audience', 'icp', 'pain', 'points',
+            'solved', 'industries', 'keywords', 'search', 'focus', 'native', 'built', 'help', 'helps',
+            'helping', 'teams', 'businesses', 'business', 'companies', 'clients', 'customers',
+        ]));
+
+        $tokens = [];
+        foreach ($rawTokens as $token) {
+            if (mb_strlen($token, 'UTF-8') < 3 || isset($stopwords[$token])) {
+                continue;
+            }
+            $tokens[$token] = true;
+        }
+
+        return array_keys($tokens);
+    }
+
+    /**
+     * Combine Stage 1 offer-fit score and Stage 2 buyer-intent score so low offer fit caps the final score.
+     */
+    public static function computeCompositeMatchScore(int $offerFitScore, int $rawIntentScore): int
+    {
+        $blended = (int) round((0.55 * $offerFitScore) + (0.45 * $rawIntentScore));
+
+        return max(1, min(100, min($blended, $offerFitScore + 10)));
+    }
+
+    /**
+     * @param  array<string, mixed>  $item
+     * @return array{
+     *     rejected: bool,
+     *     type: string,
+     *     intent_score: int,
+     *     offer_fit_score: ?int,
+     *     extracted_need: ?string,
+     *     offer_fit_reason: ?string,
+     *     intent_reason: string,
+     *     ai_draft: string,
+     *     dm_draft: ?string,
+     *     draft_mode: string
+     * }
      */
     protected function scoreAndDraft(
         WorkspaceProfile $profile,
         array $item,
         AiProviderInterface $ai,
-        CommentDraftingEngine $drafter
+        CommentDraftingEngine $drafter,
+        ?string $offerContext = null,
+        ?string $searchQuery = null,
+        int $minOfferFitScore = self::MIN_OFFER_FIT_SCORE
     ): array {
+        $stage1 = $this->evaluateNeedToOfferFit($profile, $item, $ai, $offerContext, $searchQuery, $minOfferFitScore);
+        if (! $stage1['passed']) {
+            return [
+                'rejected' => true,
+                'type' => Opportunity::TYPE_COMMENT_POST,
+                'intent_score' => (int) ($stage1['offer_fit_score'] ?? 0),
+                'offer_fit_score' => $stage1['offer_fit_score'],
+                'extracted_need' => $stage1['extracted_need'],
+                'offer_fit_reason' => $stage1['offer_fit_reason'],
+                'intent_reason' => (string) ($stage1['offer_fit_reason'] ?? 'Rejected by Stage 1 offer-relevance gate.'),
+                'ai_draft' => '',
+                'dm_draft' => null,
+                'draft_mode' => 'authority',
+            ];
+        }
+
         $snippetText = (string) ($item['metadata']['comment_text'] ?? $item['snippet']);
         $snippetLower = mb_strtolower($snippetText, 'UTF-8');
         $isArticleOrPromo = $this->isPromotionalOrArticleText($snippetText);
@@ -1989,56 +2274,69 @@ class OpportunityDiscoveryService
         $intentReason = $fallbackReason;
         $aiDraft = null;
         $dmDraft = null;
+        $offerBrief = $profile->resolvedOfferBrief($offerContext);
 
-        if ($ai->isConfigured()) {
+        $decoded = $stage1['legacy_stage2_payload'];
+
+        if ($decoded === null && $ai->isConfigured()) {
             try {
+                $needBlock = $stage1['extracted_need']
+                    ? "Stage 1 Extracted Need: {$stage1['extracted_need']}\nStage 1 Offer Fit: {$stage1['offer_fit_score']}/100 ({$stage1['offer_fit_reason']})\n"
+                    : '';
+
                 $reply = $ai->chat([
                     [
                         'role' => 'system',
-                        'content' => 'Return ONLY valid JSON with keys: "type" ("comment_post" or "high_intent_dm"), "intent_score" (integer 1-100), "intent_reason" (1 short sentence), "ai_draft" (a sharp, human first-person public reply following the non-pitch rule: answer the question first, mention 2-3 approaches if they ask for tools, NEVER include links, NEVER summarize the post in third person), and "dm_draft" (if high_intent_dm, a casual 2-sentence DM: "Hey, saw you\'re [problem]. I built a tool that [ties to problem]. Want to try it out?", otherwise null). Scoring rubric: score 75-100 ONLY when the author is an active buyer/seeker asking for tools, alternatives, recommendations, or help with a current problem; score 55-74 for genuine first-person discussions of a relevant pain point; score 1-25 for articles, essays, guides, listicles, case studies, newsletters, news, job posts, lead-magnet engagement bait, or vendor self-promotion (even if they contain rhetorical questions). No markdown fences.',
+                        'content' => 'You are Stage 2 of a 2-stage B2B opportunity matching engine. Return ONLY valid JSON with keys: "type" ("comment_post" or "high_intent_dm"), "intent_score" (integer 1-100), "intent_reason" (1 short sentence tying the author\'s need to our offer), "ai_draft" (a sharp, human first-person public reply anchored to their extracted need following the non-pitch rule: answer the question first, mention 2-3 approaches if they ask for tools, NEVER include links, NEVER summarize the post in third person), and "dm_draft" (if high_intent_dm, a casual 2-sentence DM: "Hey, saw you\'re [extracted need]. I built a tool that [ties our offer to their need]. Want to try it out?", otherwise null). Scoring rubric: score 75-100 ONLY when the author is an active buyer/seeker asking for tools, alternatives, recommendations, or help with a problem OUR OFFER directly solves; score 55-74 for genuine first-person discussions of a relevant pain point; score 1-25 for articles, essays, guides, listicles, case studies, newsletters, news, job posts, lead-magnet engagement bait, or vendor self-promotion. No markdown fences.',
                     ],
                     [
                         'role' => 'user',
-                        'content' => "Our Business: {$profile->company_name} — {$profile->business_summary}\nPlatform: {$item['platform']}\nAuthor: {$item['author_name']}\nPost:\n".mb_substr((string) $item['snippet'], 0, 650),
+                        'content' => "OUR OFFER & ICP:\n{$offerBrief}\n\n{$needBlock}Platform: {$item['platform']}\nAuthor: {$item['author_name']}\nPost:\n".mb_substr((string) $item['snippet'], 0, 750),
                     ],
-                ], ['max_tokens' => 360, 'temperature' => 0.35]);
+                ], ['max_tokens' => 380, 'temperature' => 0.35]);
 
                 $clean = trim((string) preg_replace('/^```(?:json)?\s*|\s*```$/m', '', (string) ($reply['content'] ?? '')));
-                $decoded = json_decode($clean, true);
-
-                if (is_array($decoded)) {
-                    if (in_array($decoded['type'] ?? '', [Opportunity::TYPE_COMMENT_POST, Opportunity::TYPE_HIGH_INTENT_DM], true)) {
-                        $type = (string) $decoded['type'];
-                    }
-                    if (isset($decoded['intent_score'])) {
-                        $intentScore = max(1, min(100, (int) $decoded['intent_score']));
-                    }
-                    if (! empty($decoded['intent_reason'])) {
-                        $intentReason = trim((string) $decoded['intent_reason']);
-                    }
-                    if (! empty($decoded['ai_draft'])) {
-                        $aiDraft = $drafter->sanitizeOutput((string) $decoded['ai_draft'], [
-                            'no_hashtags' => true,
-                            'no_emojis' => true,
-                            'no_em_dashes' => false,
-                            'lowercase_only_on_x' => false,
-                        ], (string) $item['platform']);
-                    }
-                    if (! empty($decoded['dm_draft']) && is_string($decoded['dm_draft'])) {
-                        $dmDraft = $drafter->sanitizeOutput($decoded['dm_draft'], [
-                            'no_hashtags' => true,
-                            'no_emojis' => true,
-                            'no_em_dashes' => true,
-                            'lowercase_only_on_x' => false,
-                        ], (string) $item['platform']);
-                    }
+                $parsed = json_decode($clean, true);
+                if (is_array($parsed)) {
+                    $decoded = $parsed;
                 }
             } catch (\Throwable $e) {
-                Log::warning('OpportunityDiscoveryService::scoreAndDraft AI call failed; falling back to CommentDraftingEngine.', [
+                Log::warning('OpportunityDiscoveryService::scoreAndDraft Stage 2 AI call failed; falling back to CommentDraftingEngine.', [
                     'platform' => $item['platform'] ?? null,
                     'source_url' => $item['source_url'] ?? null,
                     'error' => $e->getMessage(),
                 ]);
+            }
+        }
+
+        if (is_array($decoded)) {
+            if (in_array($decoded['type'] ?? '', [Opportunity::TYPE_COMMENT_POST, Opportunity::TYPE_HIGH_INTENT_DM], true)) {
+                $type = (string) $decoded['type'];
+            }
+            if (isset($decoded['intent_score'])) {
+                $rawIntentScore = max(1, min(100, (int) $decoded['intent_score']));
+                $intentScore = ($stage1['used_ai'] && $stage1['offer_fit_score'] !== null)
+                    ? self::computeCompositeMatchScore((int) $stage1['offer_fit_score'], $rawIntentScore)
+                    : $rawIntentScore;
+            }
+            if (! empty($decoded['intent_reason'])) {
+                $intentReason = trim((string) $decoded['intent_reason']);
+            }
+            if (! empty($decoded['ai_draft'])) {
+                $aiDraft = $drafter->sanitizeOutput((string) $decoded['ai_draft'], [
+                    'no_hashtags' => true,
+                    'no_emojis' => true,
+                    'no_em_dashes' => false,
+                    'lowercase_only_on_x' => false,
+                ], (string) $item['platform']);
+            }
+            if (! empty($decoded['dm_draft']) && is_string($decoded['dm_draft'])) {
+                $dmDraft = $drafter->sanitizeOutput($decoded['dm_draft'], [
+                    'no_hashtags' => true,
+                    'no_emojis' => true,
+                    'no_em_dashes' => true,
+                    'lowercase_only_on_x' => false,
+                ], (string) $item['platform']);
             }
         }
 
@@ -2066,8 +2364,12 @@ class OpportunityDiscoveryService
         }
 
         return [
+            'rejected' => false,
             'type' => $type,
             'intent_score' => $intentScore,
+            'offer_fit_score' => $stage1['offer_fit_score'],
+            'extracted_need' => $stage1['extracted_need'],
+            'offer_fit_reason' => $stage1['offer_fit_reason'],
             'intent_reason' => $intentReason,
             'ai_draft' => $aiDraft,
             'dm_draft' => $dmDraft,

@@ -878,6 +878,14 @@
                                         (+{{ $boostDelta }} repeat)
                                     @endif
                                 </span>
+                                @if ($opp->offer_fit_score !== null)
+                                    <span
+                                        class="badge {{ $opp->offer_fit_score >= 80 ? 'badge-primary badge-soft' : 'badge-outline' }} badge-sm font-mono tabular-nums"
+                                        title="{{ $opp->offer_fit_reason ?: 'Stage 1 Need-to-Offer semantic fit' }}"
+                                    >
+                                        Offer Fit {{ $opp->offer_fit_score }}/100
+                                    </span>
+                                @endif
                                 @if ($effectivePostedAt)
                                     <span
                                         class="badge badge-ghost badge-sm tabular-nums"
@@ -965,6 +973,12 @@
                     </div>
 
                     <p class="text-sm text-base-content/80 whitespace-pre-line line-clamp-4">{{ $opp->snippet }}</p>
+
+                    @if ($opp->extracted_need)
+                        <p class="text-xs text-base-content/70">
+                            <strong>Detected need:</strong> {{ $opp->extracted_need }}
+                        </p>
+                    @endif
 
                     @if ($opp->intent_reason)
                         <p class="text-xs text-base-content/60">

@@ -20,6 +20,8 @@ class FailLinkedinTaskRequest extends FormRequest
         'email_required',
         'profile_unavailable',
         'cannot_message',
+        'facebook_page_detected',
+        'thread_messages_missing',
         'connection_removed',
         'rate_limited',
         'captcha_detected',

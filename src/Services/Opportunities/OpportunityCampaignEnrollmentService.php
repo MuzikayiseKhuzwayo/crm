@@ -152,6 +152,7 @@ class OpportunityCampaignEnrollmentService
         $searchOptions = [
             'only_platform' => $search->effectivePlatform(),
             'max_post_age_days' => (int) ($search->max_post_age_days ?: OpportunitySearch::DEFAULT_MAX_POST_AGE_DAYS),
+            'offer_context' => $search->offer_context,
         ];
         if ($search->isInstagram()) {
             $handles = $search->resolvedTargetHandles($profile);

@@ -112,6 +112,7 @@ class RedditOpportunityCampaignService
             'excluded_subreddits' => $search->resolvedExcludedSubreddits(),
             'max_post_age_days' => max(1, (int) ($search->max_post_age_days ?: OpportunitySearch::DEFAULT_REDDIT_MAX_POST_AGE_DAYS)),
             'max_comment_count' => $search->resolvedMaxCommentCount(),
+            'offer_context' => $search->offer_context,
         ]);
 
         $found = $discovery->discoverForWorkspace($profile, $search->query, $maxPerSource);

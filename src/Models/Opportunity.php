@@ -101,6 +101,7 @@ class Opportunity extends Model
         'cost_micro_usd' => 'integer',
         'intent_score' => 'integer',
         'base_intent_score' => 'integer',
+        'offer_fit_score' => 'integer',
         'author_touchpoint_count' => 'integer',
         'draft_history_json' => 'array',
         'metadata' => 'array',

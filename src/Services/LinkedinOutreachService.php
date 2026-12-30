@@ -1994,6 +1994,112 @@ class LinkedinOutreachService
                 return;
             }
 
+            if ($code === 'facebook_page_detected') {
+                $platform = $campaign->effectivePlatform();
+                $existingMeta = is_array($recipient->metadata) ? $recipient->metadata : [];
+                $mergedMeta = array_merge($existingMeta, $metadata, [
+                    'is_facebook_page' => true,
+                    'facebook_page_detected_at' => $now->toIso8601String(),
+                ]);
+
+                $pageName = trim((string) ($metadata['page_name'] ?? ''));
+                $pageCategory = trim((string) ($metadata['page_category'] ?? ''));
+                $resolvedMessage = trim((string) $errorMessage) !== ''
+                    ? trim((string) $errorMessage)
+                    : 'Facebook Business Page detected'.($pageName !== '' ? " ({$pageName})" : '').'; removed from Facebook outreach.';
+
+                $recipient->update(array_merge($clearLease, [
+                    'status' => LinkedinCampaignRecipient::STATUS_SKIPPED,
+                    'next_action_at' => null,
+                    'attempt_count' => 0,
+                    'last_error_code' => 'facebook_page_detected',
+                    'last_error_message' => $resolvedMessage,
+                    'metadata' => $mergedMeta,
+                ]));
+
+                LinkedinOutreachEvent::create([
+                    'team_id' => $recipient->team_id ?? $campaign->team_id,
+                    'linkedin_campaign_id' => $campaign->id,
+                    'linkedin_campaign_recipient_id' => $recipient->id,
+                    'platform' => $platform,
+                    'account_key' => $campaign->effectiveAccountKey(),
+                    'action' => LinkedinOutreachEvent::ACTION_SKIPPED,
+                    'step' => (int) $recipient->current_step + 1,
+                    'payload' => array_merge($metadata, [
+                        'error_code' => 'facebook_page_detected',
+                        'message' => $resolvedMessage,
+                    ]),
+                    'occurred_at' => $now,
+                ]);
+
+                if ($platform !== LinkedinCampaign::PLATFORM_EMAIL) {
+                    $this->handleChannelUnreachable(
+                        $recipient,
+                        $campaign,
+                        'facebook_page_detected',
+                        $resolvedMessage,
+                        $metadata,
+                        $now,
+                        1
+                    );
+                }
+
+                $details = array_filter([
+                    $pageName !== '' ? "Page: {$pageName}" : null,
+                    $pageCategory !== '' ? "Category: {$pageCategory}" : null,
+                    ! empty($metadata['discovered_contacts']['website']) ? 'Website: '.$metadata['discovered_contacts']['website'] : null,
+                ]);
+                $noteContent = "[{$campaign->name}] Skipped Facebook Business Page and removed from campaign"
+                    .($details !== [] ? ' ('.implode(' · ', $details).')' : '')
+                    .'. Use Decision-Maker Research to find the Founder/Owner instead.';
+                $this->logCrmNoteAndActivity($recipient, $campaign, $noteContent, $now);
+
+                return;
+            }
+
+            if ($code === 'thread_messages_missing') {
+                $platform = $campaign->effectivePlatform();
+                $existingMeta = is_array($recipient->metadata) ? $recipient->metadata : [];
+                $mergedMeta = array_merge($existingMeta, $metadata, [
+                    'thread_messages_missing' => true,
+                    'thread_messages_missing_at' => $now->toIso8601String(),
+                    'missing_at_step' => (int) $recipient->current_step + 1,
+                ]);
+
+                $resolvedMessage = trim((string) $errorMessage) !== ''
+                    ? trim((string) $errorMessage)
+                    : 'Prior outbound messages were deleted or missing in Messenger thread; removed from campaign.';
+
+                $recipient->update(array_merge($clearLease, [
+                    'status' => LinkedinCampaignRecipient::STATUS_SKIPPED,
+                    'next_action_at' => null,
+                    'attempt_count' => 0,
+                    'last_error_code' => 'thread_messages_missing',
+                    'last_error_message' => $resolvedMessage,
+                    'metadata' => $mergedMeta,
+                ]));
+
+                LinkedinOutreachEvent::create([
+                    'team_id' => $recipient->team_id ?? $campaign->team_id,
+                    'linkedin_campaign_id' => $campaign->id,
+                    'linkedin_campaign_recipient_id' => $recipient->id,
+                    'platform' => $platform,
+                    'account_key' => $campaign->effectiveAccountKey(),
+                    'action' => LinkedinOutreachEvent::ACTION_SKIPPED,
+                    'step' => (int) $recipient->current_step + 1,
+                    'payload' => array_merge($metadata, [
+                        'error_code' => 'thread_messages_missing',
+                        'message' => $resolvedMessage,
+                    ]),
+                    'occurred_at' => $now,
+                ]);
+
+                $noteContent = "[{$campaign->name}] Aborted follow-up DM and removed recipient from campaign: prior Messenger messages were missing/deleted.";
+                $this->logCrmNoteAndActivity($recipient, $campaign, $noteContent, $now);
+
+                return;
+            }
+
             if ($code === 'connection_removed') {
                 $platform = $campaign->effectivePlatform();
                 $existingMeta = is_array($recipient->metadata) ? $recipient->metadata : [];

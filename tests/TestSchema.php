@@ -2307,6 +2307,9 @@ class TestSchema
                 $table->string('matched_keyword', 255)->nullable();
                 $table->unsignedTinyInteger('intent_score')->default(60)->index();
                 $table->unsignedTinyInteger('base_intent_score')->nullable();
+                $table->unsignedTinyInteger('offer_fit_score')->nullable()->index();
+                $table->text('extracted_need')->nullable();
+                $table->text('offer_fit_reason')->nullable();
                 $table->unsignedInteger('author_touchpoint_count')->default(0)->index();
                 $table->string('relationship_stage', 24)->default('cold')->index();
                 $table->text('intent_reason')->nullable();
@@ -2357,6 +2360,7 @@ class TestSchema
                 $table->unsignedBigInteger('user_created_id')->nullable()->index();
                 $table->string('name', 160);
                 $table->string('query', 255);
+                $table->text('offer_context')->nullable();
                 $table->string('platform', 32)->default('linkedin')->index();
                 $table->json('target_subreddits')->nullable();
                 $table->json('excluded_subreddits')->nullable();

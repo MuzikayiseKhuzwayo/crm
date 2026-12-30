@@ -140,6 +140,7 @@ class HackerNewsOpportunityCampaignService
             'hn_algolia_only' => true,
             'hn_types' => $search->resolvedHnTypes(),
             'max_post_age_days' => (int) ($search->max_post_age_days ?: OpportunitySearch::DEFAULT_MAX_POST_AGE_DAYS),
+            'offer_context' => $search->offer_context,
         ])->discoverForWorkspace($profile, $search->query, $maxPerSource);
 
         $enrichedCount = 0;
