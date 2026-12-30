@@ -113,8 +113,8 @@ it('supports creating and listing custom workspace voice profiles without breaki
     $ids = array_column($profiles, 'id');
 
     expect($ids)->toContain('custom_founder')
-        ->and($ids)->toContain('dubstrata')
-        ->and($ids)->toContain('techfusion_automata');
+        ->and($ids)->toContain('techfusion_automata')
+        ->and($ids)->not->toContain('dubstrata');
 
     $active = $service->getActiveProfile(42);
     expect($active['brand_persona'])->toBe('custom_founder')

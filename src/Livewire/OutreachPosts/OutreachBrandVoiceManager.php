@@ -15,7 +15,7 @@ class OutreachBrandVoiceManager extends Component
     use AuthorizesRequests;
     use Toast;
 
-    public string $brand_persona = LinkedinCampaign::PERSONA_DUBSTRATA;
+    public string $brand_persona = LinkedinCampaign::PERSONA_TECHFUSION_AUTOMATA;
 
     public string $new_profile_name = '';
 

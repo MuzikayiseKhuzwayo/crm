@@ -139,7 +139,7 @@ class OpportunityDiscoveryService
                 ? ['candidates' => [], 'count' => 0, 'provider' => null, 'status' => 'skipped', 'message' => 'HN Algolia-only search']
                 : $this->fetchPlatformViaSerp($platform, $treg, $profile->team_id, $query, $fetchTarget, $options);
             foreach ($serpResult['candidates'] as $cand) {
-                $urlKey = strtolower(trim((string) ($cand['source_url'] ?? '')));
+                $urlKey = Opportunity::canonicalizeSourceUrl((string) ($cand['source_url'] ?? ''));
                 if ($urlKey !== '' && ! isset($seenUrls[$urlKey])) {
                     $seenUrls[$urlKey] = true;
                     $platformCandidates[] = $cand;
@@ -194,7 +194,7 @@ class OpportunityDiscoveryService
                 };
 
                 foreach ($directCandidates as $cand) {
-                    $urlKey = strtolower(trim((string) ($cand['source_url'] ?? '')));
+                    $urlKey = Opportunity::canonicalizeSourceUrl((string) ($cand['source_url'] ?? ''));
                     if ($urlKey !== '' && ! isset($seenUrls[$urlKey])) {
                         $seenUrls[$urlKey] = true;
                         $platformCandidates[] = $cand;
@@ -241,6 +241,7 @@ class OpportunityDiscoveryService
         $created = collect();
         $savedCounts = array_fill_keys(WorkspaceProfile::DISCOVERY_PLATFORMS, 0);
         $processedHashes = [];
+        $processedFingerprints = [];
 
         $hasMetadataColumn = Schema::hasColumn((new Opportunity)->getTable(), 'metadata');
         $hasOfferFitColumns = Schema::hasColumn((new Opportunity)->getTable(), 'offer_fit_score');
@@ -251,19 +252,63 @@ class OpportunityDiscoveryService
             ? max(0, min(100, (int) $options['min_offer_fit_score']))
             : self::MIN_OFFER_FIT_SCORE;
 
-        $persistCandidate = function (array $item, string $platform) use ($profile, $ai, $drafter, $hasMetadataColumn, $hasOfferFitColumns, $offerContext, $minOfferFitScore, $query, &$created, &$savedCounts, &$processedHashes): bool {
+        $buildContentFingerprint = static function (array $item, string $platform): ?string {
+            $titleNorm = trim((string) preg_replace('/\s+/', ' ', mb_strtolower((string) ($item['title'] ?? ''), 'UTF-8')));
+            $titleKey = mb_substr($titleNorm, 0, 75, 'UTF-8');
+            if (mb_strlen($titleKey, 'UTF-8') < 25) {
+                return null;
+            }
+            $authorNorm = trim(mb_strtolower((string) ($item['author_name'] ?? ''), 'UTF-8'));
+
+            return $platform.'|'.$authorNorm.'|'.$titleKey;
+        };
+
+        $persistCandidate = function (array $item, string $platform) use ($profile, $ai, $drafter, $hasMetadataColumn, $hasOfferFitColumns, $offerContext, $minOfferFitScore, $query, $buildContentFingerprint, &$created, &$savedCounts, &$processedHashes, &$processedFingerprints): bool {
             $hash = Opportunity::hashFor($item['source_url'], $profile->team_id);
+            $rawHash = Opportunity::rawHashFor($item['source_url'], $profile->team_id);
             if (isset($processedHashes[$hash])) {
                 return false;
             }
             $processedHashes[$hash] = true;
 
+            $fingerprint = $buildContentFingerprint($item, $platform);
+            if ($fingerprint !== null) {
+                if (isset($processedFingerprints[$fingerprint])) {
+                    return false;
+                }
+                $processedFingerprints[$fingerprint] = true;
+            }
+
             $minScore = $platform === 'reddit' ? self::MIN_INTENT_SCORE_REDDIT : self::MIN_INTENT_SCORE;
 
             $existing = Opportunity::withoutGlobalScopes()
+                ->withTrashed()
                 ->where('team_id', $profile->team_id)
-                ->where('source_hash', $hash)
+                ->whereIn('source_hash', array_values(array_unique([$hash, $rawHash])))
                 ->first();
+
+            // Secondary dedup: catch same post/comment cross-posted under a different URL/activity ID
+            if (! $existing && $fingerprint !== null) {
+                $titlePrefix = mb_substr(trim((string) ($item['title'] ?? '')), 0, 60, 'UTF-8');
+                $authorName = trim((string) ($item['author_name'] ?? ''));
+                if (mb_strlen($titlePrefix, 'UTF-8') >= 25) {
+                    $dupQuery = Opportunity::withoutGlobalScopes()
+                        ->withTrashed()
+                        ->where('team_id', $profile->team_id)
+                        ->where('platform', $platform)
+                        ->where('title', 'like', $titlePrefix.'%')
+                        ->where('created_at', '>=', now()->subDays(30));
+                    if ($authorName !== '') {
+                        $dupQuery->where('author_name', $authorName);
+                    }
+                    $existing = $dupQuery->first();
+                }
+            }
+
+            // Never re-import a soft-deleted / dismissed opportunity
+            if ($existing && $existing->trashed()) {
+                return false;
+            }
 
             $relationship = $this->resolveAuthorRelationship($profile->team_id, $item, $hash);
 

@@ -25,18 +25,13 @@ class OutreachBrandVoiceService
     }
 
     /**
-     * Return all available voice profiles for a workspace (custom DB profiles + pre-seeded defaults).
+     * Return all available voice profiles for a workspace (custom DB profiles + Techfusion default).
      *
      * @return array<int, array{id: string, name: string, is_custom: bool}>
      */
     public function listProfilesForWorkspace(?int $teamId = null): array
     {
         $items = [
-            LinkedinCampaign::PERSONA_DUBSTRATA => [
-                'id' => LinkedinCampaign::PERSONA_DUBSTRATA,
-                'name' => 'Dubstrata',
-                'is_custom' => false,
-            ],
             LinkedinCampaign::PERSONA_TECHFUSION_AUTOMATA => [
                 'id' => LinkedinCampaign::PERSONA_TECHFUSION_AUTOMATA,
                 'name' => 'Techfusion Automata',
@@ -63,6 +58,19 @@ class OutreachBrandVoiceService
         }
 
         return array_values($items);
+    }
+
+    /**
+     * Delete a workspace brand voice profile record.
+     */
+    public function deleteProfile(string $brandPersona, ?int $teamId = null): bool
+    {
+        $record = $this->findRecord($this->normalizePersona($brandPersona), $teamId);
+        if (! $record) {
+            return false;
+        }
+
+        return (bool) $record->delete();
     }
 
     /**

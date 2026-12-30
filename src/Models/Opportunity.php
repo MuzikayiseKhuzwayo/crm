@@ -219,8 +219,82 @@ class Opportunity extends Model
         return 'active';
     }
 
-    public static function hashFor(string $url, ?int $teamId = null): string
+    /**
+     * Canonicalize a post/comment URL so equivalent platform links (e.g. LinkedIn feed/update
+     * vs /posts/...-activity-<id>, old.reddit.com vs www.reddit.com with tracking params,
+     * twitter.com vs x.com) hash to the exact same identifier.
+     */
+    public static function canonicalizeSourceUrl(string $url): string
+    {
+        $trimmed = trim($url);
+        if ($trimmed === '') {
+            return '';
+        }
+
+        $lower = strtolower($trimmed);
+
+        // LinkedIn: unify /feed/update/urn:li:activity:<id>/ and /posts/<slug>-activity-<id>-<hash>
+        if (str_contains($lower, 'linkedin.com')) {
+            $commentSuffix = '';
+            if (preg_match('/commenturn=([^&]+)/i', $trimmed, $cm)) {
+                $commentSuffix = '|comment:'.strtolower(urldecode($cm[1]));
+            }
+            if (preg_match('/urn:li:(activity|ugcpost|share):(\d+)/i', $lower, $m)) {
+                return 'linkedin:'.$m[1].':'.$m[2].$commentSuffix;
+            }
+            if (preg_match('/-(activity|ugcpost|share)-(\d{10,})/i', $lower, $m)) {
+                return 'linkedin:'.$m[1].':'.$m[2].$commentSuffix;
+            }
+        }
+
+        // X / Twitter: unify twitter.com, mobile.twitter.com, x.com by status ID
+        if (preg_match('~https?://(?:www\.|mobile\.)?(?:twitter\.com|x\.com)/[^/?#]+/status/(\d+)~i', $lower, $m)) {
+            return 'x:status:'.$m[1];
+        }
+
+        // Hacker News: unify by item ID
+        if (str_contains($lower, 'news.ycombinator.com/item') && preg_match('/[?&]id=(\d+)/i', $lower, $m)) {
+            return 'hn:item:'.$m[1];
+        }
+
+        // Reddit: unify old./m./np./www. and strip query/fragment
+        if (preg_match('~https?://(?:www\.|old\.|m\.|np\.)?reddit\.com(/r/[^/?#]+/comments/[a-z0-9]+(?:/[^/?#]+/[a-z0-9]+)?)~i', $lower, $m)) {
+            return 'reddit:'.rtrim($m[1], '/');
+        }
+
+        // Generic normalization: strip fragment, tracking query params, www./m./mobile. prefix, trailing slash
+        $parts = parse_url($lower);
+        if (! is_array($parts) || empty($parts['host'])) {
+            return rtrim($lower, '/');
+        }
+
+        $host = preg_replace('/^(www\.|m\.|mobile\.)/', '', (string) $parts['host']) ?? (string) $parts['host'];
+        $path = rtrim((string) ($parts['path'] ?? ''), '/');
+        $queryStr = '';
+        if (! empty($parts['query'])) {
+            parse_str($parts['query'], $qParams);
+            foreach (array_keys($qParams) as $k) {
+                $kl = strtolower((string) $k);
+                if (str_starts_with($kl, 'utm_') || in_array($kl, ['fbclid', 'igsh', 'igshid', 'rdt', 'ref', 'trk', 'rcm', 'si', 's', 't'], true)) {
+                    unset($qParams[$k]);
+                }
+            }
+            if ($qParams !== []) {
+                ksort($qParams);
+                $queryStr = '?'.http_build_query($qParams);
+            }
+        }
+
+        return $host.$path.$queryStr;
+    }
+
+    public static function rawHashFor(string $url, ?int $teamId = null): string
     {
         return hash('sha256', ($teamId ?? 'global').'|'.strtolower(trim($url)));
+    }
+
+    public static function hashFor(string $url, ?int $teamId = null): string
+    {
+        return hash('sha256', ($teamId ?? 'global').'|'.self::canonicalizeSourceUrl($url));
     }
 }
