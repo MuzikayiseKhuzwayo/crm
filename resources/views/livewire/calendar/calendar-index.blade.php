@@ -57,6 +57,7 @@
         .alchemy-cal-dot-primary { background-color: oklch(0.65 0.18 165); }
         .alchemy-cal-dot-accent { background-color: oklch(0.70 0.16 195); }
         .alchemy-cal-dot-warning { background-color: oklch(0.78 0.16 80); }
+        .alchemy-cal-dot-success { background-color: oklch(0.65 0.17 150); }
         .alchemy-cal-dot-error { background-color: oklch(0.64 0.22 25); }
     </style>
     <x-mary-header title="Calendar" subtitle="Unified schedule across connected Google/ICS calendars, email mailboxes, bookings, tasks, and invoices" class="mb-4" progress-indicator>
@@ -156,6 +157,11 @@
                 <span>Tasks</span>
             </label>
             <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input type="checkbox" wire:model.live="showCompletedTasks" class="checkbox checkbox-xs checkbox-primary" />
+                <span class="alchemy-cal-dot alchemy-cal-dot-success"></span>
+                <span>Completed Tasks</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
                 <input type="checkbox" wire:model.live="showInvoices" class="checkbox checkbox-xs checkbox-primary" />
                 <span class="alchemy-cal-dot alchemy-cal-dot-error"></span>
                 <span>Invoices Due</span>
@@ -223,11 +229,11 @@
                                         type="button"
                                         wire:click="openEvent('{{ $event['kind'] }}', {{ $event['record_id'] }})"
                                         aria-label="Inspect {{ $event['source_label'] }} {{ $event['title'] }} at {{ $event['time_label'] }}"
-                                        class="w-full min-w-0 text-left px-1.5 py-1 rounded-md border border-base-300 bg-base-200/60 hover:bg-base-200 text-xs leading-tight flex items-center gap-1.5 transition-colors"
+                                        class="w-full min-w-0 text-left px-1.5 py-1 rounded-md border {{ ($event['task_status'] ?? '') === 'uncompleted' ? 'border-error/40 bg-error/5 hover:bg-error/10' : 'border-base-300 bg-base-200/60 hover:bg-base-200' }} text-xs leading-tight flex items-center gap-1.5 transition-colors"
                                     >
                                         <span class="alchemy-cal-dot {{ $dotMod }}"></span>
                                         <span class="tabular-nums opacity-70 shrink-0">{{ $event['short_time'] ?? '' }}</span>
-                                        <span class="truncate font-medium">{{ $event['title'] }}</span>
+                                        <span class="truncate font-medium {{ ($event['task_status'] ?? '') === 'completed' ? 'line-through opacity-70' : '' }}">{{ $event['title'] }}</span>
                                     </button>
                                 @endforeach
 
@@ -281,7 +287,10 @@
                                         <span class="tabular-nums opacity-75">{{ $event['time_label'] }}</span>
                                         <span class="badge badge-xs {{ $event['badge_class'] }}">{{ $event['source_label'] }}</span>
                                     </div>
-                                    <div class="text-xs font-medium leading-snug alchemy-cal-wrap">{{ $event['title'] }}</div>
+                                    <div class="text-xs font-medium leading-snug alchemy-cal-wrap {{ ($event['task_status'] ?? '') === 'completed' ? 'line-through opacity-70' : '' }}">{{ $event['title'] }}</div>
+                                    @if(($event['task_status'] ?? '') === 'uncompleted' && ! empty($event['uncompleted_reason']))
+                                        <div class="text-[11px] text-error alchemy-cal-wrap">Uncompleted: {{ \Illuminate\Support\Str::limit($event['uncompleted_reason'], 70) }}</div>
+                                    @endif
                                     @if($event['meeting_url'])
                                         <div class="text-[11px] text-primary truncate">Video link attached</div>
                                     @endif
@@ -328,7 +337,12 @@
                                                 <span class="text-xs opacity-65 alchemy-cal-wrap">{{ $event['account_label'] }}</span>
                                             @endif
                                         </div>
-                                        <div class="text-sm font-medium leading-snug alchemy-cal-wrap">{{ $event['title'] }}</div>
+                                        <div class="text-sm font-medium leading-snug alchemy-cal-wrap {{ ($event['task_status'] ?? '') === 'completed' ? 'line-through opacity-70' : '' }}">{{ $event['title'] }}</div>
+                                        @if(($event['task_status'] ?? '') === 'uncompleted' && ! empty($event['uncompleted_reason']))
+                                            <div class="text-xs text-error leading-relaxed alchemy-cal-wrap">
+                                                <span class="font-medium">Uncompleted reason:</span> {{ $event['uncompleted_reason'] }}
+                                            </div>
+                                        @endif
                                         @if($event['linked_label'])
                                             <div class="text-xs opacity-75 leading-relaxed alchemy-cal-wrap">{{ $event['linked_label'] }}</div>
                                         @endif
@@ -425,6 +439,43 @@
                         <div class="rounded-lg border border-base-300 bg-base-200/40 p-3 text-xs whitespace-pre-line max-h-48 overflow-y-auto">{{ $selectedEvent['description'] }}</div>
                     </div>
                 @endif
+
+                @if(($selectedEvent['kind'] ?? '') === 'task' && ($selectedEvent['task_status'] ?? '') === 'uncompleted')
+                    <div class="rounded-lg border border-error/40 bg-error/10 p-3 grid gap-1 text-xs" data-slot="task-uncompleted-reason">
+                        <div class="font-semibold text-error">
+                            Marked uncompleted{{ ! empty($selectedEvent['uncompleted_at_label']) ? ' · '.$selectedEvent['uncompleted_at_label'] : '' }}
+                        </div>
+                        @if(! empty($selectedEvent['uncompleted_reason']))
+                            <div class="whitespace-pre-line text-base-content">{{ $selectedEvent['uncompleted_reason'] }}</div>
+                        @endif
+                    </div>
+                @endif
+
+                @if(($selectedEvent['kind'] ?? '') === 'task' && $showUncompleteForm)
+                    <form wire:submit="markSelectedUncompleted" class="rounded-lg border border-base-300 bg-base-200/40 p-3 grid gap-3" data-slot="task-uncomplete-form">
+                        <x-mary-textarea
+                            wire:model="uncompleteReason"
+                            label="Reason task was not completed"
+                            placeholder="Explain why this task was not completed (e.g. waiting on client reply, rescheduled, blocked)..."
+                            rows="3"
+                            required
+                        />
+                        <div class="flex justify-end gap-2">
+                            <x-mary-button
+                                type="button"
+                                label="Cancel"
+                                wire:click="cancelUncompleteForm"
+                                class="btn-outline btn-sm"
+                            />
+                            <x-mary-button
+                                type="submit"
+                                label="Confirm Uncompleted"
+                                spinner="markSelectedUncompleted"
+                                class="btn-error btn-sm text-white"
+                            />
+                        </div>
+                    </form>
+                @endif
             </div>
 
             <x-slot:actions>
@@ -439,8 +490,15 @@
                 @if($selectedEvent['meeting_url'])
                     <a href="{{ $selectedEvent['meeting_url'] }}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm text-white">Join Meeting</a>
                 @endif
-                @if($selectedEvent['kind'] === 'task')
-                    <x-mary-button label="Mark Complete" wire:click="completeSelected" class="btn-success btn-sm text-white" spinner="completeSelected" />
+                @if($selectedEvent['kind'] === 'task' && ! $showUncompleteForm)
+                    <x-mary-button
+                        label="{{ ($selectedEvent['task_status'] ?? '') === 'uncompleted' ? 'Edit Uncompleted Reason' : 'Mark Uncompleted' }}"
+                        wire:click="openUncompleteForm"
+                        class="btn-error btn-outline btn-sm"
+                    />
+                    @if(($selectedEvent['task_status'] ?? 'open') !== 'completed')
+                        <x-mary-button label="Mark Complete" wire:click="completeSelected" class="btn-success btn-sm text-white" spinner="completeSelected" />
+                    @endif
                 @endif
                 <x-mary-button label="Close" wire:click="closeEventModal" class="btn-outline btn-sm" />
             </x-slot:actions>

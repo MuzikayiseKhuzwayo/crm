@@ -44,11 +44,17 @@ class CalendarIndex extends Component
 
     public bool $showTasks = true;
 
+    public bool $showCompletedTasks = false;
+
     public bool $showInvoices = true;
 
     public string $search = '';
 
     public bool $showEventModal = false;
+
+    public bool $showUncompleteForm = false;
+
+    public string $uncompleteReason = '';
 
     /**
      * @var array<string, mixed>|null
@@ -140,6 +146,10 @@ class CalendarIndex extends Component
 
     public function openEvent(string $kind, int $id): void
     {
+        $this->showUncompleteForm = false;
+        $this->uncompleteReason = '';
+        $this->resetValidation('uncompleteReason');
+
         $events = $this->collectEvents();
         foreach ($events as $event) {
             if ($event['kind'] === $kind && (int) $event['record_id'] === $id) {
@@ -154,6 +164,9 @@ class CalendarIndex extends Component
     public function closeEventModal(): void
     {
         $this->showEventModal = false;
+        $this->showUncompleteForm = false;
+        $this->uncompleteReason = '';
+        $this->resetValidation('uncompleteReason');
         $this->selectedEvent = null;
     }
 
@@ -320,11 +333,69 @@ class CalendarIndex extends Component
             $task = Task::find($id);
             if ($task) {
                 $this->authorize('update', $task);
-                $task->update(['completed_at' => now()]);
+                $task->update([
+                    'completed_at' => now(),
+                    'uncompleted_at' => null,
+                    'uncompleted_reason' => null,
+                ]);
                 $this->closeEventModal();
                 $this->success('Task marked complete.');
             }
         }
+    }
+
+    public function openUncompleteForm(): void
+    {
+        if (! $this->selectedEvent || ($this->selectedEvent['kind'] ?? '') !== 'task') {
+            return;
+        }
+
+        $this->resetValidation('uncompleteReason');
+        $this->uncompleteReason = (string) ($this->selectedEvent['uncompleted_reason'] ?? '');
+        $this->showUncompleteForm = true;
+    }
+
+    public function cancelUncompleteForm(): void
+    {
+        $this->showUncompleteForm = false;
+        $this->uncompleteReason = '';
+        $this->resetValidation('uncompleteReason');
+    }
+
+    public function markSelectedUncompleted(): void
+    {
+        if (! $this->selectedEvent || ($this->selectedEvent['kind'] ?? '') !== 'task') {
+            return;
+        }
+
+        $this->validate([
+            'uncompleteReason' => 'required|string|min:3|max:1000',
+        ], [
+            'uncompleteReason.required' => 'Please enter a reason explaining why this task is uncompleted.',
+            'uncompleteReason.min' => 'Please provide a brief reason (at least 3 characters).',
+        ]);
+
+        $id = (int) ($this->selectedEvent['record_id'] ?? 0);
+        if ($id <= 0) {
+            return;
+        }
+
+        $task = Task::find($id);
+        if (! $task) {
+            $this->error('Task not found.');
+
+            return;
+        }
+
+        $this->authorize('update', $task);
+        $task->update([
+            'completed_at' => null,
+            'uncompleted_at' => now(),
+            'uncompleted_reason' => trim($this->uncompleteReason),
+        ]);
+
+        $this->closeEventModal();
+        $this->success('Task marked uncompleted.');
     }
 
     public function syncCalendars(CalendarSyncService $calendarSync): void
@@ -510,21 +581,35 @@ class CalendarIndex extends Component
             }
         }
 
-        // 3. Open User-Created Tasks with Due Dates (exclude outreach/playbook template tasks)
+        // 3. User-Created Tasks with Due Dates (exclude outreach/playbook template tasks)
         if ($this->showTasks) {
-            $tasks = Task::query()
+            $tasksQuery = Task::query()
                 ->with('taskable')
                 ->excludingOutreachTemplates()
-                ->whereNull('completed_at')
                 ->whereNotNull('due_at')
                 ->whereBetween('due_at', [$rangeStartUtc, $rangeEndUtc])
                 ->orderBy('due_at')
-                ->limit(200)
-                ->get();
+                ->limit(200);
+
+            if (! $this->showCompletedTasks) {
+                $tasksQuery->whereNull('completed_at');
+            }
+
+            $tasks = $tasksQuery->get();
 
             foreach ($tasks as $task) {
                 $dueLocal = $task->due_at->copy()->timezone($this->timezone);
                 $linked = $this->resolveEntityLink($task->taskable);
+
+                $isCompleted = $task->completed_at !== null;
+                $isUncompleted = ! $isCompleted && $task->uncompleted_at !== null;
+                $taskStatus = $isCompleted ? 'completed' : ($isUncompleted ? 'uncompleted' : 'open');
+
+                $badgeClass = match ($taskStatus) {
+                    'completed' => 'badge-success',
+                    'uncompleted' => 'badge-error',
+                    default => 'badge-warning',
+                };
 
                 $events[] = [
                     'uid' => 'task-'.$task->id,
@@ -532,12 +617,16 @@ class CalendarIndex extends Component
                     'record_id' => (int) $task->id,
                     'title' => (string) ($task->name ?: 'Task'),
                     'date' => $dueLocal->toDateString(),
-                    'short_time' => 'Due',
+                    'short_time' => $isCompleted ? 'Done' : ($isUncompleted ? 'Uncomp' : 'Due'),
                     'time_label' => 'Due '.$dueLocal->format('H:i'),
                     'sort_key' => $dueLocal->format('Y-m-d H:i:s'),
                     'source_label' => 'Task',
-                    'account_label' => '',
-                    'badge_class' => 'badge-warning',
+                    'account_label' => $isCompleted ? 'Completed' : ($isUncompleted ? 'Uncompleted' : ''),
+                    'badge_class' => $badgeClass,
+                    'task_status' => $taskStatus,
+                    'completed_at_label' => $task->completed_at?->copy()->timezone($this->timezone)->format('M j, Y H:i'),
+                    'uncompleted_at_label' => $task->uncompleted_at?->copy()->timezone($this->timezone)->format('M j, Y H:i'),
+                    'uncompleted_reason' => (string) ($task->uncompleted_reason ?: ''),
                     'location' => '',
                     'meeting_url' => '',
                     'attendees' => [],

@@ -112,7 +112,11 @@ class TaskItem extends Component
     {
         $this->authorize('update', $this->task);
 
-        $this->task->update(['completed_at' => now()]);
+        $this->task->update([
+            'completed_at' => now(),
+            'uncompleted_at' => null,
+            'uncompleted_reason' => null,
+        ]);
         $this->completed_at = $this->task->completed_at->toDateTimeString();
 
         $this->success(ucfirst(trans('laravel-crm::lang.task_completed')));

@@ -443,7 +443,11 @@ class TaskIndex extends Component
         if ($task = Task::find($id)) {
             $this->authorize('update', $task);
 
-            $task->update(['completed_at' => now()]);
+            $task->update([
+                'completed_at' => now(),
+                'uncompleted_at' => null,
+                'uncompleted_reason' => null,
+            ]);
 
             $this->dispatch('task-completed', taskId: $task->id);
 

@@ -25,6 +25,7 @@ class Task extends Model
         'start_at' => 'datetime',
         'due_at' => 'datetime',
         'completed_at' => 'datetime',
+        'uncompleted_at' => 'datetime',
     ];
 
     protected $searchable = [

@@ -493,3 +493,81 @@ test('CalendarIndex excludes outreach and playbook template tasks while keeping 
         Carbon::setTestNow();
     }
 });
+
+test('CalendarIndex allows marking open and completed tasks as uncompleted with a required reason and clearing it on completion', function () {
+    Carbon::setTestNow(Carbon::parse('2026-12-20 10:00:00', 'UTC'));
+
+    try {
+        $user = User::create([
+            'name' => 'Muzi',
+            'email' => 'muzi-uncomplete@example.com',
+            'password' => bcrypt('secret'),
+        ]);
+        Gate::before(fn () => true);
+        $this->actingAs($user);
+
+        $task = Task::create([
+            'external_id' => 'ext-uncomplete-task-1',
+            'name' => 'Finalize Q1 Partner Proposal',
+            'due_at' => Carbon::parse('2026-12-22 14:00:00', 'UTC'),
+        ]);
+
+        // 1. Open task in calendar modal -> validation requires a real reason
+        Livewire::test(CalendarIndex::class)
+            ->call('openEvent', 'task', $task->id)
+            ->assertSet('showEventModal', true)
+            ->assertSee('Mark Uncompleted')
+            ->assertSee('Mark Complete')
+            ->call('openUncompleteForm')
+            ->assertSet('showUncompleteForm', true)
+            ->set('uncompleteReason', '  ')
+            ->call('markSelectedUncompleted')
+            ->assertHasErrors(['uncompleteReason' => 'required'])
+            ->set('uncompleteReason', 'Client postponed review until Friday due to budget sign-off')
+            ->call('markSelectedUncompleted')
+            ->assertHasNoErrors()
+            ->assertSet('showEventModal', false)
+            ->assertSet('showUncompleteForm', false);
+
+        $task->refresh();
+        expect($task->completed_at)->toBeNull()
+            ->and($task->uncompleted_at)->not->toBeNull()
+            ->and($task->uncompleted_reason)->toBe('Client postponed review until Friday due to budget sign-off');
+
+        // 2. Uncompleted task remains visible in Agenda view & Modal with its reason, and can be marked complete
+        Livewire::test(CalendarIndex::class)
+            ->call('setViewMode', 'agenda')
+            ->assertSee('Finalize Q1 Partner Proposal')
+            ->assertSee('Uncompleted')
+            ->assertSee('Client postponed review until Friday due to budget sign-off')
+            ->call('openEvent', 'task', $task->id)
+            ->assertSee('Edit Uncompleted Reason')
+            ->assertSee('Client postponed review until Friday due to budget sign-off')
+            ->call('completeSelected')
+            ->assertSet('showEventModal', false);
+
+        $task->refresh();
+        expect($task->completed_at)->not->toBeNull()
+            ->and($task->uncompleted_at)->toBeNull()
+            ->and($task->uncompleted_reason)->toBeNull();
+
+        // 3. Toggling Completed Tasks reveals completed task and lets user mark it uncompleted with a reason
+        Livewire::test(CalendarIndex::class)
+            ->assertDontSee('Finalize Q1 Partner Proposal')
+            ->set('showCompletedTasks', true)
+            ->assertSee('Finalize Q1 Partner Proposal')
+            ->call('openEvent', 'task', $task->id)
+            ->assertSee('Mark Uncompleted')
+            ->call('openUncompleteForm')
+            ->set('uncompleteReason', 'Wrong deck version attached; needs revision')
+            ->call('markSelectedUncompleted')
+            ->assertHasNoErrors();
+
+        $task->refresh();
+        expect($task->completed_at)->toBeNull()
+            ->and($task->uncompleted_at)->not->toBeNull()
+            ->and($task->uncompleted_reason)->toBe('Wrong deck version attached; needs revision');
+    } finally {
+        Carbon::setTestNow();
+    }
+});

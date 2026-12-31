@@ -5,6 +5,8 @@
         <x-slot:badges>
             @if($task->completed_at)
                 <x-mary-badge value="{{ ucfirst(__('laravel-crm::lang.completed')) }}" class="badge badge-success text-white" />
+            @elseif($task->uncompleted_at)
+                <x-mary-badge value="Uncompleted" class="badge badge-error text-white" />
             @else
                 @if($task->due_at && $task->due_at->isPast())
                     <x-mary-badge value="Overdue" class="badge badge-error text-white font-bold" />
@@ -114,6 +116,13 @@
                             <div>
                                 <span class="text-xs font-bold text-base-content/60 block mb-0.5">{{ ucfirst(__('laravel-crm::lang.completed')) }}</span>
                                 <span class="text-sm font-medium text-success font-semibold">{{ $task->completed_at->diffForHumans() }}</span>
+                            </div>
+                        @elseif($task->uncompleted_at)
+                            <div class="sm:col-span-2 rounded-lg border border-error/40 bg-error/10 p-3">
+                                <span class="text-xs font-semibold text-error block mb-0.5">Marked Uncompleted ({{ $task->uncompleted_at->diffForHumans() }})</span>
+                                @if($task->uncompleted_reason)
+                                    <span class="text-sm text-base-content whitespace-pre-line">{{ $task->uncompleted_reason }}</span>
+                                @endif
                             </div>
                         @endif
                     </div>

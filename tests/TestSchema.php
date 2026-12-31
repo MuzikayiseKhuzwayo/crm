@@ -548,6 +548,8 @@ class TestSchema
             $table->datetime('start_at')->nullable();
             $table->datetime('due_at')->nullable();
             $table->datetime('completed_at')->nullable();
+            $table->datetime('uncompleted_at')->nullable();
+            $table->text('uncompleted_reason')->nullable();
             $table->boolean('reminder_email')->default(false);
             $table->boolean('reminder_sms')->default(false);
             $table->nullableMorphs('taskable');

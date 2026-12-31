@@ -8,6 +8,8 @@
                 <div class="flex flex-row gap-1 mt-1">
                     @if($task->completed_at)
                         <x-mary-badge value="{{ ucfirst(__('laravel-crm::lang.complete')) }}" class="badge-sm badge-success" />
+                    @elseif($task->uncompleted_at)
+                        <x-mary-badge value="Uncompleted" class="badge-sm badge-error text-white" />
                     @elseif($task->is_standby)
                         <x-mary-badge value="Account Standby" class="badge-sm badge-neutral" />
                         @if($task->due_at && $task->due_at->isPast())
@@ -131,6 +133,11 @@
         @else
             @if($task->description)
                 <div>{!! $task->description !!}</div>
+            @endif
+            @if(! $task->completed_at && $task->uncompleted_at && $task->uncompleted_reason)
+                <div class="rounded-lg border border-error/40 bg-error/10 px-3 py-2 text-xs text-base-content">
+                    <span class="font-semibold text-error">Uncompleted reason:</span> {{ $task->uncompleted_reason }}
+                </div>
             @endif
             <div class="flex flex-row gap-2">
                 @if($task->ownerUser)
