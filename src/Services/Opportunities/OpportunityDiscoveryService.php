@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\Opportunity;
+use VentureDrake\LaravelCrm\Models\OpportunitySearch;
 use VentureDrake\LaravelCrm\Models\OutreachActivity;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\WorkspaceProfile;
@@ -406,6 +407,9 @@ class OpportunityDiscoveryService
                 $createAttrs['offer_fit_score'] = $scored['offer_fit_score'] ?? null;
                 $createAttrs['extracted_need'] = $scored['extracted_need'] ?? null;
                 $createAttrs['offer_fit_reason'] = $scored['offer_fit_reason'] ?? null;
+            }
+            if (Schema::hasColumn((new Opportunity)->getTable(), 'post_tone') && ! empty($scored['post_tone'])) {
+                $createAttrs['post_tone'] = $scored['post_tone'];
             }
             if ($hasMetadataColumn && is_array($item['metadata'] ?? null) && $item['metadata'] !== []) {
                 $createAttrs['metadata'] = $item['metadata'];
@@ -1722,8 +1726,8 @@ class OpportunityDiscoveryService
         $maxCommentCount = isset($options['max_comment_count']) && is_numeric($options['max_comment_count']) && (int) $options['max_comment_count'] > 0
             ? (int) $options['max_comment_count']
             : null;
-        $targetSubs = array_map('strtolower', \VentureDrake\LaravelCrm\Models\OpportunitySearch::normalizeSubredditList($options['target_subreddits'] ?? []));
-        $excludedSubs = array_map('strtolower', \VentureDrake\LaravelCrm\Models\OpportunitySearch::normalizeSubredditList($options['excluded_subreddits'] ?? []));
+        $targetSubs = array_map('strtolower', OpportunitySearch::normalizeSubredditList($options['target_subreddits'] ?? []));
+        $excludedSubs = array_map('strtolower', OpportunitySearch::normalizeSubredditList($options['excluded_subreddits'] ?? []));
         $rejectUndated = (bool) config('laravel-crm.opportunities.reject_undated_serp', true);
         $candidates = [];
         foreach ($hits as $hit) {
@@ -1838,7 +1842,7 @@ class OpportunityDiscoveryService
     {
         if ($platform === 'reddit') {
             $targetSubs = array_slice(
-                \VentureDrake\LaravelCrm\Models\OpportunitySearch::normalizeSubredditList($options['target_subreddits'] ?? []),
+                OpportunitySearch::normalizeSubredditList($options['target_subreddits'] ?? []),
                 0,
                 8
             );
@@ -2261,7 +2265,7 @@ class OpportunityDiscoveryService
         }
 
         $matchCount = count($matched);
-        if ($matchCount === 0 && ! empty($item['metadata']['parent_post_author'])) {
+        if ($matchCount < 2 && ! empty($item['metadata']['parent_post_author'])) {
             return [
                 'passed' => true,
                 'offer_fit_score' => 62,
@@ -2409,6 +2413,7 @@ class OpportunityDiscoveryService
         $offerBrief = $profile->resolvedOfferBrief($offerContext);
 
         $decoded = $stage1['legacy_stage2_payload'];
+        $postTone = null;
 
         if ($decoded === null && $ai->isConfigured()) {
             try {
@@ -2419,13 +2424,13 @@ class OpportunityDiscoveryService
                 $reply = $ai->chat([
                     [
                         'role' => 'system',
-                        'content' => 'You are Stage 2 of a 2-stage B2B opportunity matching engine. Return ONLY valid JSON with keys: "type" ("comment_post" or "high_intent_dm"), "intent_score" (integer 1-100), "intent_reason" (1 short sentence tying the author\'s need to our offer), "ai_draft" (a sharp, human first-person public reply anchored to their extracted need following the non-pitch rule: answer the question first, mention 2-3 approaches if they ask for tools, NEVER include links, NEVER summarize the post in third person), and "dm_draft" (if high_intent_dm, a casual 2-sentence DM: "Hey, saw you\'re [extracted need]. I built a tool that [ties our offer to their need]. Want to try it out?", otherwise null). Scoring rubric: score 75-100 ONLY when the author is an active buyer/seeker asking for tools, alternatives, recommendations, or help with a problem OUR OFFER directly solves; score 55-74 for genuine first-person discussions of a relevant pain point; score 1-25 for articles, essays, guides, listicles, case studies, newsletters, news, job posts, lead-magnet engagement bait, or vendor self-promotion. No markdown fences.',
+                        'content' => 'You are Stage 2 of a 2-stage B2B opportunity scoring engine. Return ONLY valid JSON with keys: "type" ("comment_post" or "high_intent_dm"), "intent_score" (integer 1-100), "intent_reason" (1 short sentence tying the author\'s need to our offer), and "post_tone" (one of: "technical_debate", "asking_for_help", "personal_milestone", "vulnerable_sensitive", "rant_or_hot_take"). Do NOT write reply drafts here. Scoring rubric: score 75-100 ONLY when the author is an active buyer/seeker asking for tools, alternatives, recommendations, or help with a problem OUR OFFER directly solves; score 55-74 for genuine first-person discussions of a relevant pain point; score 1-25 for articles, essays, guides, listicles, case studies, newsletters, news, job posts, lead-magnet engagement bait, or vendor self-promotion. No markdown fences.',
                     ],
                     [
                         'role' => 'user',
                         'content' => "OUR OFFER & ICP:\n{$offerBrief}\n\n{$needBlock}Platform: {$item['platform']}\nAuthor: {$item['author_name']}\nPost:\n".mb_substr((string) $item['snippet'], 0, 750),
                     ],
-                ], ['max_tokens' => 380, 'temperature' => 0.35]);
+                ], ['max_tokens' => 200, 'temperature' => 0.2]);
 
                 $clean = trim((string) preg_replace('/^```(?:json)?\s*|\s*```$/m', '', (string) ($reply['content'] ?? '')));
                 $parsed = json_decode($clean, true);
@@ -2433,7 +2438,7 @@ class OpportunityDiscoveryService
                     $decoded = $parsed;
                 }
             } catch (\Throwable $e) {
-                Log::warning('OpportunityDiscoveryService::scoreAndDraft Stage 2 AI call failed; falling back to CommentDraftingEngine.', [
+                Log::warning('OpportunityDiscoveryService::scoreAndDraft Stage 2 AI call failed.', [
                     'platform' => $item['platform'] ?? null,
                     'source_url' => $item['source_url'] ?? null,
                     'error' => $e->getMessage(),
@@ -2454,6 +2459,9 @@ class OpportunityDiscoveryService
             if (! empty($decoded['intent_reason'])) {
                 $intentReason = trim((string) $decoded['intent_reason']);
             }
+            if (! empty($decoded['post_tone']) && is_string($decoded['post_tone'])) {
+                $postTone = strtolower(trim($decoded['post_tone']));
+            }
             if (! empty($decoded['ai_draft'])) {
                 $aiDraft = $drafter->sanitizeOutput((string) $decoded['ai_draft'], [
                     'no_hashtags' => true,
@@ -2472,29 +2480,6 @@ class OpportunityDiscoveryService
             }
         }
 
-        if ($aiDraft === null || $aiDraft === '') {
-            $drafted = $drafter->draftComment([
-                'platform' => $item['platform'],
-                'post_text' => $item['snippet'],
-                'post_url' => $item['source_url'],
-                'post_author' => $item['author_name'],
-                'mode' => $defaultMode,
-                'size' => 'medium',
-                'workspace_profile' => $profile,
-            ]);
-            $aiDraft = $drafted['draft'];
-        }
-
-        if ($type === Opportunity::TYPE_HIGH_INTENT_DM && ($dmDraft === null || $dmDraft === '')) {
-            $dmResult = $drafter->draftPairedDm([
-                'platform' => $item['platform'],
-                'post_author' => $item['author_name'],
-                'post_text' => $item['snippet'],
-                'workspace_profile' => $profile,
-            ]);
-            $dmDraft = $dmResult['draft'];
-        }
-
         return [
             'rejected' => false,
             'type' => $type,
@@ -2503,7 +2488,8 @@ class OpportunityDiscoveryService
             'extracted_need' => $stage1['extracted_need'],
             'offer_fit_reason' => $stage1['offer_fit_reason'],
             'intent_reason' => $intentReason,
-            'ai_draft' => $aiDraft,
+            'post_tone' => $postTone,
+            'ai_draft' => $aiDraft ?? '',
             'dm_draft' => $dmDraft,
             'draft_mode' => $type === Opportunity::TYPE_HIGH_INTENT_DM ? 'direct_solution' : $defaultMode,
         ];

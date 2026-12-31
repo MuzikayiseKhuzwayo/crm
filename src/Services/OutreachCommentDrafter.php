@@ -4,10 +4,12 @@ namespace VentureDrake\LaravelCrm\Services;
 
 use Throwable;
 use VentureDrake\LaravelCrm\Contracts\OutreachCommentDrafterInterface;
+use VentureDrake\LaravelCrm\Models\AiGenerationLog;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 use VentureDrake\LaravelCrm\Services\Ai\OutreachLlmClient;
+use VentureDrake\LaravelCrm\Services\Ai\VoiceDraftingEngine;
 
 class OutreachCommentDrafter implements OutreachCommentDrafterInterface
 {
@@ -43,6 +45,35 @@ class OutreachCommentDrafter implements OutreachCommentDrafterInterface
             'platform' => strtolower(trim($platform ?: ($campaign?->effectivePlatform() ?? LinkedinCampaign::PLATFORM_LINKEDIN))),
             'post_url' => trim((string) ($postUrl ?? '')),
         ];
+
+        // Prefer unified VoiceDraftingEngine (headless, variants=1, recency-cooldown + profanity-safe) when configured.
+        try {
+            $voiceResult = app(VoiceDraftingEngine::class)->draft([
+                'surface' => AiGenerationLog::SURFACE_CAMPAIGN_COMMENT,
+                'platform' => $leadContext['platform'],
+                'team_id' => $recipient->team_id ? (int) $recipient->team_id : ($campaign?->team_id ? (int) $campaign->team_id : null),
+                'user_id' => $campaign?->user_owner_id ? (int) $campaign->user_owner_id : null,
+                'account_key' => $campaign?->effectiveAccountKey(),
+                'target_type' => LinkedinCampaignRecipient::class,
+                'target_id' => (int) $recipient->id,
+                'post_text' => $postText,
+                'post_author' => $leadContext['author'] !== '' ? $leadContext['author'] : null,
+                'post_url' => $leadContext['post_url'] !== '' ? $leadContext['post_url'] : null,
+                'variants' => 1,
+                'headless' => true,
+                'max_chars' => in_array($leadContext['platform'], [LinkedinCampaign::PLATFORM_INSTAGRAM, LinkedinCampaign::PLATFORM_FACEBOOK], true) ? 140 : self::MAX_COMMENT_LENGTH,
+            ]);
+
+            if (($voiceResult['model'] ?? '') !== 'deterministic-fallback' && trim((string) ($voiceResult['draft'] ?? '')) !== '') {
+                return [
+                    'draft' => $this->enforceLimit($voiceResult['draft']),
+                    'persona' => $persona,
+                    'source' => 'live',
+                ];
+            }
+        } catch (Throwable) {
+            // Fall through to legacy OutreachLlmClient or deterministic fallback.
+        }
 
         if ($this->llmClient->isConfigured()) {
             try {

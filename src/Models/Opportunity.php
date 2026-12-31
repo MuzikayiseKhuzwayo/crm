@@ -103,6 +103,7 @@ class Opportunity extends Model
         'base_intent_score' => 'integer',
         'offer_fit_score' => 'integer',
         'author_touchpoint_count' => 'integer',
+        'draft_options_json' => 'array',
         'draft_history_json' => 'array',
         'metadata' => 'array',
         'author_enrichment_json' => 'array',
@@ -258,7 +259,7 @@ class Opportunity extends Model
         }
 
         // Reddit: unify old./m./np./www. and strip query/fragment
-        if (preg_match('~https?://(?:www\.|old\.|m\.|np\.)?reddit\.com(/r/[^/?#]+/comments/[a-z0-9]+(?:/[^/?#]+/[a-z0-9]+)?)~i', $lower, $m)) {
+        if (preg_match('~https?://(?:www\.|old\.|m\.|np\.)?reddit\.com(/r/[^/?#]+/comments/[a-z0-9_-]+(?:/[^/?#]+/[a-z0-9_-]+)?)~i', $lower, $m)) {
             return 'reddit:'.rtrim($m[1], '/');
         }
 
@@ -285,7 +286,12 @@ class Opportunity extends Model
             }
         }
 
-        return $host.$path.$queryStr;
+        $fragment = '';
+        if (! empty($parts['fragment']) && str_starts_with((string) $parts['fragment'], 'comment-')) {
+            $fragment = '#'.$parts['fragment'];
+        }
+
+        return $host.$path.$queryStr.$fragment;
     }
 
     public static function rawHashFor(string $url, ?int $teamId = null): string

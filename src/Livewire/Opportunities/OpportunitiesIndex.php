@@ -10,14 +10,18 @@ use Illuminate\Support\Str;
 use Livewire\Component;
 use Mary\Traits\Toast;
 use VentureDrake\LaravelCrm\Console\DiscoverOpportunitiesCommand;
+use VentureDrake\LaravelCrm\Models\AiGenerationLog;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\Opportunity;
 use VentureDrake\LaravelCrm\Models\OpportunitySearch;
 use VentureDrake\LaravelCrm\Models\Setting;
 use VentureDrake\LaravelCrm\Models\SocialAccountHealth;
+use VentureDrake\LaravelCrm\Models\VoiceExemplar;
 use VentureDrake\LaravelCrm\Models\WorkspaceProfile;
 use VentureDrake\LaravelCrm\Services\Ai\CommentDraftingEngine;
+use VentureDrake\LaravelCrm\Services\Ai\VoiceDraftingEngine;
+use VentureDrake\LaravelCrm\Services\Ai\VoiceExemplarService;
 use VentureDrake\LaravelCrm\Services\Opportunities\HackerNewsOpportunityCampaignService;
 use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityCampaignEnrollmentService;
 use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityDiscoveryService;
@@ -78,6 +82,14 @@ class OpportunitiesIndex extends Component
     public bool $showTargetingPanel = false;
 
     public bool $showSavedSearchesPanel = false;
+
+    public bool $showVoiceCalibrationPanel = false;
+
+    /** @var array<string, string> */
+    public array $calibrationReplies = [];
+
+    /** @var array<int, int> */
+    public array $selectedOptionIndices = [];
 
     public string $newSearchName = '';
 
@@ -470,6 +482,65 @@ class OpportunitiesIndex extends Component
         $this->info("Removed saved search \"{$name}\".");
     }
 
+    public function applyStarterVoicePack(string $packKey): void
+    {
+        $this->authorize('viewAny', Lead::class);
+
+        $profile = WorkspaceProfile::forCurrentWorkspace();
+        $saved = app(VoiceExemplarService::class)->seedStarterPack(
+            $profile->team_id ? (int) $profile->team_id : null,
+            auth()->id() ? (int) auth()->id() : null,
+            $packKey
+        );
+
+        $label = VoiceExemplar::STARTER_PACKS[$packKey]['label'] ?? $packKey;
+        $this->success("Loaded \"{$label}\" starter voice ({$saved} samples).");
+    }
+
+    public function saveVoiceCalibration(): void
+    {
+        $this->authorize('viewAny', Lead::class);
+
+        $profile = WorkspaceProfile::forCurrentWorkspace();
+        $saved = app(VoiceExemplarService::class)->saveCalibrationReplies(
+            $profile->team_id ? (int) $profile->team_id : null,
+            auth()->id() ? (int) auth()->id() : null,
+            $this->calibrationReplies
+        );
+
+        if ($saved === 0) {
+            $this->warning('Reply to at least one prompt above so we can capture your voice.');
+
+            return;
+        }
+
+        $this->calibrationReplies = [];
+        $this->showVoiceCalibrationPanel = false;
+        $this->success("Saved {$saved} real voice samples. All new drafts will match your spoken rhythm.");
+    }
+
+    public function selectDraftOption(int $opportunityId, int $optionIndex): void
+    {
+        $this->authorize('viewAny', Lead::class);
+
+        $opp = Opportunity::findOrFail($opportunityId);
+        $options = is_array($opp->draft_options_json) ? $opp->draft_options_json : [];
+        if (! isset($options[$optionIndex]['text'])) {
+            return;
+        }
+
+        $chosen = (string) $options[$optionIndex]['text'];
+        $this->selectedOptionIndices[$opportunityId] = $optionIndex;
+        $this->editableDrafts[$opportunityId] = $chosen;
+        $opp->update(['ai_draft' => $chosen]);
+
+        if (! empty($opp->ai_generation_log_id)) {
+            AiGenerationLog::withoutGlobalScopes()
+                ->where('id', (int) $opp->ai_generation_log_id)
+                ->update(['selected_option_index' => $optionIndex]);
+        }
+    }
+
     public function redraft(int $opportunityId, ?string $mode = null): void
     {
         $this->authorize('viewAny', Lead::class);
@@ -483,15 +554,32 @@ class OpportunitiesIndex extends Component
         $this->selectedSizes[$opportunityId] = $chosenSize;
 
         $profile = WorkspaceProfile::forCurrentWorkspace();
-        $result = app(CommentDraftingEngine::class)->draftComment([
-            'platform' => $opp->platform,
-            'post_text' => $opp->snippet,
-            'post_url' => $opp->source_url,
+        $voiceEngine = app(VoiceDraftingEngine::class);
+
+        if (! empty($opp->ai_generation_log_id)) {
+            $voiceEngine->recordOutcome((int) $opp->ai_generation_log_id, AiGenerationLog::OUTCOME_REGENERATED);
+        }
+
+        $modeHint = $mode !== null && isset(CommentDraftingEngine::MODES[$mode]['description'])
+            ? CommentDraftingEngine::MODES[$mode]['description']
+            : '';
+        $combinedInstruction = trim(implode(' ', array_filter([$instruction, $modeHint])));
+
+        $result = $voiceEngine->draft([
+            'surface' => AiGenerationLog::SURFACE_OPPORTUNITY_COMMENT,
+            'platform' => (string) $opp->platform,
+            'team_id' => $opp->team_id ? (int) $opp->team_id : ($profile->team_id ? (int) $profile->team_id : null),
+            'user_id' => auth()->id() ? (int) auth()->id() : null,
+            'target_type' => Opportunity::class,
+            'target_id' => (int) $opp->id,
+            'post_text' => (string) ($opp->snippet ?: $opp->title),
+            'post_url' => (string) $opp->source_url,
             'post_author' => $opp->author_name,
-            'mode' => $chosenMode,
-            'size' => $chosenSize,
-            'custom_instruction' => $instruction,
-            'workspace_profile' => $profile,
+            'post_tone' => $opp->post_tone ?? null,
+            'include_offer' => in_array($chosenMode, ['direct_solution', 'soft_pivot', 'dm_bridge'], true),
+            'offer_context' => $profile->resolvedOfferBrief(),
+            'custom_instruction' => $combinedInstruction !== '' ? $combinedInstruction : null,
+            'variants' => 3,
         ]);
 
         $history = is_array($opp->draft_history_json) ? $opp->draft_history_json : [];
@@ -505,16 +593,25 @@ class OpportunitiesIndex extends Component
             $history = array_slice($history, 0, 8);
         }
 
-        $opp->update([
+        $oppUpdates = [
             'ai_draft' => $result['draft'],
-            'draft_mode' => $result['mode'],
-            'draft_size' => $result['size'],
+            'draft_mode' => $chosenMode,
+            'draft_size' => $chosenSize,
             'draft_history_json' => $history,
-        ]);
+        ];
+        $oppTable = $opp->getTable();
+        if (Schema::hasColumn($oppTable, 'draft_options_json')) {
+            $oppUpdates['draft_options_json'] = $result['options'];
+        }
+        if (Schema::hasColumn($oppTable, 'ai_generation_log_id')) {
+            $oppUpdates['ai_generation_log_id'] = $result['generation_log_id'];
+        }
+        $opp->update($oppUpdates);
 
         $this->editableDrafts[$opportunityId] = $result['draft'];
-        $modeLabel = CommentDraftingEngine::MODES[$result['mode']]['label'] ?? ucfirst($result['mode']);
-        $this->success("Redrafted in {$modeLabel} angle.");
+        $this->selectedOptionIndices[$opportunityId] = 0;
+        $count = count($result['options']);
+        $this->success("Drafted {$count} distinct variations in your voice.");
     }
 
     public function redraftDm(int $opportunityId): void
@@ -525,17 +622,25 @@ class OpportunitiesIndex extends Component
         $instruction = trim((string) ($this->customInstructions[$opportunityId] ?? ''));
         $profile = WorkspaceProfile::forCurrentWorkspace();
 
-        $result = app(CommentDraftingEngine::class)->draftPairedDm([
-            'platform' => $opp->platform,
+        $result = app(VoiceDraftingEngine::class)->draft([
+            'surface' => AiGenerationLog::SURFACE_OPPORTUNITY_DM,
+            'platform' => (string) $opp->platform,
+            'team_id' => $opp->team_id ? (int) $opp->team_id : ($profile->team_id ? (int) $profile->team_id : null),
+            'user_id' => auth()->id() ? (int) auth()->id() : null,
+            'target_type' => Opportunity::class,
+            'target_id' => (int) $opp->id,
+            'post_text' => (string) ($opp->snippet ?: $opp->title),
             'post_author' => $opp->author_name,
-            'post_text' => $opp->snippet,
-            'custom_instruction' => $instruction,
-            'workspace_profile' => $profile,
+            'post_tone' => $opp->post_tone ?? null,
+            'include_offer' => true,
+            'offer_context' => $profile->resolvedOfferBrief(),
+            'custom_instruction' => $instruction !== '' ? $instruction : null,
+            'variants' => 1,
         ]);
 
         $opp->update(['dm_draft' => $result['draft']]);
         $this->editableDmDrafts[$opportunityId] = $result['draft'];
-        $this->success('Drafted 1:1 DM follow-up.');
+        $this->success('Drafted 1:1 DM in your voice.');
     }
 
     public function saveDraftEdits(int $opportunityId): void
@@ -554,7 +659,15 @@ class OpportunitiesIndex extends Component
 
         if ($updates !== []) {
             $opp->update($updates);
-            $this->success('Draft saved.');
+            if (! empty($opp->ai_generation_log_id) && isset($updates['ai_draft']) && $updates['ai_draft'] !== '') {
+                app(VoiceDraftingEngine::class)->recordOutcome(
+                    (int) $opp->ai_generation_log_id,
+                    AiGenerationLog::OUTCOME_SENT_EDITED,
+                    $updates['ai_draft'],
+                    $this->selectedOptionIndices[$opportunityId] ?? null
+                );
+            }
+            $this->success('Draft saved & logged to your voice loop.');
         }
     }
 
@@ -598,6 +711,16 @@ class OpportunitiesIndex extends Component
             'attempted_at' => now(),
         ]);
 
+        if (! empty($opp->ai_generation_log_id)) {
+            $finalText = trim((string) ($this->editableDrafts[$opportunityId] ?? $opp->ai_draft ?? ''));
+            app(VoiceDraftingEngine::class)->recordOutcome(
+                (int) $opp->ai_generation_log_id,
+                AiGenerationLog::OUTCOME_COPIED_UNVERIFIED,
+                $finalText !== '' ? $finalText : null,
+                $this->selectedOptionIndices[$opportunityId] ?? null
+            );
+        }
+
         $this->info('Moved to Attempted. Confirm Engaged once posted, or flag Pending Access if gated.');
     }
 
@@ -638,6 +761,16 @@ class OpportunitiesIndex extends Component
                 'attempted_at' => $opp->attempted_at ?? now(),
                 'acted_at' => now(),
             ]);
+        }
+
+        if (! empty($opp->ai_generation_log_id)) {
+            $finalText = trim((string) ($this->editableDrafts[$opportunityId] ?? $opp->ai_draft ?? ''));
+            app(VoiceDraftingEngine::class)->recordOutcome(
+                (int) $opp->ai_generation_log_id,
+                AiGenerationLog::OUTCOME_SENT_UNEDITED,
+                $finalText !== '' ? $finalText : null,
+                $this->selectedOptionIndices[$opportunityId] ?? null
+            );
         }
 
         $platform = SocialWarmupService::normalizePlatform((string) ($opp->platform ?: 'linkedin'));
@@ -1059,6 +1192,14 @@ class OpportunitiesIndex extends Component
             }
         }
 
+        $voiceExemplarCounts = ['public' => 0, 'direct' => 0];
+        if (Schema::hasTable((new VoiceExemplar)->getTable())) {
+            $uid = auth()->id();
+            $vQuery = VoiceExemplar::query()->when($uid, fn ($q) => $q->where(fn ($sub) => $sub->where('user_id', $uid)->orWhereNull('user_id')));
+            $voiceExemplarCounts['public'] = (clone $vQuery)->where('bucket', VoiceExemplar::BUCKET_PUBLIC)->count();
+            $voiceExemplarCounts['direct'] = (clone $vQuery)->where('bucket', VoiceExemplar::BUCKET_DIRECT)->count();
+        }
+
         return view('laravel-crm::livewire.opportunities.opportunities-index', [
             'opportunities' => $opportunities,
             'counts' => $counts,
@@ -1083,6 +1224,9 @@ class OpportunitiesIndex extends Component
             'hnTriggerModes' => OpportunitySearch::HN_TRIGGER_MODES,
             'hnTypeOptions' => OpportunitySearch::HN_TYPES,
             'fallbackCampaignOptions' => $fallbackCampaignOptions,
+            'voiceExemplarCounts' => $voiceExemplarCounts,
+            'calibrationPrompts' => VoiceExemplar::CALIBRATION_PROMPTS,
+            'starterVoicePacks' => VoiceExemplar::STARTER_PACKS,
         ]);
     }
 

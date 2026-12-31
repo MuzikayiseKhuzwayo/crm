@@ -2452,5 +2452,72 @@ class TestSchema
                 $table->timestamps();
             });
         }
+
+        if (! Schema::hasTable($prefix.'voice_exemplars')) {
+            Schema::create($prefix.'voice_exemplars', function (Blueprint $table) {
+                $table->id();
+                $table->string('external_id', 64)->unique('crm_ve_external_id_uq');
+                $table->unsignedBigInteger('team_id')->nullable()->index('crm_ve_team_id_idx');
+                $table->unsignedBigInteger('user_id')->nullable()->index('crm_ve_user_id_idx');
+                $table->string('bucket', 16)->default('public')->index('crm_ve_bucket_idx');
+                $table->string('origin', 32)->default('manual_paste')->index('crm_ve_origin_idx');
+                $table->text('body');
+                $table->char('content_hash', 64);
+                $table->unsignedSmallInteger('word_count')->default(0);
+                $table->boolean('is_pinned')->default(false);
+                $table->string('starter_pack_key', 32)->nullable();
+                $table->unsignedBigInteger('source_generation_log_id')->nullable();
+                $table->timestamps();
+                $table->softDeletes();
+
+                $table->index(['team_id', 'user_id', 'bucket'], 'crm_ve_team_user_bucket_idx');
+                $table->index(['team_id', 'content_hash'], 'crm_ve_team_hash_idx');
+            });
+        }
+
+        if (! Schema::hasTable($prefix.'ai_generation_logs')) {
+            Schema::create($prefix.'ai_generation_logs', function (Blueprint $table) {
+                $table->id();
+                $table->string('external_id', 64)->unique('crm_agl_external_id_uq');
+                $table->unsignedBigInteger('team_id')->nullable()->index('crm_agl_team_id_idx');
+                $table->unsignedBigInteger('user_id')->nullable()->index('crm_agl_user_id_idx');
+                $table->string('surface', 32)->index('crm_agl_surface_idx');
+                $table->string('platform', 32)->index('crm_agl_platform_idx');
+                $table->string('account_key', 64)->nullable();
+                $table->string('target_type', 64)->nullable();
+                $table->unsignedBigInteger('target_id')->nullable();
+                $table->string('model', 120)->nullable();
+                $table->string('post_tone', 32)->nullable();
+                $table->string('move_id', 32)->nullable();
+                $table->string('shape_id', 32)->nullable();
+                $table->json('exemplar_ids_json')->nullable();
+                $table->json('options_json')->nullable();
+                $table->unsignedTinyInteger('selected_option_index')->nullable();
+                $table->text('raw_draft');
+                $table->text('final_sent_text')->nullable();
+                $table->decimal('edit_distance', 5, 4)->nullable();
+                $table->string('outcome', 32)->default('pending')->index('crm_agl_outcome_idx');
+                $table->timestamp('acted_at')->nullable();
+                $table->timestamps();
+
+                $table->index(['team_id', 'user_id', 'platform', 'created_at'], 'crm_agl_team_user_plat_idx');
+                $table->index(['team_id', 'account_key', 'platform', 'created_at'], 'crm_agl_team_acct_plat_idx');
+                $table->index(['target_type', 'target_id'], 'crm_agl_target_idx');
+            });
+        }
+
+        if (Schema::hasTable($prefix.'opportunities')) {
+            Schema::table($prefix.'opportunities', function (Blueprint $table) use ($prefix) {
+                if (! Schema::hasColumn($prefix.'opportunities', 'post_tone')) {
+                    $table->string('post_tone', 32)->nullable();
+                }
+                if (! Schema::hasColumn($prefix.'opportunities', 'draft_options_json')) {
+                    $table->json('draft_options_json')->nullable();
+                }
+                if (! Schema::hasColumn($prefix.'opportunities', 'ai_generation_log_id')) {
+                    $table->unsignedBigInteger('ai_generation_log_id')->nullable();
+                }
+            });
+        }
     }
 }

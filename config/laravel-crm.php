@@ -495,6 +495,7 @@ return [
 
     'alchemy_ai' => [
         'provider' => env('ALCHEMY_AI_PROVIDER', 'cloudflare'),
+        'writing_model' => env('ALCHEMY_AI_WRITING_MODEL', 'openai/gpt-4.1-mini'),
         'cloudflare' => [
             'account_id' => env('CLOUDFLARE_ACCOUNT_ID', ''),
             'api_token' => env('CLOUDFLARE_AI_API_TOKEN', ''),

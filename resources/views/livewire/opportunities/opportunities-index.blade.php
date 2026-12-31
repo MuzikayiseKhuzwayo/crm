@@ -39,6 +39,16 @@
                 <x-mary-icon name="o-adjustments-horizontal" class="w-4 h-4" />
                 <span>Targeting &amp; Weights</span>
             </button>
+            <button
+                type="button"
+                wire:click="$toggle('showVoiceCalibrationPanel')"
+                aria-expanded="{{ $showVoiceCalibrationPanel ? 'true' : 'false' }}"
+                class="btn btn-sm {{ $showVoiceCalibrationPanel ? 'btn-primary' : 'btn-outline' }}"
+            >
+                <x-mary-icon name="o-chat-bubble-bottom-center-text" class="w-4 h-4" />
+                <span>Calibrate My Voice</span>
+                <span class="badge badge-xs badge-neutral tabular-nums">{{ ($voiceExemplarCounts['public'] ?? 0) + ($voiceExemplarCounts['direct'] ?? 0) }}</span>
+            </button>
             <x-mary-button
                 label="Voice & Content DNA"
                 icon="o-microphone"
@@ -72,6 +82,56 @@
             @endif
         </div>
     </div>
+
+    {{-- Collapsible 2-Minute Voice Calibration & Starter Packs Panel --}}
+    @if ($showVoiceCalibrationPanel)
+        <div class="rounded-2xl border border-primary/20 bg-base-100 p-4 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                    <h2 class="text-sm font-semibold text-base-content">2-Minute Voice Calibration</h2>
+                    <p class="text-xs text-base-content/60">
+                        Reply naturally like you're texting a friend — casual, blunt, shortform, whatever sounds like you. Every reply is saved as a real voice sample ({{ $voiceExemplarCounts['public'] ?? 0 }} public · {{ $voiceExemplarCounts['direct'] ?? 0 }} direct).
+                    </p>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                    @foreach ($starterVoicePacks as $packKey => $pack)
+                        <button
+                            type="button"
+                            wire:click="applyStarterVoicePack('{{ $packKey }}')"
+                            wire:loading.attr="disabled"
+                            title="{{ $pack['description'] }}"
+                            class="btn btn-outline btn-xs"
+                        >
+                            {{ $pack['label'] }}
+                        </button>
+                    @endforeach
+                </div>
+            </div>
+
+            <form wire:submit="saveVoiceCalibration" class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                @foreach ($calibrationPrompts as $prompt)
+                    <div class="rounded-xl border border-base-content/10 bg-base-200/40 p-3 space-y-2">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="text-xs font-semibold text-base-content">{{ $prompt['label'] }}</span>
+                            <span class="badge badge-ghost badge-xs uppercase">{{ $prompt['bucket'] }}</span>
+                        </div>
+                        <p class="text-xs text-base-content/75 leading-relaxed">"{{ $prompt['prompt'] }}"</p>
+                        <textarea
+                            wire:model="calibrationReplies.{{ $prompt['id'] }}"
+                            rows="2"
+                            aria-label="Your natural reply to {{ $prompt['label'] }}"
+                            class="textarea textarea-bordered w-full text-xs bg-base-100"
+                            placeholder="Type how you'd actually reply..."
+                        ></textarea>
+                    </div>
+                @endforeach
+                <div class="md:col-span-2 flex justify-end gap-2 pt-1">
+                    <button type="button" wire:click="$set('showVoiceCalibrationPanel', false)" class="btn btn-ghost btn-sm">Cancel</button>
+                    <x-mary-button type="submit" label="Save My Real Voice" icon="o-check" spinner="saveVoiceCalibration" class="btn-primary btn-sm" />
+                </div>
+            </form>
+        </div>
+    @endif
 
     {{-- Collapsible Saved Opportunity Searches & Campaigns Panel --}}
     @if ($showSavedSearchesPanel)
@@ -1050,6 +1110,39 @@
                                 @endif
                             </div>
                         </div>
+
+                        @php
+                            $draftOptions = is_array($opp->draft_options_json) ? $opp->draft_options_json : [];
+                            $activeOptIdx = (int) ($selectedOptionIndices[$opp->id] ?? 0);
+                        @endphp
+
+                        @if (count($draftOptions) > 1)
+                            <div class="grid grid-cols-1 md:grid-cols-3 gap-2" role="group" aria-label="Choose 1 of 3 voice variations for opportunity {{ $opp->id }}">
+                                @foreach ($draftOptions as $oIdx => $opt)
+                                    <button
+                                        type="button"
+                                        wire:click="selectDraftOption({{ $opp->id }}, {{ $oIdx }})"
+                                        class="text-left rounded-xl border p-2.5 text-xs transition {{ $activeOptIdx === $oIdx ? 'border-primary bg-primary/10' : 'border-base-content/15 bg-base-100 hover:border-primary/40' }}"
+                                    >
+                                        <div class="font-mono text-[10px] uppercase tracking-wider text-base-content/60 mb-1">
+                                            Option {{ $oIdx + 1 }} · {{ $opt['label'] ?? 'Variation' }}
+                                        </div>
+                                        <div class="text-base-content/90 leading-relaxed line-clamp-3">{{ $opt['text'] ?? '' }}</div>
+                                    </button>
+                                @endforeach
+                            </div>
+                        @elseif (trim((string) ($editableDrafts[$opp->id] ?? '')) === '')
+                            <div class="flex items-center justify-between gap-2 rounded-xl border border-dashed border-primary/30 bg-base-100/80 px-3 py-2.5">
+                                <span class="text-xs text-base-content/70">Drafted on-demand in your voice — zero batch slop.</span>
+                                <x-mary-button
+                                    label="Draft 3 Variations"
+                                    icon="o-sparkles"
+                                    wire:click="redraft({{ $opp->id }})"
+                                    spinner="redraft({{ $opp->id }})"
+                                    class="btn-primary btn-xs"
+                                />
+                            </div>
+                        @endif
 
                         {{-- 8 Comment Copilot Angles --}}
                         <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Choose comment angle for opportunity {{ $opp->id }}">

@@ -6,10 +6,15 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use VentureDrake\LaravelCrm\Models\AiGenerationLog;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\OutreachActivity;
 use VentureDrake\LaravelCrm\Models\Person;
+use VentureDrake\LaravelCrm\Models\WorkspaceProfile;
 use VentureDrake\LaravelCrm\Services\Ai\CommentDraftingEngine;
+use VentureDrake\LaravelCrm\Services\Ai\VoiceDraftingEngine;
+use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityReconciliationService;
+use VentureDrake\LaravelCrm\Services\OutreachBrandVoiceService;
 
 class ExtensionContactController extends ApiController
 {
@@ -131,16 +136,84 @@ class ExtensionContactController extends ApiController
             'guardrails.max_sentences' => ['nullable', 'integer', 'min:1', 'max:12'],
         ]);
 
-        $result = app(CommentDraftingEngine::class)->draftComment($validated);
+        $mode = (string) ($validated['mode'] ?? 'authority');
+        $size = (string) ($validated['size'] ?? 'medium');
+        $profile = WorkspaceProfile::forCurrentWorkspace();
+        $teamId = auth()->user()?->current_team_id ? (int) auth()->user()->current_team_id : ($profile->team_id ? (int) $profile->team_id : null);
+        $userId = auth()->id() ? (int) auth()->id() : null;
+        $activeVoice = app(OutreachBrandVoiceService::class)->getActiveProfile($teamId);
+        $resolvedPersona = $validated['brand_persona'] ?? ($activeVoice['brand_persona'] ?? null);
+
+        // Multimodal vision requests (post screenshots/charts) route through CommentDraftingEngine's Llama 4 Scout vision pipeline
+        // and still record into the unified AiGenerationLog.
+        if (! empty($validated['images'])) {
+            $visionResult = app(CommentDraftingEngine::class)->draftComment($validated);
+            $logId = null;
+            if (Schema::hasTable((new AiGenerationLog)->getTable())) {
+                $log = AiGenerationLog::withoutGlobalScopes()->create([
+                    'team_id' => $teamId,
+                    'user_id' => $userId,
+                    'surface' => AiGenerationLog::SURFACE_INLINE_COPILOT,
+                    'platform' => strtolower((string) $validated['platform']),
+                    'model' => (string) ($visionResult['model'] ?? 'llama-4-scout'),
+                    'move_id' => 'vision_comment',
+                    'shape_id' => 'single',
+                    'options_json' => [['text' => (string) $visionResult['draft'], 'move_id' => 'vision_comment', 'label' => 'Vision Draft']],
+                    'selected_option_index' => 0,
+                    'raw_draft' => (string) $visionResult['draft'],
+                    'outcome' => AiGenerationLog::OUTCOME_PENDING,
+                ]);
+                $logId = (int) $log->id;
+            }
+
+            return response()->json([
+                'data' => [
+                    'draft' => $visionResult['draft'],
+                    'options' => [['text' => (string) $visionResult['draft'], 'move_id' => 'vision_comment', 'label' => 'Vision Draft']],
+                    'generation_log_id' => $logId,
+                    'mode' => $mode,
+                    'size' => $size,
+                    'model' => $visionResult['model'],
+                    'images_used' => (int) ($visionResult['images_used'] ?? count($validated['images'])),
+                    'voice_persona' => $visionResult['voice_persona'] ?? $resolvedPersona,
+                ],
+            ]);
+        }
+
+        $modeHint = trim((string) ($validated['mode_instruction'] ?? ''));
+        $custom = trim((string) ($validated['custom_instruction'] ?? ''));
+        $combinedInstruction = trim(implode(' ', array_filter([$custom, $modeHint])));
+
+        $result = app(VoiceDraftingEngine::class)->draft([
+            'surface' => AiGenerationLog::SURFACE_INLINE_COPILOT,
+            'platform' => (string) $validated['platform'],
+            'team_id' => $teamId,
+            'user_id' => $userId,
+            'post_text' => (string) ($validated['post_text'] ?? ''),
+            'post_url' => $validated['post_url'] ?? null,
+            'post_author' => $validated['post_author'] ?? null,
+            'subforum_or_topic' => $validated['subforum_or_topic'] ?? null,
+            'top_comments' => $validated['top_comments'] ?? [],
+            'images' => [],
+            'include_offer' => in_array($mode, ['direct_solution', 'soft_pivot', 'dm_bridge'], true),
+            'offer_context' => $validated['voice_profile']['offer_context'] ?? $profile->resolvedOfferBrief(),
+            'custom_instruction' => $combinedInstruction !== '' ? $combinedInstruction : null,
+            'voice_profile' => $validated['voice_profile'] ?? null,
+            'guardrails' => $validated['guardrails'] ?? null,
+            'brand_voice_profile' => $activeVoice,
+            'variants' => 3,
+        ]);
 
         return response()->json([
             'data' => [
                 'draft' => $result['draft'],
-                'mode' => $result['mode'],
-                'size' => $result['size'],
+                'options' => $result['options'],
+                'generation_log_id' => $result['generation_log_id'],
+                'mode' => $mode,
+                'size' => $size,
                 'model' => $result['model'],
-                'images_used' => $result['images_used'],
-                'voice_persona' => $result['voice_persona'],
+                'images_used' => 0,
+                'voice_persona' => $resolvedPersona,
             ],
         ]);
     }
@@ -157,6 +230,8 @@ class ExtensionContactController extends ApiController
             'mode' => ['nullable', 'string', 'max:64'],
             'size' => ['nullable', 'string', 'max:32'],
             'images_used' => ['nullable', 'integer', 'min:0', 'max:10'],
+            'generation_log_id' => ['nullable', 'integer', 'min:1'],
+            'selected_option_index' => ['nullable', 'integer', 'min:0', 'max:5'],
         ]);
 
         $teamId = auth()->user()?->current_team_id;
@@ -251,11 +326,20 @@ class ExtensionContactController extends ApiController
         ]);
 
         if ($authorUrl !== '' || $authorName !== '') {
-            app(\VentureDrake\LaravelCrm\Services\Opportunities\OpportunityReconciliationService::class)->reconcileForAuthor(
+            app(OpportunityReconciliationService::class)->reconcileForAuthor(
                 $teamId !== null ? (int) $teamId : null,
                 $authorUrl,
                 null,
                 $authorName
+            );
+        }
+
+        if (! empty($validated['generation_log_id'])) {
+            app(VoiceDraftingEngine::class)->recordOutcome(
+                (int) $validated['generation_log_id'],
+                AiGenerationLog::OUTCOME_SENT_EDITED,
+                $validated['comment_text'],
+                isset($validated['selected_option_index']) ? (int) $validated['selected_option_index'] : null
             );
         }
 

@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use RuntimeException;
 use Throwable;
+use VentureDrake\LaravelCrm\Models\AiGenerationLog;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
 use VentureDrake\LaravelCrm\Models\LinkedinOutreachEvent;
@@ -18,6 +19,7 @@ use VentureDrake\LaravelCrm\Models\Setting;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
 use VentureDrake\LaravelCrm\Services\Agent\TelegramBotService;
 use VentureDrake\LaravelCrm\Services\Ai\OutreachLlmClient;
+use VentureDrake\LaravelCrm\Services\Ai\VoiceDraftingEngine;
 
 class OutreachReplyTriageService
 {
@@ -671,11 +673,49 @@ PROMPT;
 
         $userPrompt = implode("\n\n", array_filter($userParts));
 
-        return $this->llmClient->chatJson($system, $userPrompt, [
+        $classified = $this->llmClient->chatJson($system, $userPrompt, [
             'temperature' => 0.2,
             'max_tokens' => 400,
             'timeout_seconds' => max(120, (int) config('laravel-crm.outreach_ai.timeout_seconds', 120)),
         ]);
+
+        if (is_array($classified)) {
+            $intent = strtoupper(trim((string) ($classified['intent'] ?? '')));
+            $shouldDraftVoice = ! in_array($intent, [OutreachReplyDraft::INTENT_UNSUBSCRIBE, OutreachReplyDraft::INTENT_OOO], true)
+                && empty($classified['requires_escalation']);
+
+            if ($shouldDraftVoice) {
+                try {
+                    $voiceDraft = app(VoiceDraftingEngine::class)->draft([
+                        'surface' => AiGenerationLog::SURFACE_INBOUND_REPLY,
+                        'platform' => strtolower((string) ($recipient->platform ?: $campaign?->effectivePlatform() ?: LinkedinCampaign::PLATFORM_LINKEDIN)),
+                        'team_id' => $recipient->team_id ? (int) $recipient->team_id : ($campaign?->team_id ? (int) $campaign->team_id : null),
+                        'user_id' => $campaign?->user_owner_id ? (int) $campaign->user_owner_id : null,
+                        'account_key' => $campaign?->effectiveAccountKey(),
+                        'target_type' => LinkedinCampaignRecipient::class,
+                        'target_id' => (int) $recipient->id,
+                        'post_author' => $prospectName,
+                        'post_text' => $inboundText,
+                        'thread_context' => $threadHistory !== '' ? $threadHistory : null,
+                        'include_offer' => $knowledgeSnippet !== '' || $bookingUrl !== '',
+                        'offer_context' => trim(implode("\n", array_filter([
+                            $knowledgeSnippet !== '' ? $knowledgeSnippet : null,
+                            $bookingUrl !== '' ? "Booking link (use only if they asked to book): {$bookingUrl}" : null,
+                        ]))),
+                        'custom_instruction' => "Prospect intent: {$intent}. Reply naturally in 1-3 short spoken sentences.",
+                        'variants' => 1,
+                    ]);
+
+                    if (($voiceDraft['model'] ?? '') !== 'deterministic-fallback' && trim((string) ($voiceDraft['draft'] ?? '')) !== '') {
+                        $classified['draft_text'] = $voiceDraft['draft'];
+                    }
+                } catch (Throwable) {
+                    // Keep classifier draft_text when writing provider is unavailable.
+                }
+            }
+        }
+
+        return $classified;
     }
 
     /**
