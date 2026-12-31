@@ -821,6 +821,25 @@ class LinkedinOutreachService
                     continue;
                 }
 
+                if (
+                    $campaign->effectivePlatform() === LinkedinCampaign::PLATFORM_LINKEDIN
+                    && in_array($action, ['connect', 'dm', 'follow'], true)
+                ) {
+                    $resolvedUrlForAction = trim((string) ($recipient->resolvedProfileUrl() ?? ''));
+                    if ($resolvedUrlForAction === '' || preg_match('~linkedin\.com/in/[^/?#]+~i', $resolvedUrlForAction) !== 1) {
+                        $guardMeta = $recipientMetadata;
+                        $guardMeta['connect_skipped_reason'] = $guardMeta['connect_skipped_reason'] ?? 'no_personal_profile_url';
+                        $recipient->update([
+                            'status' => LinkedinCampaignRecipient::STATUS_COMPLETED,
+                            'completed_at' => $now,
+                            'next_action_at' => null,
+                            'metadata' => $guardMeta,
+                        ]);
+
+                        continue;
+                    }
+                }
+
                 $cacheKey = $campaign->id.':'.$action;
 
                 if (! array_key_exists($cacheKey, $safetyCache)) {
@@ -1182,6 +1201,160 @@ class LinkedinOutreachService
                         }
                     }
                 }
+                $linkedinSkipRemainingSteps = false;
+                if ($platform === LinkedinCampaign::PLATFORM_LINKEDIN && $action === 'comment') {
+                    $resultMeta = is_array($result['metadata'] ?? null) ? $result['metadata'] : [];
+                    if (array_key_exists('post_liked', $resultMeta) || array_key_exists('post_liked', $result)) {
+                        $existingMeta['post_liked'] = (bool) ($resultMeta['post_liked'] ?? $result['post_liked']);
+                        $metaChanged = true;
+                    }
+                    if (! empty($resultMeta['resolved_author_type'])) {
+                        $existingMeta['resolved_author_type'] = (string) $resultMeta['resolved_author_type'];
+                        $metaChanged = true;
+                    }
+                    if (! empty($resultMeta['resolved_company_url'])) {
+                        $existingMeta['resolved_company_url'] = (string) $resultMeta['resolved_company_url'];
+                        $metaChanged = true;
+                    }
+                    if (! empty($resultMeta['resolved_author_name'])) {
+                        $existingMeta['resolved_author_name'] = (string) $resultMeta['resolved_author_name'];
+                        $metaChanged = true;
+                    }
+                    if (! empty($resultMeta['resolved_author_headline'])) {
+                        $existingMeta['resolved_author_headline'] = (string) $resultMeta['resolved_author_headline'];
+                        $metaChanged = true;
+                    }
+
+                    $resolvedProfileUrl = trim((string) ($resultMeta['resolved_profile_url'] ?? $result['resolved_profile_url'] ?? ''));
+                    $hasPersonalResolved = $resolvedProfileUrl !== ''
+                        && preg_match('~^https?://(?:www\.)?linkedin\.com/in/[^/?#]+~i', $resolvedProfileUrl) === 1;
+
+                    if ($hasPersonalResolved) {
+                        $resolvedSlug = LinkedinCampaignRecipient::normalizeProfileUrl(LinkedinCampaign::PLATFORM_LINKEDIN, $resolvedProfileUrl);
+                        if ($resolvedSlug !== null) {
+                            $existingMeta['li_resolved_profile_url'] = $resolvedProfileUrl;
+                            $existingMeta['li_needs_profile_resolution'] = false;
+                            $metaChanged = true;
+
+                            $siblingInCampaign = LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
+                                ->where('linkedin_campaign_id', $campaign->id)
+                                ->where('id', '!=', $recipient->id)
+                                ->where(function (Builder $q) use ($resolvedSlug): void {
+                                    $q->where('normalized_handle', $resolvedSlug)
+                                        ->orWhere('normalized_linkedin_slug', $resolvedSlug);
+                                })
+                                ->first();
+
+                            if ($siblingInCampaign !== null) {
+                                $existingMeta['duplicate_of_recipient_id'] = $siblingInCampaign->id;
+                                $existingMeta['connect_skipped_reason'] = 'duplicate_in_campaign';
+                                $linkedinSkipRemainingSteps = true;
+                            } else {
+                                $recentContactExists = LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
+                                    ->when(
+                                        $campaign->team_id !== null,
+                                        fn (Builder $q) => $q->where('team_id', $campaign->team_id),
+                                        fn (Builder $q) => $q->whereNull('team_id')
+                                    )
+                                    ->where('platform', LinkedinCampaign::PLATFORM_LINKEDIN)
+                                    ->where('id', '!=', $recipient->id)
+                                    ->where(function (Builder $q) use ($resolvedSlug): void {
+                                        $q->where('normalized_handle', $resolvedSlug)
+                                            ->orWhere('normalized_linkedin_slug', $resolvedSlug);
+                                    })
+                                    ->where(function (Builder $q) use ($now): void {
+                                        $q->where('created_at', '>=', $now->copy()->subDays(30))
+                                            ->orWhereIn('status', [
+                                                LinkedinCampaignRecipient::STATUS_CONNECTED,
+                                                LinkedinCampaignRecipient::STATUS_REPLIED,
+                                                LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+                                            ]);
+                                    })
+                                    ->exists();
+
+                                $existingLeadForSlug = Lead::withoutGlobalScope(BelongsToTeamsScope::class)
+                                    ->when(
+                                        $campaign->team_id !== null,
+                                        fn (Builder $q) => $q->where('team_id', $campaign->team_id),
+                                        fn (Builder $q) => $q->whereNull('team_id')
+                                    )
+                                    ->where('linkedin', 'like', '%/in/'.$resolvedSlug.'%')
+                                    ->first();
+
+                                $targetLead = $existingLeadForSlug
+                                    ?? ($recipient->lead_id ? Lead::withoutGlobalScope(BelongsToTeamsScope::class)->find($recipient->lead_id) : null);
+
+                                if ($existingLeadForSlug !== null && $recipient->lead_id !== $existingLeadForSlug->id) {
+                                    $updates['lead_id'] = $existingLeadForSlug->id;
+                                    if ($existingLeadForSlug->person_id) {
+                                        $updates['person_id'] = $existingLeadForSlug->person_id;
+                                    }
+                                } elseif ($targetLead !== null) {
+                                    $leadBackfill = [];
+                                    if (Schema::hasColumn($targetLead->getTable(), 'linkedin') && empty($targetLead->linkedin)) {
+                                        $leadBackfill['linkedin'] = $resolvedProfileUrl;
+                                    }
+                                    if (! empty($resultMeta['resolved_author_headline']) && empty($targetLead->description)) {
+                                        $leadBackfill['description'] = Str::limit((string) $resultMeta['resolved_author_headline'], 500, '');
+                                    }
+                                    if ($leadBackfill !== []) {
+                                        $targetLead->forceFill($leadBackfill)->saveQuietly();
+                                    }
+                                }
+
+                                $updates['linkedin_url'] = $resolvedProfileUrl;
+                                $updates['profile_url'] = $resolvedProfileUrl;
+                                $updates['normalized_linkedin_slug'] = $resolvedSlug;
+                                $updates['normalized_handle'] = $resolvedSlug;
+
+                                if (
+                                    $recentContactExists
+                                    || ($targetLead !== null && ($targetLead->isChannelBlocked(LinkedinCampaign::PLATFORM_LINKEDIN) || $this->isLeadInStopOutreachStage($targetLead)))
+                                ) {
+                                    $existingMeta['connect_skipped_reason'] = 'channel_blocked_or_recent_contact';
+                                    $linkedinSkipRemainingSteps = true;
+                                }
+                            }
+                        }
+                    } elseif (! empty($existingMeta['li_needs_profile_resolution'])) {
+                        $existingMeta['li_needs_profile_resolution'] = false;
+                        $existingMeta['connect_skipped_reason'] = 'no_personal_profile_url';
+                        $metaChanged = true;
+                        $linkedinSkipRemainingSteps = true;
+                    }
+
+                    $finalProfileForNextStep = trim((string) ($updates['linkedin_url'] ?? $recipient->resolvedProfileUrl() ?? ''));
+                    if (
+                        ! $linkedinSkipRemainingSteps
+                        && $nextStep !== null
+                        && in_array($this->normalizeStepAction((string) ($nextStep['action'] ?? '')), ['connect', 'dm', 'follow'], true)
+                        && preg_match('~linkedin\.com/in/[^/?#]+~i', $finalProfileForNextStep) !== 1
+                    ) {
+                        $existingMeta['connect_skipped_reason'] = 'no_personal_profile_url';
+                        $metaChanged = true;
+                        $linkedinSkipRemainingSteps = true;
+                    }
+
+                    $opportunityId = $existingMeta['opportunity_id'] ?? null;
+                    if (is_numeric($opportunityId) && (int) $opportunityId > 0) {
+                        $linkedOpp = Opportunity::withoutGlobalScopes()->find((int) $opportunityId);
+                        if ($linkedOpp) {
+                            $oppUpdates = [];
+                            if (in_array($linkedOpp->status, [Opportunity::STATUS_NEW, Opportunity::STATUS_PROMOTED], true)) {
+                                $oppUpdates['status'] = Opportunity::STATUS_ACTED;
+                            }
+                            if ($hasPersonalResolved && empty($linkedOpp->author_url)) {
+                                $oppUpdates['author_url'] = $resolvedProfileUrl;
+                            }
+                            if (! empty($resultMeta['resolved_author_name']) && empty($linkedOpp->author_name)) {
+                                $oppUpdates['author_name'] = Str::limit((string) $resultMeta['resolved_author_name'], 120, '');
+                            }
+                            if ($oppUpdates !== []) {
+                                $linkedOpp->update($oppUpdates);
+                            }
+                        }
+                    }
+                }
                 $wasFollowFallback = $action === 'follow'
                     && ($existingMeta['fallback_action'] ?? null) === 'follow'
                     && ((int) ($existingMeta['fallback_for_step'] ?? 0)) === $taskStep;
@@ -1249,6 +1422,10 @@ class LinkedinOutreachService
                     $updates['next_action_at'] = null;
                     $updates['last_error_code'] = 'cannot_message_non_follower';
                     $updates['last_error_message'] = 'Public Instagram profile does not expose a Message button; skipped DM step.';
+                } elseif ($linkedinSkipRemainingSteps) {
+                    $updates['status'] = LinkedinCampaignRecipient::STATUS_COMPLETED;
+                    $updates['completed_at'] = $now;
+                    $updates['next_action_at'] = null;
                 } elseif ($nextStep !== null && ! $nextStepRequiresConnection) {
                     if ($igPrivateFollowWait) {
                         $updates['status'] = LinkedinCampaignRecipient::STATUS_IN_SEQUENCE;
@@ -3797,9 +3974,16 @@ class LinkedinOutreachService
                     'occurred_at' => $now,
                 ]);
             } else {
+                // Refresh next_action_at to now() on 1st expiry so stale multi-day timestamps cannot
+                // trigger the 72h retry-aging override and starve fresh leads; apply explicit backoff
+                // on repeated lease expirations (attempt >= 2).
+                $nextActionAt = $attempts >= 2
+                    ? $now->copy()->addMinutes(5 * $attempts)
+                    : $now->copy();
                 $recipient->update(array_merge($clearLease, [
                     'status' => $this->resolveReclaimStatus($recipient),
                     'attempt_count' => $attempts,
+                    'next_action_at' => $nextActionAt,
                     'last_error_code' => 'lease_expired',
                     'last_error_message' => 'Task lease expired before the worker reported an outcome.',
                 ]));
@@ -5409,6 +5593,9 @@ class LinkedinOutreachService
             }
             if (! empty($step['reply_to_comment'])) {
                 $config['reply_to_comment'] = true;
+            }
+            if (array_key_exists('also_like', $step)) {
+                $config['also_like'] = (bool) $step['also_like'];
             }
         }
 

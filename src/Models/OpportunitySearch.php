@@ -45,6 +45,8 @@ class OpportunitySearch extends Model
 
     public const DEFAULT_X_AUTHOR_DEDUPE_DAYS = 30;
 
+    public const DEFAULT_LINKEDIN_AUTHOR_DEDUPE_DAYS = 30;
+
     public const DEFAULT_INSTAGRAM_AUTHOR_DEDUPE_DAYS = 30;
 
     public const DEFAULT_FACEBOOK_AUTHOR_DEDUPE_DAYS = 30;

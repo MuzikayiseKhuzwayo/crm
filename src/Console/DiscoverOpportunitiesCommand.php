@@ -9,8 +9,10 @@ use VentureDrake\LaravelCrm\Models\Opportunity;
 use VentureDrake\LaravelCrm\Models\OpportunitySearch;
 use VentureDrake\LaravelCrm\Models\Setting;
 use VentureDrake\LaravelCrm\Models\WorkspaceProfile;
+use VentureDrake\LaravelCrm\Services\Opportunities\HackerNewsOpportunityCampaignService;
 use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityCampaignEnrollmentService;
 use VentureDrake\LaravelCrm\Services\Opportunities\OpportunityDiscoveryService;
+use VentureDrake\LaravelCrm\Services\Opportunities\RedditOpportunityCampaignService;
 
 class DiscoverOpportunitiesCommand extends Command
 {
@@ -75,66 +77,67 @@ class DiscoverOpportunitiesCommand extends Command
                         'auto_dismissed' => 0,
                         'keywords' => [],
                     ]);
-
-                    continue;
+                } else {
+                    $keywords = [$fallbackKeyword];
                 }
-                $keywords = [$fallbackKeyword];
             }
 
-            $selectedKeywords = $this->selectRotatingKeywords($keywords, $keywordsPerRun, $slot);
-            $workspacesScanned++;
-            $workspaceProcessed = 0;
-            $workspaceInserted = 0;
-            $workspaceDismissed = 0;
-            $workspaceErrors = 0;
+            if ($keywords !== []) {
+                $selectedKeywords = $this->selectRotatingKeywords($keywords, $keywordsPerRun, $slot);
+                $workspacesScanned++;
+                $workspaceProcessed = 0;
+                $workspaceInserted = 0;
+                $workspaceDismissed = 0;
+                $workspaceErrors = 0;
 
-            foreach ($selectedKeywords as $keyword) {
-                $keywordsScanned++;
+                foreach ($selectedKeywords as $keyword) {
+                    $keywordsScanned++;
 
-                try {
-                    $found = $discoveryService->discoverForWorkspace($profile, $keyword, $maxPerSource);
-                    $workspaceProcessed += $found->count();
-                    $discoveredTotal += $found->count();
+                    try {
+                        $found = $discoveryService->discoverForWorkspace($profile, $keyword, $maxPerSource);
+                        $workspaceProcessed += $found->count();
+                        $discoveredTotal += $found->count();
 
-                    foreach ($found as $opp) {
-                        if ($opp->wasRecentlyCreated) {
-                            $workspaceInserted++;
-                        }
-                    }
-
-                    if ($minIntentScore > 0) {
                         foreach ($found as $opp) {
-                            if (
-                                $opp->status === Opportunity::STATUS_NEW
-                                && $opp->author_touchpoint_count === 0
-                                && (int) $opp->intent_score < $minIntentScore
-                            ) {
-                                $opp->update(['status' => Opportunity::STATUS_DISMISSED]);
-                                $autoDismissed++;
-                                $workspaceDismissed++;
+                            if ($opp->wasRecentlyCreated) {
+                                $workspaceInserted++;
                             }
                         }
+
+                        if ($minIntentScore > 0) {
+                            foreach ($found as $opp) {
+                                if (
+                                    $opp->status === Opportunity::STATUS_NEW
+                                    && $opp->author_touchpoint_count === 0
+                                    && (int) $opp->intent_score < $minIntentScore
+                                ) {
+                                    $opp->update(['status' => Opportunity::STATUS_DISMISSED]);
+                                    $autoDismissed++;
+                                    $workspaceDismissed++;
+                                }
+                            }
+                        }
+                    } catch (\Throwable $e) {
+                        $workspaceErrors++;
+                        $this->warn("Workspace #{$profile->id} keyword \"{$keyword}\" failed: {$e->getMessage()}");
                     }
-                } catch (\Throwable $e) {
-                    $workspaceErrors++;
-                    $this->warn("Workspace #{$profile->id} keyword \"{$keyword}\" failed: {$e->getMessage()}");
                 }
+
+                $status = match (true) {
+                    $workspaceInserted > 0 => 'ok',
+                    $workspaceErrors > 0 && $workspaceProcessed === 0 => 'error',
+                    default => 'empty',
+                };
+
+                $this->recordAutoScanStatus($profile->team_id, [
+                    'ran_at' => now()->toIso8601String(),
+                    'status' => $status,
+                    'inserted' => $workspaceInserted,
+                    'processed' => $workspaceProcessed,
+                    'auto_dismissed' => $workspaceDismissed,
+                    'keywords' => $selectedKeywords,
+                ]);
             }
-
-            $status = match (true) {
-                $workspaceInserted > 0 => 'ok',
-                $workspaceErrors > 0 && $workspaceProcessed === 0 => 'error',
-                default => 'empty',
-            };
-
-            $this->recordAutoScanStatus($profile->team_id, [
-                'ran_at' => now()->toIso8601String(),
-                'status' => $status,
-                'inserted' => $workspaceInserted,
-                'processed' => $workspaceProcessed,
-                'auto_dismissed' => $workspaceDismissed,
-                'keywords' => $selectedKeywords,
-            ]);
 
             if ($hasSavedSearchesTable && $enrollmentService !== null) {
                 $dueSearches = OpportunitySearch::withoutGlobalScopes()
@@ -154,8 +157,8 @@ class DiscoverOpportunitiesCommand extends Command
 
                     try {
                         $runResult = match (true) {
-                            $savedSearch->isReddit() => app(\VentureDrake\LaravelCrm\Services\Opportunities\RedditOpportunityCampaignService::class)->runSearch($savedSearch, $profile, $maxPerSource),
-                            $savedSearch->isHackerNews() => app(\VentureDrake\LaravelCrm\Services\Opportunities\HackerNewsOpportunityCampaignService::class)->runSearch($savedSearch, $profile, $maxPerSource),
+                            $savedSearch->isReddit() => app(RedditOpportunityCampaignService::class)->runSearch($savedSearch, $profile, $maxPerSource),
+                            $savedSearch->isHackerNews() => app(HackerNewsOpportunityCampaignService::class)->runSearch($savedSearch, $profile, $maxPerSource),
                             default => $enrollmentService->runSearch($savedSearch, $profile, $maxPerSource),
                         };
                         $savedSearchesRun++;
