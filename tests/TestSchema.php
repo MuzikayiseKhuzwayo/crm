@@ -451,6 +451,7 @@ class TestSchema
             $table->boolean('reminder_email')->default(false);
             $table->boolean('reminder_sms')->default(false);
             $table->nullableMorphs('meetingable');
+            $table->timestamp('meetingable_manually_linked_at')->nullable();
             $table->unsignedBigInteger('user_created_id')->nullable();
             $table->unsignedBigInteger('user_updated_id')->nullable();
             $table->unsignedBigInteger('user_deleted_id')->nullable();

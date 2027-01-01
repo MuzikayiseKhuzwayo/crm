@@ -24,6 +24,7 @@ class Meeting extends Model
         'finish_at' => 'datetime',
         'attendees' => 'array',
         'synced_at' => 'datetime',
+        'meetingable_manually_linked_at' => 'datetime',
     ];
 
     protected $searchable = [

@@ -850,6 +850,83 @@
                     @endif
                 </div>
 
+                {{-- Linked CRM Record (Lead / Contact) --}}
+                <div class="mp-card p-3.5 grid gap-2" data-slot="drilldown-crm-link">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="min-w-0">
+                            <div class="text-xs mp-muted">Linked CRM Record</div>
+                            @if(! empty($selectedOutcomeLink['label']) && ! empty($selectedOutcomeLink['url']))
+                                <a href="{{ $selectedOutcomeLink['url'] }}" class="link link-primary text-sm font-medium break-words">{{ $selectedOutcomeLink['label'] }}</a>
+                            @else
+                                <div class="text-xs mp-muted">Not linked to a Lead or Contact yet</div>
+                            @endif
+                        </div>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                            @if(! $showDrillDownLinkPicker)
+                                <button
+                                    type="button"
+                                    wire:click="openDrillDownLinkPicker"
+                                    class="btn btn-outline btn-xs"
+                                >{{ ! empty($selectedOutcomeLink['label']) ? 'Change' : 'Link Lead / Contact' }}</button>
+                                @if(! empty($selectedOutcomeLink['label']))
+                                    <button
+                                        type="button"
+                                        wire:click="unlinkSelectedOutcome"
+                                        class="btn btn-ghost btn-xs text-error"
+                                    >Unlink</button>
+                                @endif
+                            @else
+                                <button
+                                    type="button"
+                                    wire:click="cancelDrillDownLinkPicker"
+                                    class="btn btn-ghost btn-xs"
+                                >Cancel</button>
+                            @endif
+                        </div>
+                    </div>
+
+                    @if($showDrillDownLinkPicker)
+                        <div class="grid gap-2 pt-2 border-t border-base-300" data-slot="drilldown-link-picker">
+                            <label class="sr-only" for="drilldown-link-search-input">Search leads or contacts</label>
+                            <input
+                                id="drilldown-link-search-input"
+                                type="search"
+                                wire:model.live.debounce.250ms="drillDownLinkSearch"
+                                placeholder="Search leads or contacts by name, company, or email..."
+                                class="input input-bordered input-sm w-full"
+                                autofocus
+                            />
+                            <div class="grid gap-1 max-h-48 overflow-y-auto">
+                                @forelse($drillDownLinkCandidates as $candidate)
+                                    <button
+                                        type="button"
+                                        wire:click="linkSelectedOutcome('{{ $candidate['type'] }}', {{ $candidate['id'] }})"
+                                        class="w-full text-left px-2.5 py-2 rounded-md border border-base-300 bg-base-100 hover:bg-base-200 transition-colors flex items-center justify-between gap-2"
+                                    >
+                                        <div class="min-w-0">
+                                            <div class="flex items-center gap-1.5 min-w-0">
+                                                <span class="badge badge-xs {{ $candidate['type'] === 'lead' ? 'badge-primary' : 'badge-secondary' }} shrink-0">
+                                                    {{ $candidate['type'] === 'lead' ? 'Lead' : 'Contact' }}
+                                                </span>
+                                                <span class="text-xs font-medium truncate">{{ $candidate['label'] }}</span>
+                                                @if($candidate['suggested'])
+                                                    <span class="badge badge-xs badge-outline badge-success shrink-0">Suggested</span>
+                                                @endif
+                                            </div>
+                                            @if($candidate['subtitle'] !== '')
+                                                <div class="text-[11px] opacity-65 truncate mt-0.5">{{ $candidate['subtitle'] }}</div>
+                                            @endif
+                                        </div>
+                                        <span class="text-[11px] text-primary font-medium shrink-0">Select</span>
+                                    </button>
+                                @empty
+                                    <div class="text-xs mp-muted py-2 text-center">No matching leads or contacts found.</div>
+                                @endforelse
+                            </div>
+                        </div>
+                    @endif
+                </div>
+
                 {{-- Host vs External Talk-Share Bar --}}
                 <div class="mp-card p-4 grid gap-2.5">
                     <div class="flex items-center justify-between gap-2">

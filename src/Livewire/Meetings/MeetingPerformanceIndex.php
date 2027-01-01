@@ -9,9 +9,12 @@ use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
 use Mary\Traits\Toast;
+use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\Meeting;
 use VentureDrake\LaravelCrm\Models\MeetingOutcome;
+use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\PreCallBooking;
+use VentureDrake\LaravelCrm\Services\MeetingLinkingService;
 use VentureDrake\LaravelCrm\Services\MeetingPerformanceService;
 
 class MeetingPerformanceIndex extends Component
@@ -92,6 +95,10 @@ class MeetingPerformanceIndex extends Component
     public bool $showDrillDownDrawer = false;
 
     public ?int $selectedOutcomeId = null;
+
+    public bool $showDrillDownLinkPicker = false;
+
+    public string $drillDownLinkSearch = '';
 
     // Evidence-Gated Close Modal state
     public bool $showCloseModal = false;
@@ -218,6 +225,7 @@ class MeetingPerformanceIndex extends Component
         $outcome = $existing ?: $service->prepareMeeting([
             'team_id' => $teamId ?? $meeting->team_id,
             'meeting_id' => $meeting->id,
+            'lead_id' => $meeting->meetingable_type === Lead::class ? $meeting->meetingable_id : null,
             'user_owner_id' => $meeting->user_owner_id ?? auth()->id(),
             'user_id' => auth()->id(),
             'mode' => MeetingOutcome::MODE_EXTERNAL_REVENUE,
@@ -271,13 +279,112 @@ class MeetingPerformanceIndex extends Component
     {
         $outcome = $this->findTeamOutcomeOrFail($outcomeId);
         $this->selectedOutcomeId = $outcome->id;
+        $this->showDrillDownLinkPicker = false;
+        $this->drillDownLinkSearch = '';
         $this->showDrillDownDrawer = true;
     }
 
     public function closeDrillDown(): void
     {
         $this->showDrillDownDrawer = false;
+        $this->showDrillDownLinkPicker = false;
+        $this->drillDownLinkSearch = '';
         $this->selectedOutcomeId = null;
+    }
+
+    public function openDrillDownLinkPicker(): void
+    {
+        if (! $this->selectedOutcomeId) {
+            return;
+        }
+
+        $outcome = $this->findTeamOutcomeOrFail($this->selectedOutcomeId);
+        if ($outcome->meeting) {
+            $this->authorize('update', $outcome->meeting);
+        } else {
+            $this->authorize('create', Meeting::class);
+        }
+
+        $this->drillDownLinkSearch = '';
+        $this->showDrillDownLinkPicker = true;
+    }
+
+    public function cancelDrillDownLinkPicker(): void
+    {
+        $this->showDrillDownLinkPicker = false;
+        $this->drillDownLinkSearch = '';
+    }
+
+    public function linkSelectedOutcome(string $targetType, int $targetId, MeetingLinkingService $linking): void
+    {
+        if (! $this->selectedOutcomeId) {
+            return;
+        }
+
+        $outcome = $this->findTeamOutcomeOrFail($this->selectedOutcomeId);
+        $teamId = $this->resolveTeamId();
+
+        if ($outcome->meeting) {
+            $this->authorize('update', $outcome->meeting);
+            $updated = $linking->linkMeeting($outcome->meeting, $targetType, $targetId, auth()->id());
+            $summary = $linking->resolveLinkSummary($updated->meetingable);
+            $this->showDrillDownLinkPicker = false;
+            $this->drillDownLinkSearch = '';
+            $this->success('Meeting linked to '.($summary['label'] ?? 'CRM record').'.');
+
+            return;
+        }
+
+        $this->authorize('create', Meeting::class);
+        $resolvedLeadId = null;
+        $label = 'CRM record';
+
+        if ($targetType === MeetingLinkingService::TYPE_LEAD) {
+            $lead = Lead::query()
+                ->when($teamId !== null, fn ($q) => $q->where('team_id', $teamId))
+                ->findOrFail($targetId);
+            $resolvedLeadId = (int) $lead->id;
+            $label = 'Lead: '.($lead->title ?: '#'.$lead->id);
+        } else {
+            $person = Person::query()
+                ->when($teamId !== null, fn ($q) => $q->where('team_id', $teamId))
+                ->findOrFail($targetId);
+            $lead = Lead::query()
+                ->when($teamId !== null, fn ($q) => $q->where('team_id', $teamId))
+                ->where('person_id', $person->id)
+                ->orderByDesc('updated_at')
+                ->first();
+            $resolvedLeadId = $lead ? (int) $lead->id : null;
+            $label = $lead
+                ? 'Lead: '.($lead->title ?: '#'.$lead->id)
+                : 'Contact: '.($person->name ?: '#'.$person->id);
+        }
+
+        $outcome->forceFill(['lead_id' => $resolvedLeadId])->save();
+        $this->showDrillDownLinkPicker = false;
+        $this->drillDownLinkSearch = '';
+        $this->success('Meeting outcome linked to '.$label.'.');
+    }
+
+    public function unlinkSelectedOutcome(MeetingLinkingService $linking): void
+    {
+        if (! $this->selectedOutcomeId) {
+            return;
+        }
+
+        $outcome = $this->findTeamOutcomeOrFail($this->selectedOutcomeId);
+
+        if ($outcome->meeting) {
+            $this->authorize('update', $outcome->meeting);
+            $linking->unlinkMeeting($outcome->meeting, auth()->id());
+        } else {
+            $this->authorize('create', Meeting::class);
+            $outcome->forceFill(['lead_id' => null])->save();
+        }
+
+        $this->showDrillDownLinkPicker = false;
+        $this->drillDownLinkSearch = '';
+        $this->info('Meeting unlinked from CRM record.');
     }
 
     public function openCloseModal(int $outcomeId): void
@@ -519,7 +626,7 @@ class MeetingPerformanceIndex extends Component
         return $rows->sortBy(fn (array $row) => $row['meeting_at'] instanceof Carbon ? $row['meeting_at']->timestamp : PHP_INT_MAX)->values();
     }
 
-    public function render(MeetingPerformanceService $service)
+    public function render(MeetingPerformanceService $service, MeetingLinkingService $linking)
     {
         $teamId = $this->resolveTeamId();
         $windowDays = in_array($this->windowDays, [7, 14, 30, 90], true) ? $this->windowDays : 30;
@@ -558,10 +665,24 @@ class MeetingPerformanceIndex extends Component
 
         $selectedOutcome = $this->selectedOutcomeId
             ? MeetingOutcome::query()
-                ->with(['lead.person', 'lead.organization', 'meeting', 'preCallBooking'])
+                ->with(['lead.person', 'lead.organization', 'meeting.meetingable', 'preCallBooking'])
                 ->when($teamId !== null, fn ($q) => $q->where('team_id', $teamId))
                 ->find($this->selectedOutcomeId)
             : null;
+
+        $selectedOutcomeLink = $selectedOutcome
+            ? $linking->resolveLinkSummary($selectedOutcome->meeting?->meetingable ?? $selectedOutcome->lead)
+            : ['type' => null, 'id' => null, 'label' => null, 'url' => null];
+
+        $drillDownLinkCandidates = [];
+        if ($this->showDrillDownDrawer && $this->showDrillDownLinkPicker && $selectedOutcome) {
+            $drillDownLinkCandidates = $linking->searchCandidates(
+                $this->drillDownLinkSearch,
+                $selectedOutcome->meeting,
+                $teamId,
+                8
+            );
+        }
 
         return view('laravel-crm::livewire.meetings.meeting-performance-index', [
             'report' => $report,
@@ -570,6 +691,8 @@ class MeetingPerformanceIndex extends Component
             'historyOutcomes' => $historyOutcomes,
             'availableSeries' => $availableSeries,
             'selectedOutcome' => $selectedOutcome,
+            'selectedOutcomeLink' => $selectedOutcomeLink,
+            'drillDownLinkCandidates' => $drillDownLinkCandidates,
             'defectLabels' => self::DEFECT_LABELS,
             'artifactLabels' => self::ARTIFACT_LABELS,
             'importProviders' => self::IMPORT_PROVIDERS,

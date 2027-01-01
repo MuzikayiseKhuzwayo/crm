@@ -413,7 +413,83 @@
                     </div>
                 @endif
 
-                @if($selectedEvent['linked_label'] && $selectedEvent['linked_url'])
+                @if(($selectedEvent['kind'] ?? '') === 'meeting')
+                    <div class="rounded-lg border border-base-300 bg-base-200/35 p-3 grid gap-2" data-slot="meeting-crm-link">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div class="min-w-0">
+                                <div class="text-xs opacity-65">Linked CRM Record</div>
+                                @if($selectedEvent['linked_label'] && $selectedEvent['linked_url'])
+                                    <a href="{{ $selectedEvent['linked_url'] }}" class="link link-primary font-medium break-words">{{ $selectedEvent['linked_label'] }}</a>
+                                @else
+                                    <div class="text-xs opacity-65">Not linked to a Lead or Contact yet</div>
+                                @endif
+                            </div>
+                            <div class="flex items-center gap-1.5 shrink-0">
+                                @if(! $showLinkPicker)
+                                    <button
+                                        type="button"
+                                        wire:click="openLinkPicker"
+                                        class="btn btn-outline btn-xs"
+                                    >{{ $selectedEvent['linked_label'] ? 'Change' : 'Link Lead / Contact' }}</button>
+                                    @if($selectedEvent['linked_label'])
+                                        <button
+                                            type="button"
+                                            wire:click="unlinkSelectedMeeting"
+                                            class="btn btn-ghost btn-xs text-error"
+                                        >Unlink</button>
+                                    @endif
+                                @else
+                                    <button
+                                        type="button"
+                                        wire:click="cancelLinkPicker"
+                                        class="btn btn-ghost btn-xs"
+                                    >Cancel</button>
+                                @endif
+                            </div>
+                        </div>
+
+                        @if($showLinkPicker)
+                            <div class="grid gap-2 pt-1 border-t border-base-300" data-slot="meeting-link-picker">
+                                <label class="sr-only" for="meeting-link-search-input">Search leads or contacts</label>
+                                <input
+                                    id="meeting-link-search-input"
+                                    type="search"
+                                    wire:model.live.debounce.250ms="linkSearch"
+                                    placeholder="Search leads or contacts by name, company, or email..."
+                                    class="input input-bordered input-sm w-full"
+                                    autofocus
+                                />
+                                <div class="grid gap-1 max-h-48 overflow-y-auto">
+                                    @forelse($linkCandidates as $candidate)
+                                        <button
+                                            type="button"
+                                            wire:click="linkSelectedMeeting('{{ $candidate['type'] }}', {{ $candidate['id'] }})"
+                                            class="w-full text-left px-2.5 py-2 rounded-md border border-base-300 bg-base-100 hover:bg-base-200 transition-colors flex items-center justify-between gap-2"
+                                        >
+                                            <div class="min-w-0">
+                                                <div class="flex items-center gap-1.5 min-w-0">
+                                                    <span class="badge badge-xs {{ $candidate['type'] === 'lead' ? 'badge-primary' : 'badge-secondary' }} shrink-0">
+                                                        {{ $candidate['type'] === 'lead' ? 'Lead' : 'Contact' }}
+                                                    </span>
+                                                    <span class="text-xs font-medium truncate">{{ $candidate['label'] }}</span>
+                                                    @if($candidate['suggested'])
+                                                        <span class="badge badge-xs badge-outline badge-success shrink-0">Suggested</span>
+                                                    @endif
+                                                </div>
+                                                @if($candidate['subtitle'] !== '')
+                                                    <div class="text-[11px] opacity-65 truncate mt-0.5">{{ $candidate['subtitle'] }}</div>
+                                                @endif
+                                            </div>
+                                            <span class="text-[11px] text-primary font-medium shrink-0">Select</span>
+                                        </button>
+                                    @empty
+                                        <div class="text-xs opacity-65 py-2 text-center">No matching leads or contacts found.</div>
+                                    @endforelse
+                                </div>
+                            </div>
+                        @endif
+                    </div>
+                @elseif($selectedEvent['linked_label'] && $selectedEvent['linked_url'])
                     <div>
                         <div class="text-xs opacity-65">Linked CRM Record</div>
                         <a href="{{ $selectedEvent['linked_url'] }}" class="link link-primary font-medium">{{ $selectedEvent['linked_label'] }}</a>
@@ -515,6 +591,52 @@
                 <x-mary-input wire:model="newEndTime" type="time" label="End" required />
             </div>
             <x-mary-input wire:model="newLocation" label="Location or Video Link" placeholder="https://meet.google.com/..." />
+            <div class="grid gap-1.5" data-slot="create-meeting-link-picker">
+                <label class="text-xs font-medium" for="create-meeting-link-search">Link to Lead / Contact (optional)</label>
+                @if($createLinkId)
+                    <div class="flex items-center justify-between gap-2 rounded-lg border border-base-300 bg-base-200/40 px-3 py-2 text-xs">
+                        <div class="flex items-center gap-1.5 min-w-0">
+                            <span class="badge badge-xs {{ $createLinkType === 'lead' ? 'badge-primary' : 'badge-secondary' }}">
+                                {{ $createLinkType === 'lead' ? 'Lead' : 'Contact' }}
+                            </span>
+                            <span class="font-medium truncate">{{ $createLinkLabel }}</span>
+                        </div>
+                        <button type="button" wire:click="clearCreateMeetingLink" class="btn btn-ghost btn-xs text-error">Remove</button>
+                    </div>
+                @else
+                    <input
+                        id="create-meeting-link-search"
+                        type="search"
+                        wire:model.live.debounce.250ms="createLinkSearch"
+                        placeholder="Search leads or contacts by name, company, or email..."
+                        class="input input-bordered input-sm w-full"
+                    />
+                    @if(! empty($createLinkCandidates))
+                        <div class="grid gap-1 max-h-40 overflow-y-auto rounded-lg border border-base-300 bg-base-200/30 p-1.5">
+                            @foreach($createLinkCandidates as $candidate)
+                                <button
+                                    type="button"
+                                    wire:click="selectCreateMeetingLink('{{ $candidate['type'] }}', {{ $candidate['id'] }}, {{ \Illuminate\Support\Js::from($candidate['label']) }})"
+                                    class="w-full text-left px-2.5 py-1.5 rounded-md bg-base-100 hover:bg-base-200 transition-colors flex items-center justify-between gap-2"
+                                >
+                                    <div class="min-w-0">
+                                        <div class="flex items-center gap-1.5">
+                                            <span class="badge badge-xs {{ $candidate['type'] === 'lead' ? 'badge-primary' : 'badge-secondary' }}">
+                                                {{ $candidate['type'] === 'lead' ? 'Lead' : 'Contact' }}
+                                            </span>
+                                            <span class="text-xs font-medium truncate">{{ $candidate['label'] }}</span>
+                                        </div>
+                                        @if($candidate['subtitle'] !== '')
+                                            <div class="text-[11px] opacity-65 truncate">{{ $candidate['subtitle'] }}</div>
+                                        @endif
+                                    </div>
+                                    <span class="text-[11px] text-primary font-medium shrink-0">Link</span>
+                                </button>
+                            @endforeach
+                        </div>
+                    @endif
+                @endif
+            </div>
             <x-mary-textarea wire:model="newDescription" label="Notes" rows="3" placeholder="Agenda or meeting notes..." />
             <div class="flex justify-end gap-2 pt-2">
                 <x-mary-button label="Cancel" wire:click="$set('showCreateModal', false)" class="btn-outline btn-sm" />

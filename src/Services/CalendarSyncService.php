@@ -433,7 +433,7 @@ class CalendarSyncService
                 'synced_at' => $nowUtc,
             ];
 
-            if ($linked !== null) {
+            if ($linked !== null && ! ($existing && $existing->meetingable_manually_linked_at !== null)) {
                 $payload['meetingable_type'] = $linked['type'];
                 $payload['meetingable_id'] = $linked['id'];
             }
@@ -1000,6 +1000,22 @@ class CalendarSyncService
         ];
 
         foreach ($meetings as $meeting) {
+            if ($meeting->meetingable_manually_linked_at !== null) {
+                $stats['details'][] = [
+                    'meeting_id' => (int) $meeting->id,
+                    'name' => (string) $meeting->name,
+                    'status' => 'locked_manual',
+                    'target' => $meeting->meetingable_type && $meeting->meetingable_id
+                        ? class_basename($meeting->meetingable_type).'#'.$meeting->meetingable_id
+                        : null,
+                    'matched_by' => 'manual_link',
+                    'emails_added' => [],
+                    'linkedin_updated' => false,
+                ];
+
+                continue;
+            }
+
             $mTeamId = $meeting->team_id ? (int) $meeting->team_id : $teamId;
             $teamKey = $mTeamId ?? 0;
             if (! isset($indexByTeam[$teamKey])) {

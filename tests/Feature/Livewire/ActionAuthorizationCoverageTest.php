@@ -62,6 +62,8 @@ const PERSISTENCE_SIGNALS = [
     '->saveTeamFeeds(',
     '->saveFilterConfig(',
     '->bookCallFromMeeting(',
+    '->linkMeeting(',
+    '->unlinkMeeting(',
 ];
 
 /**
@@ -182,6 +184,7 @@ const SAFE_METHOD_DELEGATES = ['ProductCreate::createProduct', 'ExtensionHub::re
  * non-mutating method has to be pinned here rather than silently going uncovered.
  */
 const GUARDED_WITHOUT_PERSISTENCE_SIGNAL = [
+    'CalendarIndex::openLinkPicker',
     'ChannelHub::rotateProofSecret',
     'EmailAccountIndex::openCreateModal',
     'EmailAccountIndex::openEditModal',
@@ -189,6 +192,7 @@ const GUARDED_WITHOUT_PERSISTENCE_SIGNAL = [
     'EmailAccountIndex::resetCircuitBreaker',
     'EmailAccountIndex::sendTestEmail',
     'EmailAccountIndex::verifyConnection',
+    'MeetingPerformanceIndex::openDrillDownLinkPicker',
     'OrganizationImport::startImport',
     'OutreachPostBulkDraft::saveSelected',
     'PayPalConnect::save',

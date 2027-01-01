@@ -20,6 +20,7 @@ use VentureDrake\LaravelCrm\Models\PreCallBooking;
 use VentureDrake\LaravelCrm\Models\Task;
 use VentureDrake\LaravelCrm\Services\CalendarMeetingClassifier;
 use VentureDrake\LaravelCrm\Services\CalendarSyncService;
+use VentureDrake\LaravelCrm\Services\MeetingLinkingService;
 use VentureDrake\LaravelCrm\Services\PreCallSequenceService;
 use VentureDrake\LaravelCrm\Services\SettingService;
 
@@ -75,6 +76,18 @@ class CalendarIndex extends Component
     public string $newLocation = '';
 
     public string $newDescription = '';
+
+    public bool $showLinkPicker = false;
+
+    public string $linkSearch = '';
+
+    public string $createLinkSearch = '';
+
+    public ?string $createLinkType = null;
+
+    public ?int $createLinkId = null;
+
+    public string $createLinkLabel = '';
 
     public bool $showWarmupModal = false;
 
@@ -166,8 +179,105 @@ class CalendarIndex extends Component
         $this->showEventModal = false;
         $this->showUncompleteForm = false;
         $this->uncompleteReason = '';
+        $this->showLinkPicker = false;
+        $this->linkSearch = '';
         $this->resetValidation('uncompleteReason');
         $this->selectedEvent = null;
+    }
+
+    public function openLinkPicker(): void
+    {
+        if (! $this->selectedEvent || ($this->selectedEvent['kind'] ?? '') !== 'meeting') {
+            return;
+        }
+
+        $meeting = Meeting::find((int) $this->selectedEvent['record_id']);
+        if (! $meeting) {
+            $this->error('Meeting not found.');
+
+            return;
+        }
+
+        $this->authorize('update', $meeting);
+        $this->linkSearch = '';
+        $this->showLinkPicker = true;
+    }
+
+    public function cancelLinkPicker(): void
+    {
+        $this->showLinkPicker = false;
+        $this->linkSearch = '';
+    }
+
+    public function linkSelectedMeeting(string $targetType, int $targetId, MeetingLinkingService $linking): void
+    {
+        if (! $this->selectedEvent || ($this->selectedEvent['kind'] ?? '') !== 'meeting') {
+            return;
+        }
+
+        $meeting = Meeting::find((int) $this->selectedEvent['record_id']);
+        if (! $meeting) {
+            $this->error('Meeting not found.');
+
+            return;
+        }
+
+        $this->authorize('update', $meeting);
+
+        $updated = $linking->linkMeeting($meeting, $targetType, $targetId, auth()->id());
+        $summary = $linking->resolveLinkSummary($updated->meetingable);
+
+        $this->selectedEvent['linked_label'] = $summary['label'];
+        $this->selectedEvent['linked_url'] = $summary['url'];
+        $this->selectedEvent['linked_type'] = $summary['type'];
+        $this->selectedEvent['linked_id'] = $summary['id'];
+        $this->showLinkPicker = false;
+        $this->linkSearch = '';
+
+        $this->success('Meeting linked to '.($summary['label'] ?? 'CRM record').'.');
+    }
+
+    public function unlinkSelectedMeeting(MeetingLinkingService $linking): void
+    {
+        if (! $this->selectedEvent || ($this->selectedEvent['kind'] ?? '') !== 'meeting') {
+            return;
+        }
+
+        $meeting = Meeting::find((int) $this->selectedEvent['record_id']);
+        if (! $meeting) {
+            $this->error('Meeting not found.');
+
+            return;
+        }
+
+        $this->authorize('update', $meeting);
+
+        $linking->unlinkMeeting($meeting, auth()->id());
+
+        $this->selectedEvent['linked_label'] = null;
+        $this->selectedEvent['linked_url'] = null;
+        $this->selectedEvent['linked_type'] = null;
+        $this->selectedEvent['linked_id'] = null;
+        $this->showLinkPicker = false;
+        $this->linkSearch = '';
+
+        $this->info('Meeting unlinked from CRM record.');
+    }
+
+    public function selectCreateMeetingLink(string $targetType, int $targetId, string $label): void
+    {
+        $this->createLinkType = $targetType;
+        $this->createLinkId = $targetId;
+        $this->createLinkLabel = $label;
+        $this->createLinkSearch = '';
+    }
+
+    public function clearCreateMeetingLink(): void
+    {
+        $this->createLinkType = null;
+        $this->createLinkId = null;
+        $this->createLinkLabel = '';
+        $this->createLinkSearch = '';
     }
 
     public function openCreateModal(?string $date = null): void
@@ -179,10 +289,11 @@ class CalendarIndex extends Component
         $this->newEndTime = '10:30';
         $this->newLocation = '';
         $this->newDescription = '';
+        $this->clearCreateMeetingLink();
         $this->showCreateModal = true;
     }
 
-    public function createMeeting(): void
+    public function createMeeting(MeetingLinkingService $linking): void
     {
         $this->authorize('create', Meeting::class);
 
@@ -204,7 +315,7 @@ class CalendarIndex extends Component
         $location = trim($this->newLocation);
         $meetingUrl = preg_match('#^https?://#i', $location) ? $location : null;
 
-        Meeting::create([
+        $meeting = Meeting::create([
             'external_id' => Uuid::uuid4()->toString(),
             'name' => trim($this->newTitle),
             'description' => trim($this->newDescription) !== '' ? trim($this->newDescription) : null,
@@ -217,6 +328,11 @@ class CalendarIndex extends Component
             'user_created_id' => auth()->id(),
         ]);
 
+        if ($this->createLinkType && $this->createLinkId) {
+            $linking->linkMeeting($meeting, $this->createLinkType, $this->createLinkId, auth()->id());
+        }
+
+        $this->clearCreateMeetingLink();
         $this->showCreateModal = false;
         $this->success('Meeting added to your calendar.');
     }
@@ -723,7 +839,7 @@ class CalendarIndex extends Component
         return ['label' => null, 'url' => null];
     }
 
-    public function render(CalendarSyncService $calendarSync)
+    public function render(CalendarSyncService $calendarSync, MeetingLinkingService $linking)
     {
         [$rangeStart, $rangeEnd] = $this->visibleRange();
         $cursor = Carbon::parse($this->cursorDate ?: now($this->timezone)->toDateString(), $this->timezone);
@@ -767,6 +883,29 @@ class CalendarIndex extends Component
                 && ($e['warmup_status'] ?? '') === 'warmup_eligible'
         ));
 
+        $linkCandidates = [];
+        if ($this->showEventModal && $this->showLinkPicker && ($this->selectedEvent['kind'] ?? '') === 'meeting') {
+            $selectedMeeting = Meeting::find((int) $this->selectedEvent['record_id']);
+            if ($selectedMeeting) {
+                $linkCandidates = $linking->searchCandidates(
+                    $this->linkSearch,
+                    $selectedMeeting,
+                    $teamId ? (int) $teamId : null,
+                    8
+                );
+            }
+        }
+
+        $createLinkCandidates = [];
+        if ($this->showCreateModal && ! $this->createLinkId && trim($this->createLinkSearch) !== '') {
+            $createLinkCandidates = $linking->searchCandidates(
+                $this->createLinkSearch,
+                null,
+                $teamId ? (int) $teamId : null,
+                6
+            );
+        }
+
         return view('laravel-crm::livewire.calendar.calendar-index', [
             'days' => $days,
             'events' => $events,
@@ -774,6 +913,8 @@ class CalendarIndex extends Component
             'rangeLabel' => $rangeLabel,
             'connectedFeedCount' => $connectedFeedCount,
             'warmupQueue' => $warmupQueue,
+            'linkCandidates' => $linkCandidates,
+            'createLinkCandidates' => $createLinkCandidates,
         ])->layout('laravel-crm::layouts.app', ['title' => 'Calendar']);
     }
 }
