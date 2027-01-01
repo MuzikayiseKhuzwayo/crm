@@ -116,7 +116,7 @@ class OpportunityCampaignEnrollmentService
                 'daily_dm_limit' => 15,
                 'min_delay_seconds' => 60,
                 'max_delay_seconds' => 150,
-                'sequence_steps' => $this->buildLinkedinOpportunitySequenceSteps($search->team_id),
+                'sequence_steps' => $this->buildLinkedinOpportunitySequenceSteps($search->team_id, $search),
                 'user_owner_id' => $ownerId,
                 'user_created_id' => $ownerId,
                 'user_updated_id' => $ownerId,
@@ -524,12 +524,12 @@ class OpportunityCampaignEnrollmentService
     }
 
     /**
-     * Build the full 6-step LinkedIn opportunity sequence:
-     * comment -> connect -> dm -> 3 follow-ups (inheriting peer LinkedIn campaign follow-up copy when available).
+     * Build the full 7-step LinkedIn opportunity sequence:
+     * comment -> connect -> DM 0 (post-context warm bridge) -> DM 1 (offer) -> DM 2..4 (coherent follow-ups).
      *
      * @return array<int, array<string, mixed>>
      */
-    public function buildLinkedinOpportunitySequenceSteps(?int $teamId): array
+    public function buildLinkedinOpportunitySequenceSteps(?int $teamId, ?OpportunitySearch $search = null): array
     {
         $steps = [
             [
@@ -548,39 +548,35 @@ class OpportunityCampaignEnrollmentService
             [
                 'step' => 3,
                 'action' => 'dm',
+                'label' => 'DM 0',
                 'delay_hours' => 2,
                 'body' => '',
             ],
         ];
 
-        $peerFollowUps = $this->resolvePeerLinkedinFollowUpSteps($teamId);
-        if ($peerFollowUps === []) {
-            $peerFollowUps = [
-                [
-                    'action' => 'follow_up',
-                    'delay_hours' => 72,
-                    'body' => "Hi {{first_name}}, quick follow-up on my note — happy to send over a 1-page breakdown of how we automate the handoff layer without touching core systems if it's useful.",
-                ],
-                [
-                    'action' => 'follow_up',
-                    'delay_hours' => 96,
-                    'body' => 'Hi {{first_name}}, most teams we talk to worry this means a heavy multi-month rebuild. We run it as an isolated sidecar first so your team keeps full control and zero core code changes. Worth a quick look?',
-                ],
-                [
-                    'action' => 'follow_up',
-                    'delay_hours' => 120,
-                    'body' => "Hi {{first_name}}, closing the loop so I don't crowd your inbox. If someone else at {{company|your team}} owns workflow automation, happy to pass along a quick 90-second walkthrough instead.",
-                ],
-            ];
+        $dmSequence = $this->resolvePeerLinkedinDmSequence($teamId, $search);
+        if ($dmSequence === null) {
+            $dmSequence = $this->buildFallbackLinkedinDmSequence($search);
         }
 
-        $stepNum = 4;
-        foreach (array_slice($peerFollowUps, 0, 3) as $fu) {
+        $offerStep = $dmSequence['offer'];
+        $steps[] = [
+            'step' => 4,
+            'action' => 'dm',
+            'label' => 'DM 1',
+            'delay_hours' => max(24, (int) ($offerStep['delay_hours'] ?? 24)),
+            'body' => trim((string) ($offerStep['body'] ?? '')),
+        ];
+
+        $stepNum = 5;
+        $dmLabelIndex = 2;
+        foreach (array_slice($dmSequence['follow_ups'], 0, 3) as $fu) {
             $steps[] = [
                 'step' => $stepNum++,
                 'action' => 'follow_up',
+                'label' => 'DM '.$dmLabelIndex++,
                 'delay_hours' => max(24, (int) ($fu['delay_hours'] ?? 72)),
-                'body' => (string) ($fu['body'] ?? ''),
+                'body' => trim((string) ($fu['body'] ?? '')),
             ];
         }
 
@@ -588,9 +584,12 @@ class OpportunityCampaignEnrollmentService
     }
 
     /**
-     * @return array<int, array<string, mixed>>
+     * Resolve the best-matching peer LinkedIn campaign's full 4-step DM sequence (DM 1 offer + DM 2..4 follow-ups)
+     * using topic overlap against the OpportunitySearch, excluding Opportunity:* campaigns.
+     *
+     * @return array{offer: array<string, mixed>, follow_ups: array<int, array<string, mixed>>}|null
      */
-    protected function resolvePeerLinkedinFollowUpSteps(?int $teamId): array
+    protected function resolvePeerLinkedinDmSequence(?int $teamId, ?OpportunitySearch $search = null): ?array
     {
         $peers = LinkedinCampaign::withoutGlobalScope(BelongsToTeamsScope::class)
             ->when(
@@ -600,23 +599,271 @@ class OpportunityCampaignEnrollmentService
             )
             ->where('platform', LinkedinCampaign::PLATFORM_LINKEDIN)
             ->whereIn('status', [LinkedinCampaign::STATUS_ACTIVE, LinkedinCampaign::STATUS_PAUSED])
+            ->where('name', 'not like', 'Opportunity:%')
+            ->when(
+                $search && $search->linkedin_campaign_id,
+                fn ($q) => $q->where('id', '!=', $search->linkedin_campaign_id)
+            )
             ->orderByDesc('priority')
             ->orderByDesc('id')
-            ->limit(10)
+            ->limit(25)
             ->get();
 
+        $candidates = [];
         foreach ($peers as $peer) {
             $peerSteps = is_array($peer->sequence_steps) ? $peer->sequence_steps : [];
-            $followUps = array_values(array_filter(
-                $peerSteps,
-                static fn ($s) => is_array($s) && strtolower((string) ($s['action'] ?? '')) === 'follow_up' && trim((string) ($s['body'] ?? '')) !== ''
-            ));
-            if (count($followUps) >= 2) {
-                return $followUps;
+            $offerStep = null;
+            $followUps = [];
+
+            foreach ($peerSteps as $s) {
+                if (! is_array($s)) {
+                    continue;
+                }
+                $action = strtolower(trim((string) ($s['action'] ?? '')));
+                $body = trim((string) ($s['body'] ?? ''));
+                if ($body === '') {
+                    continue;
+                }
+                if ($action === 'dm' && $offerStep === null) {
+                    $offerStep = $s;
+                } elseif ($action === 'follow_up') {
+                    $followUps[] = $s;
+                }
+            }
+
+            if ($offerStep !== null && count($followUps) >= 2) {
+                $candidates[] = [
+                    'peer' => $peer,
+                    'offer' => $offerStep,
+                    'follow_ups' => array_slice($followUps, 0, 3),
+                ];
             }
         }
 
-        return [];
+        if ($candidates === []) {
+            return null;
+        }
+
+        if ($search === null) {
+            return [
+                'offer' => $candidates[0]['offer'],
+                'follow_ups' => $candidates[0]['follow_ups'],
+            ];
+        }
+
+        $searchTokens = $this->extractTopicTokens(implode(' ', array_filter([
+            (string) ($search->name ?? ''),
+            (string) ($search->query ?? ''),
+            (string) ($search->offer_context ?? ''),
+        ])));
+
+        if ($searchTokens === []) {
+            return null;
+        }
+
+        $bestCandidate = null;
+        $bestScore = 0;
+
+        foreach ($candidates as $candidate) {
+            $nameTokens = $this->extractTopicTokens((string) ($candidate['peer']->name ?? ''));
+            $bodyParts = [(string) ($candidate['offer']['body'] ?? '')];
+            foreach ($candidate['follow_ups'] as $fu) {
+                $bodyParts[] = (string) ($fu['body'] ?? '');
+            }
+            $bodyTokens = $this->extractTopicTokens(implode(' ', $bodyParts));
+
+            $nameMatches = count(array_intersect($searchTokens, $nameTokens));
+            $bodyMatches = count(array_intersect($searchTokens, $bodyTokens));
+            $score = ($nameMatches * 3) + $bodyMatches;
+
+            if ($score > $bestScore) {
+                $bestScore = $score;
+                $bestCandidate = $candidate;
+            }
+        }
+
+        if ($bestCandidate === null || $bestScore <= 0) {
+            return null;
+        }
+
+        return [
+            'offer' => $bestCandidate['offer'],
+            'follow_ups' => $bestCandidate['follow_ups'],
+        ];
+    }
+
+    /**
+     * Build a coherent 4-step Proof-First fallback DM sequence (DM 1 offer + DM 2..4 follow-ups)
+     * anchored to the OpportunitySearch topic/offer when no peer campaign matches.
+     *
+     * @return array{offer: array<string, mixed>, follow_ups: array<int, array<string, mixed>>}
+     */
+    protected function buildFallbackLinkedinDmSequence(?OpportunitySearch $search): array
+    {
+        $topic = $this->resolveSearchOfferTopic($search);
+
+        return [
+            'offer' => [
+                'action' => 'dm',
+                'delay_hours' => 24,
+                'body' => "Hi {{first_name}}, if we could automate {$topic} for {{company|your team}} — live in 14 days, starting with a 5-day sandbox sprint before anything touches production — would you be open to seeing a 1-page breakdown of how it works?",
+            ],
+            'follow_ups' => [
+                [
+                    'action' => 'follow_up',
+                    'delay_hours' => 72,
+                    'body' => "Hi {{first_name}}, quick follow-up on {$topic} — happy to send over a concrete before/after workflow example showing how we automate the handoff end-to-end if it's useful.",
+                ],
+                [
+                    'action' => 'follow_up',
+                    'delay_hours' => 96,
+                    'body' => "Hi {{first_name}}, quick note in case you're wondering about disruption on {$topic}: it plugs into your existing tools as a standalone layer so your team keeps full control with zero rebuilds. Worth a quick look?",
+                ],
+                [
+                    'action' => 'follow_up',
+                    'delay_hours' => 120,
+                    'body' => "Hi {{first_name}}, closing the loop so I don't crowd your inbox. If someone else at {{company|your team}} owns {$topic}, happy to pass along a 90-second walkthrough instead.",
+                ],
+            ],
+        ];
+    }
+
+    /**
+     * Sync an existing LinkedIn OpportunitySearch's linked campaign sequence to the 7-step DM 0..DM 4 structure,
+     * and optionally scrub polluted connect_note_template text from unsent recipients' dm_draft metadata.
+     *
+     * @return array{updated_campaign: bool, scrubbed_recipients: int}
+     */
+    public function syncCampaignSequenceForSearch(OpportunitySearch $search, bool $scrubPollutedDmDrafts = false): array
+    {
+        $result = ['updated_campaign' => false, 'scrubbed_recipients' => 0];
+
+        if ($search->effectivePlatform() !== LinkedinCampaign::PLATFORM_LINKEDIN || ! $search->linkedin_campaign_id) {
+            return $result;
+        }
+
+        $campaign = LinkedinCampaign::withoutGlobalScope(BelongsToTeamsScope::class)->find($search->linkedin_campaign_id);
+        if (! $campaign) {
+            return $result;
+        }
+
+        $campaign->update([
+            'sequence_steps' => $this->buildLinkedinOpportunitySequenceSteps($search->team_id, $search),
+        ]);
+        $result['updated_campaign'] = true;
+
+        if (! $scrubPollutedDmDrafts) {
+            return $result;
+        }
+
+        $connectTemplate = trim((string) ($search->connect_note_template ?? ''));
+        $recipients = LinkedinCampaignRecipient::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->where('linkedin_campaign_id', $campaign->id)
+            ->where('current_step', '<', 3)
+            ->whereNotIn('status', [
+                LinkedinCampaignRecipient::STATUS_REPLIED,
+                LinkedinCampaignRecipient::STATUS_COMPLETED,
+                LinkedinCampaignRecipient::STATUS_SKIPPED,
+            ])
+            ->get();
+
+        foreach ($recipients as $recipient) {
+            $meta = is_array($recipient->metadata) ? $recipient->metadata : [];
+            $existingDraft = trim((string) ($meta['dm_draft'] ?? ''));
+            if ($existingDraft === '') {
+                continue;
+            }
+
+            $isPolluted = ($connectTemplate !== '' && stripos($existingDraft, $connectTemplate) !== false)
+                || stripos($existingDraft, 'connecting to share ideas') !== false;
+
+            if (! $isPolluted) {
+                continue;
+            }
+
+            $opportunity = ! empty($meta['opportunity_id'])
+                ? Opportunity::withoutGlobalScope(BelongsToTeamsScope::class)->find((int) $meta['opportunity_id'])
+                : null;
+
+            if ($opportunity instanceof Opportunity) {
+                $cleanDraft = $this->buildLinkedinPostContextDm($opportunity, $search);
+            } else {
+                $firstName = trim((string) (preg_split('/\s+/', trim((string) ($recipient->display_name ?? '')), 2)[0] ?? 'there')) ?: 'there';
+                $topic = $this->resolveSearchOfferTopic($search);
+                $cleanDraft = "Hi {$firstName}, thanks for connecting — enjoyed your post on {$topic}. Curious how you're currently handling that on your side?";
+            }
+
+            $meta['dm_draft'] = $cleanDraft;
+            $recipient->update(['metadata' => $meta]);
+            $result['scrubbed_recipients']++;
+        }
+
+        return $result;
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    protected function extractTopicTokens(string $text): array
+    {
+        $normalized = mb_strtolower($text, 'UTF-8');
+        $normalized = (string) preg_replace('/\{\{[^}]+\}\}/', ' ', $normalized);
+        $rawTokens = preg_split('/[^a-z0-9]+/', $normalized) ?: [];
+
+        $stopwords = [
+            'a', 'an', 'and', 'are', 'as', 'at', 'be', 'been', 'being', 'build', 'built',
+            'business', 'businesses', 'by', 'can', 'company', 'connect', 'connecting', 'could',
+            'day', 'days', 'do', 'does', 'for', 'from', 'get', 'happy', 'have', 'here', 'hi',
+            'how', 'if', 'in', 'into', 'is', 'it', 'its', 'just', 'like', 'linkedin', 'live',
+            'look', 'more', 'most', 'note', 'of', 'on', 'one', 'opportunity', 'or', 'our',
+            'out', 'own', 'owns', 'quick', 'run', 'saw', 'search', 'searchers', 'share', 'so',
+            'someone', 'sprint', 'starting', 'system', 'systems', 'team', 'teams', 'techfusion',
+            'that', 'the', 'their', 'them', 'they', 'thing', 'this', 'to', 'up', 'usually',
+            'we', 'what', 'when', 'will', 'with', 'without', 'would', 'you', 'your',
+            'automate', 'automated', 'automation', 'buyer', 'buyers',
+        ];
+        $stopMap = array_flip($stopwords);
+
+        $synonyms = [
+            'enquiries' => 'lead',
+            'enquiry' => 'lead',
+            'inquiries' => 'lead',
+            'inquiry' => 'lead',
+            'leads' => 'lead',
+            'reply' => 'response',
+            'replies' => 'response',
+            'responding' => 'response',
+            'rfqs' => 'rfq',
+            'suppliers' => 'supplier',
+            'workflows' => 'workflow',
+            'integrations' => 'integration',
+            'operations' => 'ops',
+        ];
+
+        $tokens = [];
+        foreach ($rawTokens as $token) {
+            if (strlen($token) < 2 || isset($stopMap[$token])) {
+                continue;
+            }
+            $canonical = $synonyms[$token] ?? $token;
+            $tokens[$canonical] = true;
+        }
+
+        return array_keys($tokens);
+    }
+
+    protected function resolveSearchOfferTopic(?OpportunitySearch $search): string
+    {
+        $raw = trim((string) ($search?->offer_context ?: $search?->query ?: $search?->name ?: ''));
+        $raw = self::normalizePlainText($raw);
+        $raw = (string) preg_replace('/^(?:how\s+(?:do|can|to)\s+(?:you|we|teams?)\s+(?:automate|handle|manage|fix|solve|improve)\s+)/i', '', $raw);
+        $raw = trim($raw, " \t\n\r\0\x0B?.!");
+
+        if ($raw === '') {
+            return 'this workflow';
+        }
+
+        return Str::limit($raw, 80, '');
     }
 
     /**
@@ -1049,16 +1296,10 @@ class OpportunityCampaignEnrollmentService
     {
         $authorName = trim((string) ($opportunity->author_name ?? ''));
         $firstName = trim((string) (preg_split('/\s+/', ltrim($authorName, '@'), 2)[0] ?? 'there')) ?: 'there';
-        $topic = self::normalizePlainText((string) ($opportunity->matched_keyword ?: $search->query ?: 'your recent post'));
-        $topic = Str::limit($topic, 60, '');
-        $customTail = trim((string) ($search->connect_note_template ?? ''));
+        $rawTopic = trim((string) ($opportunity->matched_keyword ?: $this->resolveSearchOfferTopic($search)));
+        $topic = Str::limit(self::normalizePlainText($rawTopic) ?: 'your recent post', 60, '');
 
-        $opener = "Hi {$firstName}, thanks for connecting — enjoyed your take on {$topic}";
-        $tail = $customTail !== ''
-            ? $customTail
-            : 'happy to compare notes anytime if useful.';
-
-        return trim($opener.'. '.$tail);
+        return "Hi {$firstName}, thanks for connecting — enjoyed your post on {$topic}. Curious how you're currently handling that on your side?";
     }
 
     public static function isValidInstagramPostUrl(string $url): bool

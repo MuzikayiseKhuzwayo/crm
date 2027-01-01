@@ -33,15 +33,21 @@ it('turns a saved opportunity search into a priority 3-step LinkedIn campaign an
     expect($campaign->priority)->toBe(10);
     expect($campaign->status)->toBe(LinkedinCampaign::STATUS_ACTIVE);
     expect($campaign->platform)->toBe(LinkedinCampaign::PLATFORM_LINKEDIN);
-    expect($campaign->sequence_steps)->toHaveCount(6);
+    expect($campaign->sequence_steps)->toHaveCount(7);
     expect($campaign->sequence_steps[0]['action'])->toBe('comment');
     expect($campaign->sequence_steps[0]['wait_for_reply'])->toBeFalse();
     expect($campaign->sequence_steps[1]['action'])->toBe('connect');
     expect($campaign->sequence_steps[1]['fallback_to_follow'])->toBeTrue();
     expect($campaign->sequence_steps[2]['action'])->toBe('dm');
-    expect($campaign->sequence_steps[3]['action'])->toBe('follow_up');
+    expect($campaign->sequence_steps[2]['label'])->toBe('DM 0');
+    expect($campaign->sequence_steps[3]['action'])->toBe('dm');
+    expect($campaign->sequence_steps[3]['label'])->toBe('DM 1');
     expect($campaign->sequence_steps[4]['action'])->toBe('follow_up');
+    expect($campaign->sequence_steps[4]['label'])->toBe('DM 2');
     expect($campaign->sequence_steps[5]['action'])->toBe('follow_up');
+    expect($campaign->sequence_steps[5]['label'])->toBe('DM 3');
+    expect($campaign->sequence_steps[6]['action'])->toBe('follow_up');
+    expect($campaign->sequence_steps[6]['label'])->toBe('DM 4');
 
     $search->refresh();
     expect($search->linkedin_campaign_id)->toBe($campaign->id);

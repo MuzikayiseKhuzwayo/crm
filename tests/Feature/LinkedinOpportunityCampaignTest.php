@@ -41,14 +41,20 @@ it('inherits active team account_key, boosts priority above cold peer campaigns,
     expect($campaign->daily_comment_limit)->toBe(12);
     expect($campaign->min_delay_seconds)->toBe(60);
     expect($campaign->max_delay_seconds)->toBe(150);
-    expect($campaign->sequence_steps)->toHaveCount(6);
+    expect($campaign->sequence_steps)->toHaveCount(7);
     expect($campaign->sequence_steps[0]['action'])->toBe('comment');
     expect($campaign->sequence_steps[0]['also_like'])->toBeTrue();
     expect($campaign->sequence_steps[1]['action'])->toBe('connect');
     expect($campaign->sequence_steps[2]['action'])->toBe('dm');
-    expect($campaign->sequence_steps[3]['action'])->toBe('follow_up');
+    expect($campaign->sequence_steps[2]['label'])->toBe('DM 0');
+    expect($campaign->sequence_steps[3]['action'])->toBe('dm');
+    expect($campaign->sequence_steps[3]['label'])->toBe('DM 1');
     expect($campaign->sequence_steps[4]['action'])->toBe('follow_up');
+    expect($campaign->sequence_steps[4]['label'])->toBe('DM 2');
     expect($campaign->sequence_steps[5]['action'])->toBe('follow_up');
+    expect($campaign->sequence_steps[5]['label'])->toBe('DM 3');
+    expect($campaign->sequence_steps[6]['action'])->toBe('follow_up');
+    expect($campaign->sequence_steps[6]['label'])->toBe('DM 4');
 });
 
 it('auto-enrolls past manually-engaged acted/attempted LinkedIn opportunities starting at Step 2 Connect without double-commenting', function () {
@@ -436,4 +442,191 @@ test('LeadObserver auto-enroll does not steal opportunity leads into cold peer c
     } finally {
         config(['laravel-crm.auto_enroll_leads_in_campaigns' => $prev]);
     }
+});
+
+it('builds DM 0 + topic-matched DM 1 offer + coherent DM 2..4 follow-ups and never leaks connect_note_template into DM 0 or DM 1', function () {
+    // Higher-priority unrelated peer (IT / ERP sidecar) — must NOT be copied for an inbound lead search
+    LinkedinCampaign::withoutGlobalScopes()->create([
+        'external_id' => 'peer-it-erp',
+        'team_id' => 1,
+        'name' => 'Techfusion - Digital Transformation & IT (LinkedIn)',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'techfusion_automata',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'priority' => 564,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'body' => 'Hi {{first_name}}, IT connect'],
+            ['step' => 2, 'action' => 'dm', 'delay_hours' => 4, 'body' => 'Hi {{first_name}}, clear your cross-system ERP integration backlog in 14 days.'],
+            ['step' => 3, 'action' => 'follow_up', 'delay_hours' => 72, 'body' => 'Hi {{first_name}}, here is one sidecar sync event in the ERP audit log.'],
+            ['step' => 4, 'action' => 'follow_up', 'delay_hours' => 96, 'body' => 'Hi {{first_name}}, does this mean an 8-week InfoSec and ERP project?'],
+            ['step' => 5, 'action' => 'follow_up', 'delay_hours' => 120, 'body' => 'Hi {{first_name}}, closing the loop on ERP integration backlog.'],
+        ],
+    ]);
+
+    // Lower-priority topic-matched peer (Inbound Lead Response) — MUST be selected
+    LinkedinCampaign::withoutGlobalScopes()->create([
+        'external_id' => 'peer-inbound-speed',
+        'team_id' => 1,
+        'name' => 'Techfusion - Founder & Commercial Ops (LinkedIn)',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'account_key' => 'techfusion_automata',
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'priority' => 226,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'body' => 'Hi {{first_name}}, commercial ops connect'],
+            ['step' => 2, 'action' => 'dm', 'delay_hours' => 4, 'body' => 'Hi {{first_name}}, if we could get every new enquiry answered in under 60 seconds — live in 14 days — worth a look?'],
+            ['step' => 3, 'action' => 'follow_up', 'delay_hours' => 72, 'body' => 'Hi {{first_name}}, here is what an under-60-second reply to a new lead looks like without sounding like a chatbot.'],
+            ['step' => 4, 'action' => 'follow_up', 'delay_hours' => 96, 'body' => 'Hi {{first_name}}, plugs straight into your existing web form and CRM with zero rebuild.'],
+            ['step' => 5, 'action' => 'follow_up', 'delay_hours' => 120, 'body' => 'Hi {{first_name}}, closing the loop — who owns inbound lead conversion at {{company|your team}}?'],
+        ],
+    ]);
+
+    $search = OpportunitySearch::withoutGlobalScopes()->create([
+        'external_id' => 'search-inbound-leads-seq',
+        'team_id' => 1,
+        'name' => 'Inbound Lead Searchers',
+        'query' => 'how do you automate inbound lead response',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'min_intent_score' => 75,
+        'max_post_age_days' => 7,
+        'connect_note_template' => 'we build backend automation systems that let businesses run on autopilot + connecting to share ideas.',
+        'is_active' => true,
+    ]);
+
+    $service = app(OpportunityCampaignEnrollmentService::class);
+    $campaign = $service->createCampaignForSearch($search, 1);
+
+    expect($campaign->sequence_steps)->toHaveCount(7);
+    expect($campaign->sequence_steps[2])->toMatchArray(['step' => 3, 'action' => 'dm', 'label' => 'DM 0', 'body' => '']);
+    expect($campaign->sequence_steps[3]['label'])->toBe('DM 1');
+    expect($campaign->sequence_steps[3]['body'])->toContain('under 60 seconds');
+    expect($campaign->sequence_steps[4]['label'])->toBe('DM 2');
+    expect($campaign->sequence_steps[4]['body'])->toContain('under-60-second reply');
+    expect($campaign->sequence_steps[5]['label'])->toBe('DM 3');
+    expect($campaign->sequence_steps[6]['label'])->toBe('DM 4');
+    expect($campaign->sequence_steps[6]['body'])->toContain('inbound lead conversion');
+    expect(json_encode($campaign->sequence_steps))->not->toContain('ERP');
+
+    $opp = Opportunity::withoutGlobalScopes()->create([
+        'external_id' => 'opp-inbound-dm0-test',
+        'team_id' => 1,
+        'platform' => 'linkedin',
+        'source_url' => 'https://www.linkedin.com/feed/update/urn:li:activity:7600000000000000001/',
+        'source_hash' => Opportunity::hashFor('https://www.linkedin.com/feed/update/urn:li:activity:7600000000000000001/', 1),
+        'author_name' => 'Avery Brooks',
+        'author_url' => 'https://www.linkedin.com/in/avery-brooks/',
+        'title' => 'Speed to lead automation',
+        'snippet' => 'How do you automate inbound lead response?',
+        'matched_keyword' => 'inbound lead response',
+        'intent_score' => 86,
+        'ai_draft' => 'Great question on speed-to-lead.',
+        'dm_draft' => '',
+        'status' => Opportunity::STATUS_NEW,
+        'discovered_at' => now(),
+    ]);
+
+    $service->enrollOpportunitiesForSearch($search->fresh(), collect([$opp]));
+
+    $recipient = LinkedinCampaignRecipient::withoutGlobalScopes()
+        ->where('linkedin_campaign_id', $campaign->id)
+        ->where('normalized_handle', 'avery-brooks')
+        ->firstOrFail();
+
+    // Connect note keeps the connect_note_template; DM 0 draft must NEVER contain it
+    expect((string) ($recipient->metadata['connect_note'] ?? ''))->toContain('connecting to share ideas');
+    expect((string) ($recipient->metadata['dm_draft'] ?? ''))->toContain('thanks for connecting');
+    expect((string) ($recipient->metadata['dm_draft'] ?? ''))->not->toContain('connecting to share ideas');
+
+    // Verify rendered step_messages via LinkedinOutreachService: DM 0 uses dm_draft, DM 1 uses the offer (never overridden by dm_draft)
+    $outreach = app(LinkedinOutreachService::class);
+    $method = new ReflectionMethod($outreach, 'buildStepMessages');
+    $method->setAccessible(true);
+    $stepMessages = $method->invoke($outreach, $campaign, $recipient, 0);
+
+    expect($stepMessages)->toHaveCount(5);
+    expect($stepMessages[0]['label'])->toBe('DM 0');
+    expect($stepMessages[0]['step'])->toBe(3);
+    expect($stepMessages[0]['body'])->toContain('thanks for connecting');
+    expect($stepMessages[0]['body'])->not->toContain('connecting to share ideas');
+    expect($stepMessages[1]['label'])->toBe('DM 1');
+    expect($stepMessages[1]['step'])->toBe(4);
+    expect($stepMessages[1]['body'])->toContain('under 60 seconds');
+    expect($stepMessages[1]['body'])->not->toContain('thanks for connecting');
+    expect($stepMessages[2]['label'])->toBe('DM 2');
+    expect($stepMessages[3]['label'])->toBe('DM 3');
+    expect($stepMessages[4]['label'])->toBe('DM 4');
+});
+
+it('falls back to a search-context-anchored 4-step offer sequence when no peer campaign matches and repairs polluted recipients via syncCampaignSequenceForSearch', function () {
+    // Only an unrelated IT/ERP peer exists
+    LinkedinCampaign::withoutGlobalScopes()->create([
+        'external_id' => 'peer-only-erp',
+        'team_id' => 1,
+        'name' => 'Techfusion - Digital Transformation & IT (LinkedIn)',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'status' => LinkedinCampaign::STATUS_ACTIVE,
+        'priority' => 564,
+        'sequence_steps' => [
+            ['step' => 1, 'action' => 'connect', 'delay_hours' => 0, 'body' => 'Connect'],
+            ['step' => 2, 'action' => 'dm', 'delay_hours' => 4, 'body' => 'ERP integration backlog offer'],
+            ['step' => 3, 'action' => 'follow_up', 'delay_hours' => 72, 'body' => 'ERP sidecar audit log'],
+            ['step' => 4, 'action' => 'follow_up', 'delay_hours' => 96, 'body' => 'InfoSec ERP project'],
+        ],
+    ]);
+
+    $search = OpportunitySearch::withoutGlobalScopes()->create([
+        'external_id' => 'search-podcast-booking',
+        'team_id' => 1,
+        'name' => 'Podcast Guest Booking Ops',
+        'query' => 'automate podcast guest scheduling',
+        'offer_context' => 'podcast guest scheduling and show-notes workflows',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'connect_note_template' => 'connecting to share ideas.',
+        'is_active' => true,
+    ]);
+
+    $service = app(OpportunityCampaignEnrollmentService::class);
+    $campaign = $service->createCampaignForSearch($search, 1);
+
+    expect($campaign->sequence_steps)->toHaveCount(7);
+    expect($campaign->sequence_steps[3]['label'])->toBe('DM 1');
+    expect($campaign->sequence_steps[3]['body'])->toContain('podcast guest scheduling');
+    expect($campaign->sequence_steps[4]['body'])->toContain('podcast guest scheduling');
+    expect(json_encode($campaign->sequence_steps))->not->toContain('ERP');
+
+    // Simulate a legacy polluted recipient (step 2, not yet sent DM 0) and a step-3 recipient (already sent DM 0)
+    $preDmRecipient = LinkedinCampaignRecipient::withoutGlobalScopes()->create([
+        'linkedin_campaign_id' => $campaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'linkedin_url' => 'https://www.linkedin.com/in/polluted-lead/',
+        'normalized_handle' => 'polluted-lead',
+        'display_name' => 'Sam Carter',
+        'status' => LinkedinCampaignRecipient::STATUS_CONNECTED,
+        'current_step' => 2,
+        'metadata' => [
+            'dm_draft' => 'Hi Sam, thanks for connecting — enjoyed your take on podcast. connecting to share ideas.',
+        ],
+    ]);
+
+    $postDm0Recipient = LinkedinCampaignRecipient::withoutGlobalScopes()->create([
+        'linkedin_campaign_id' => $campaign->id,
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'linkedin_url' => 'https://www.linkedin.com/in/already-dm0/',
+        'normalized_handle' => 'already-dm0',
+        'display_name' => 'Jordan Lee',
+        'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+        'current_step' => 3,
+        'metadata' => [
+            'dm_draft' => 'Hi Jordan, thanks for connecting — connecting to share ideas.',
+        ],
+    ]);
+
+    $sync = $service->syncCampaignSequenceForSearch($search->fresh(), true);
+
+    expect($sync['updated_campaign'])->toBeTrue();
+    expect($sync['scrubbed_recipients'])->toBe(1);
+    expect((string) ($preDmRecipient->fresh()->metadata['dm_draft'] ?? ''))->not->toContain('connecting to share ideas');
+    expect((string) ($preDmRecipient->fresh()->metadata['dm_draft'] ?? ''))->toContain('thanks for connecting');
+    // Step 3 recipient already sent DM 0; left untouched so next step is Step 4 (DM 1 offer)
+    expect((string) ($postDm0Recipient->fresh()->metadata['dm_draft'] ?? ''))->toContain('connecting to share ideas');
 });
