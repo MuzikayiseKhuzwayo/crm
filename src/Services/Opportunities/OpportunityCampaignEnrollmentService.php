@@ -114,8 +114,8 @@ class OpportunityCampaignEnrollmentService
                 'daily_comment_limit' => 12,
                 'daily_connect_limit' => 10,
                 'daily_dm_limit' => 15,
-                'min_delay_seconds' => 900,
-                'max_delay_seconds' => 2400,
+                'min_delay_seconds' => 60,
+                'max_delay_seconds' => 150,
                 'sequence_steps' => [
                     [
                         'step' => 1,

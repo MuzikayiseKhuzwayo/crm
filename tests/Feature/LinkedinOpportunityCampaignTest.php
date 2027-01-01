@@ -39,8 +39,8 @@ it('inherits active team account_key, boosts priority above cold peer campaigns,
     expect($campaign->account_key)->toBe('techfusion_automata');
     expect($campaign->priority)->toBe(614);
     expect($campaign->daily_comment_limit)->toBe(12);
-    expect($campaign->min_delay_seconds)->toBe(900);
-    expect($campaign->max_delay_seconds)->toBe(2400);
+    expect($campaign->min_delay_seconds)->toBe(60);
+    expect($campaign->max_delay_seconds)->toBe(150);
     expect($campaign->sequence_steps[0]['action'])->toBe('comment');
     expect($campaign->sequence_steps[0]['also_like'])->toBeTrue();
     expect($campaign->sequence_steps[1]['action'])->toBe('connect');
