@@ -2,6 +2,9 @@
 
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Gate;
+use Livewire\Livewire;
+use VentureDrake\LaravelCrm\Livewire\Opportunities\OpportunitiesIndex;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
@@ -30,12 +33,15 @@ it('turns a saved opportunity search into a priority 3-step LinkedIn campaign an
     expect($campaign->priority)->toBe(10);
     expect($campaign->status)->toBe(LinkedinCampaign::STATUS_ACTIVE);
     expect($campaign->platform)->toBe(LinkedinCampaign::PLATFORM_LINKEDIN);
-    expect($campaign->sequence_steps)->toHaveCount(3);
+    expect($campaign->sequence_steps)->toHaveCount(6);
     expect($campaign->sequence_steps[0]['action'])->toBe('comment');
     expect($campaign->sequence_steps[0]['wait_for_reply'])->toBeFalse();
     expect($campaign->sequence_steps[1]['action'])->toBe('connect');
     expect($campaign->sequence_steps[1]['fallback_to_follow'])->toBeTrue();
     expect($campaign->sequence_steps[2]['action'])->toBe('dm');
+    expect($campaign->sequence_steps[3]['action'])->toBe('follow_up');
+    expect($campaign->sequence_steps[4]['action'])->toBe('follow_up');
+    expect($campaign->sequence_steps[5]['action'])->toBe('follow_up');
 
     $search->refresh();
     expect($search->linkedin_campaign_id)->toBe($campaign->id);
@@ -389,9 +395,9 @@ it('runs due scheduled OpportunitySearch entries during laravelcrm:discover-oppo
 
 it('lets users save a niche search and turn it into a LinkedIn campaign from OpportunitiesIndex', function () {
     $this->actingAsUser(['crm_access' => 1]);
-    \Illuminate\Support\Facades\Gate::before(fn () => true);
+    Gate::before(fn () => true);
 
-    \Livewire\Livewire::test(\VentureDrake\LaravelCrm\Livewire\Opportunities\OpportunitiesIndex::class)
+    Livewire::test(OpportunitiesIndex::class)
         ->set('showSavedSearchesPanel', true)
         ->set('newSearchName', 'SaaS Outbound Founders')
         ->set('newSearchQuery', 'looking for outbound crm')
@@ -408,7 +414,7 @@ it('lets users save a niche search and turn it into a LinkedIn campaign from Opp
     expect($saved->max_post_age_days)->toBe(5);
     expect($saved->linkedin_campaign_id)->toBeNull();
 
-    \Livewire\Livewire::test(\VentureDrake\LaravelCrm\Livewire\Opportunities\OpportunitiesIndex::class)
+    Livewire::test(OpportunitiesIndex::class)
         ->set('showSavedSearchesPanel', true)
         ->call('turnSearchIntoCampaign', $saved->id)
         ->assertSee('Campaign: Opportunity: SaaS Outbound Founders');

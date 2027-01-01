@@ -41,9 +41,59 @@ it('inherits active team account_key, boosts priority above cold peer campaigns,
     expect($campaign->daily_comment_limit)->toBe(12);
     expect($campaign->min_delay_seconds)->toBe(60);
     expect($campaign->max_delay_seconds)->toBe(150);
+    expect($campaign->sequence_steps)->toHaveCount(6);
     expect($campaign->sequence_steps[0]['action'])->toBe('comment');
     expect($campaign->sequence_steps[0]['also_like'])->toBeTrue();
     expect($campaign->sequence_steps[1]['action'])->toBe('connect');
+    expect($campaign->sequence_steps[2]['action'])->toBe('dm');
+    expect($campaign->sequence_steps[3]['action'])->toBe('follow_up');
+    expect($campaign->sequence_steps[4]['action'])->toBe('follow_up');
+    expect($campaign->sequence_steps[5]['action'])->toBe('follow_up');
+});
+
+it('auto-enrolls past manually-engaged acted/attempted LinkedIn opportunities starting at Step 2 Connect without double-commenting', function () {
+    $search = OpportunitySearch::withoutGlobalScopes()->create([
+        'external_id' => 'search-engaged-backlog',
+        'team_id' => 1,
+        'name' => 'Engaged Backlog Test',
+        'query' => 'lead routing automation',
+        'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+        'min_intent_score' => 75,
+        'max_post_age_days' => 30,
+        'schedule' => OpportunitySearch::SCHEDULE_HOURLY,
+        'is_active' => true,
+    ]);
+
+    $service = app(OpportunityCampaignEnrollmentService::class);
+    $campaign = $service->createCampaignForSearch($search, 1);
+
+    $actedOpp = Opportunity::withoutGlobalScopes()->create([
+        'external_id' => 'opp-past-acted',
+        'team_id' => 1,
+        'platform' => 'linkedin',
+        'source_url' => 'https://www.linkedin.com/feed/update/urn:li:activity:7500000000000000001/',
+        'source_hash' => Opportunity::hashFor('https://www.linkedin.com/feed/update/urn:li:activity:7500000000000000001/', 1),
+        'author_name' => 'Elena Past',
+        'author_url' => 'https://www.linkedin.com/in/elena-past/',
+        'title' => 'Manual lead routing',
+        'snippet' => 'We still route inbound leads manually.',
+        'intent_score' => 84,
+        'status' => Opportunity::STATUS_ACTED,
+        'discovered_at' => now()->subDays(5),
+    ]);
+
+    $summary = $service->enrollEngagedBacklogForSearch($search->fresh(), 25);
+
+    expect($summary['enrolled'])->toBe(1);
+    $rec = LinkedinCampaignRecipient::withoutGlobalScopes()
+        ->where('linkedin_campaign_id', $campaign->id)
+        ->where('normalized_handle', 'elena-past')
+        ->firstOrFail();
+
+    expect($rec->status)->toBe(LinkedinCampaignRecipient::STATUS_IN_SEQUENCE);
+    expect((int) $rec->current_step)->toBe(1);
+    expect($rec->metadata['manual_comment_assumed'])->toBeTrue();
+    expect($actedOpp->fresh()->lead_id)->not->toBeNull();
 });
 
 it('validates LinkedIn post URLs, enrolls deferred-profile Group posts, backfills /in/ on comment completion, and handles collisions safely without 500s', function () {

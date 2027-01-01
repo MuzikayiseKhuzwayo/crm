@@ -116,27 +116,7 @@ class OpportunityCampaignEnrollmentService
                 'daily_dm_limit' => 15,
                 'min_delay_seconds' => 60,
                 'max_delay_seconds' => 150,
-                'sequence_steps' => [
-                    [
-                        'step' => 1,
-                        'action' => 'comment',
-                        'delay_hours' => 0,
-                        'wait_for_reply' => false,
-                        'also_like' => true,
-                    ],
-                    [
-                        'step' => 2,
-                        'action' => 'connect',
-                        'delay_hours' => 0,
-                        'fallback_to_follow' => true,
-                    ],
-                    [
-                        'step' => 3,
-                        'action' => 'dm',
-                        'delay_hours' => 2,
-                        'body' => '',
-                    ],
-                ],
+                'sequence_steps' => $this->buildLinkedinOpportunitySequenceSteps($search->team_id),
                 'user_owner_id' => $ownerId,
                 'user_created_id' => $ownerId,
                 'user_updated_id' => $ownerId,
@@ -539,6 +519,240 @@ class OpportunityCampaignEnrollmentService
             'last_discovered_count' => $items->count(),
             'last_enrolled_count' => $summary['enrolled'],
         ]);
+
+        return $summary;
+    }
+
+    /**
+     * Build the full 6-step LinkedIn opportunity sequence:
+     * comment -> connect -> dm -> 3 follow-ups (inheriting peer LinkedIn campaign follow-up copy when available).
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function buildLinkedinOpportunitySequenceSteps(?int $teamId): array
+    {
+        $steps = [
+            [
+                'step' => 1,
+                'action' => 'comment',
+                'delay_hours' => 0,
+                'wait_for_reply' => false,
+                'also_like' => true,
+            ],
+            [
+                'step' => 2,
+                'action' => 'connect',
+                'delay_hours' => 0,
+                'fallback_to_follow' => true,
+            ],
+            [
+                'step' => 3,
+                'action' => 'dm',
+                'delay_hours' => 2,
+                'body' => '',
+            ],
+        ];
+
+        $peerFollowUps = $this->resolvePeerLinkedinFollowUpSteps($teamId);
+        if ($peerFollowUps === []) {
+            $peerFollowUps = [
+                [
+                    'action' => 'follow_up',
+                    'delay_hours' => 72,
+                    'body' => "Hi {{first_name}}, quick follow-up on my note — happy to send over a 1-page breakdown of how we automate the handoff layer without touching core systems if it's useful.",
+                ],
+                [
+                    'action' => 'follow_up',
+                    'delay_hours' => 96,
+                    'body' => 'Hi {{first_name}}, most teams we talk to worry this means a heavy multi-month rebuild. We run it as an isolated sidecar first so your team keeps full control and zero core code changes. Worth a quick look?',
+                ],
+                [
+                    'action' => 'follow_up',
+                    'delay_hours' => 120,
+                    'body' => "Hi {{first_name}}, closing the loop so I don't crowd your inbox. If someone else at {{company|your team}} owns workflow automation, happy to pass along a quick 90-second walkthrough instead.",
+                ],
+            ];
+        }
+
+        $stepNum = 4;
+        foreach (array_slice($peerFollowUps, 0, 3) as $fu) {
+            $steps[] = [
+                'step' => $stepNum++,
+                'action' => 'follow_up',
+                'delay_hours' => max(24, (int) ($fu['delay_hours'] ?? 72)),
+                'body' => (string) ($fu['body'] ?? ''),
+            ];
+        }
+
+        return $steps;
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    protected function resolvePeerLinkedinFollowUpSteps(?int $teamId): array
+    {
+        $peers = LinkedinCampaign::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->when(
+                $teamId !== null,
+                fn ($q) => $q->where('team_id', $teamId),
+                fn ($q) => $q->whereNull('team_id')
+            )
+            ->where('platform', LinkedinCampaign::PLATFORM_LINKEDIN)
+            ->whereIn('status', [LinkedinCampaign::STATUS_ACTIVE, LinkedinCampaign::STATUS_PAUSED])
+            ->orderByDesc('priority')
+            ->orderByDesc('id')
+            ->limit(10)
+            ->get();
+
+        foreach ($peers as $peer) {
+            $peerSteps = is_array($peer->sequence_steps) ? $peer->sequence_steps : [];
+            $followUps = array_values(array_filter(
+                $peerSteps,
+                static fn ($s) => is_array($s) && strtolower((string) ($s['action'] ?? '')) === 'follow_up' && trim((string) ($s['body'] ?? '')) !== ''
+            ));
+            if (count($followUps) >= 2) {
+                return $followUps;
+            }
+        }
+
+        return [];
+    }
+
+    /**
+     * Enroll previously manually-engaged LinkedIn opportunities (acted/attempted) into the
+     * search's linked campaign starting at Step 2 (Connect -> DM -> Follow-ups) so we never
+     * double-comment on posts you already commented on manually.
+     *
+     * @return array{enrolled: int, skipped_no_profile: int, skipped_dedupe: int, skipped_blocked: int}
+     */
+    public function enrollEngagedBacklogForSearch(
+        OpportunitySearch $search,
+        int $limit = 50,
+        ?CarbonInterface $now = null
+    ): array {
+        $timestamp = $now ? Carbon::instance($now) : now();
+        $summary = [
+            'enrolled' => 0,
+            'skipped_no_profile' => 0,
+            'skipped_dedupe' => 0,
+            'skipped_blocked' => 0,
+        ];
+
+        if ($search->effectivePlatform() !== LinkedinCampaign::PLATFORM_LINKEDIN || ! $search->linkedin_campaign_id) {
+            return $summary;
+        }
+
+        $campaign = LinkedinCampaign::withoutGlobalScope(BelongsToTeamsScope::class)->find($search->linkedin_campaign_id);
+        if (! $campaign) {
+            return $summary;
+        }
+
+        $minIntent = $search->effectiveMinIntentScore();
+        $outreach = $this->outreachService ?? app(LinkedinOutreachService::class);
+        $recentlyContactedHandles = $this->loadRecentContactedHandles(
+            $campaign->team_id,
+            LinkedinCampaign::PLATFORM_LINKEDIN,
+            OpportunitySearch::DEFAULT_LINKEDIN_AUTHOR_DEDUPE_DAYS,
+            $timestamp
+        );
+
+        $engagedOpps = Opportunity::withoutGlobalScope(BelongsToTeamsScope::class)
+            ->when(
+                $search->team_id !== null,
+                fn ($q) => $q->where('team_id', $search->team_id),
+                fn ($q) => $q->whereNull('team_id')
+            )
+            ->where('platform', LinkedinCampaign::PLATFORM_LINKEDIN)
+            ->whereIn('status', [Opportunity::STATUS_ACTED, Opportunity::STATUS_ATTEMPTED])
+            ->where('intent_score', '>=', $minIntent)
+            ->latest('id')
+            ->limit(max(1, $limit))
+            ->get();
+
+        $seenInBatch = [];
+
+        foreach ($engagedOpps as $opportunity) {
+            $profileUrl = $this->resolveProfileUrl($opportunity, LinkedinCampaign::PLATFORM_LINKEDIN);
+            if (! $profileUrl || ! self::isPersonalLinkedinProfileUrl($profileUrl)) {
+                $summary['skipped_no_profile']++;
+
+                continue;
+            }
+
+            $normalizedHandle = LinkedinCampaignRecipient::normalizeProfileUrl(LinkedinCampaign::PLATFORM_LINKEDIN, $profileUrl);
+            if (! $normalizedHandle) {
+                $summary['skipped_no_profile']++;
+
+                continue;
+            }
+
+            if (isset($seenInBatch[$normalizedHandle]) || isset($recentlyContactedHandles[$normalizedHandle])) {
+                $summary['skipped_dedupe']++;
+
+                continue;
+            }
+
+            $lead = $this->resolveOrCreateLead($opportunity, $campaign, LinkedinCampaign::PLATFORM_LINKEDIN, $profileUrl, $normalizedHandle);
+            if ($lead->isChannelBlocked(LinkedinCampaign::PLATFORM_LINKEDIN)) {
+                $summary['skipped_blocked']++;
+
+                continue;
+            }
+
+            $enrollResult = $outreach->enrollLeads($campaign, collect([$lead]));
+            if ($enrollResult['enrolled'] === 0 || empty($enrollResult['recipients'])) {
+                if (($enrollResult['skipped_blocked'] ?? 0) > 0) {
+                    $summary['skipped_blocked']++;
+                } else {
+                    $summary['skipped_dedupe']++;
+                }
+
+                continue;
+            }
+
+            /** @var LinkedinCampaignRecipient $recipient */
+            $recipient = $enrollResult['recipients'][0];
+            $sourceUrl = trim((string) $opportunity->source_url);
+            $connectNote = $this->generateAiConnectNoteForOpportunity($opportunity, $campaign, $search, $sourceUrl);
+            if ($connectNote === '') {
+                $connectNote = $this->buildLinkedinConnectNote($opportunity, $search);
+            }
+            $dmDraft = trim((string) ($opportunity->dm_draft ?? ''));
+            if ($dmDraft === '') {
+                $dmDraft = $this->buildLinkedinPostContextDm($opportunity, $search);
+            }
+
+            $meta = array_merge(is_array($recipient->metadata) ? $recipient->metadata : [], array_filter([
+                'source' => 'opportunity_engaged_backlog',
+                'opportunity_id' => $opportunity->id,
+                'opportunity_search_id' => $search->id,
+                'discovered_post_url' => $sourceUrl !== '' ? $sourceUrl : null,
+                'latest_post_url' => $sourceUrl !== '' ? $sourceUrl : null,
+                'opportunity_snippet' => mb_substr(trim((string) $opportunity->snippet), 0, 500),
+                'opportunity_intent_score' => (int) $opportunity->intent_score,
+                'connect_note' => $connectNote,
+                'dm_draft' => $dmDraft,
+                'manual_comment_assumed' => true,
+            ], static fn ($v) => $v !== null));
+
+            // Start at Step 1 completed (in_sequence) so Step 2 (Connect -> DM -> Follow-ups) fires next
+            // without double-commenting on a post the operator already engaged with manually.
+            $recipient->update([
+                'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+                'current_step' => 1,
+                'next_action_at' => $timestamp,
+                'metadata' => $meta,
+            ]);
+
+            if (! $opportunity->lead_id) {
+                $opportunity->update(['lead_id' => $lead->id]);
+            }
+
+            $seenInBatch[$normalizedHandle] = true;
+            $recentlyContactedHandles[$normalizedHandle] = true;
+            $summary['enrolled']++;
+        }
 
         return $summary;
     }

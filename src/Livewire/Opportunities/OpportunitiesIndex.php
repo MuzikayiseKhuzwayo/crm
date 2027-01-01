@@ -406,7 +406,12 @@ class OpportunitiesIndex extends Component
         $enrolled = 0;
         if ($existingOpps->isNotEmpty()) {
             $summary = $service->enrollOpportunitiesForSearch($search->fresh(), $existingOpps);
-            $enrolled = (int) ($summary['enrolled'] ?? 0);
+            $enrolled += (int) ($summary['enrolled'] ?? 0);
+        }
+
+        if ($search->effectivePlatform() === LinkedinCampaign::PLATFORM_LINKEDIN) {
+            $engagedSummary = $service->enrollEngagedBacklogForSearch($search->fresh(), 50);
+            $enrolled += (int) ($engagedSummary['enrolled'] ?? 0);
         }
 
         $suffix = $enrolled > 0 ? " Auto-enrolled {$enrolled} qualifying ".Str::plural('prospect', $enrolled).'.' : '';
