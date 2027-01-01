@@ -8,6 +8,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Ramsey\Uuid\Uuid;
+use VentureDrake\LaravelCrm\Models\AiGenerationLog;
 use VentureDrake\LaravelCrm\Models\Lead;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaign;
 use VentureDrake\LaravelCrm\Models\LinkedinCampaignRecipient;
@@ -16,6 +17,7 @@ use VentureDrake\LaravelCrm\Models\OpportunitySearch;
 use VentureDrake\LaravelCrm\Models\Person;
 use VentureDrake\LaravelCrm\Models\WorkspaceProfile;
 use VentureDrake\LaravelCrm\Scopes\BelongsToTeamsScope;
+use VentureDrake\LaravelCrm\Services\Ai\VoiceDraftingEngine;
 use VentureDrake\LaravelCrm\Services\LinkedinOutreachService;
 
 class OpportunityCampaignEnrollmentService
@@ -482,6 +484,10 @@ class OpportunityCampaignEnrollmentService
                 ], static fn ($value) => $value !== null);
 
                 if ($commentDraft === '') {
+                    $commentDraft = $this->generateAiCommentDraftForOpportunity($opportunity, $campaign, $search, $sourceUrl, $platform);
+                }
+
+                if ($commentDraft === '') {
                     $commentDraft = $this->buildLinkedinPostContextComment($opportunity, $search);
                 }
 
@@ -669,6 +675,59 @@ class OpportunityCampaignEnrollmentService
         $campaign->increment('total_recipients');
 
         return $recipient;
+    }
+
+    protected function generateAiCommentDraftForOpportunity(
+        Opportunity $opportunity,
+        LinkedinCampaign $campaign,
+        OpportunitySearch $search,
+        string $sourceUrl,
+        string $platform
+    ): string {
+        try {
+            $profile = WorkspaceProfile::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->when(
+                    $campaign->team_id !== null,
+                    fn ($q) => $q->where('team_id', $campaign->team_id),
+                    fn ($q) => $q->whereNull('team_id')
+                )
+                ->first();
+
+            $offerBrief = $profile ? $profile->resolvedOfferBrief($search->offer_context) : (string) ($search->offer_context ?? '');
+
+            $result = app(VoiceDraftingEngine::class)->draft([
+                'surface' => AiGenerationLog::SURFACE_OPPORTUNITY_COMMENT,
+                'platform' => $platform,
+                'team_id' => $campaign->team_id,
+                'account_key' => $campaign->effectiveAccountKey(),
+                'target_type' => Opportunity::class,
+                'target_id' => (int) $opportunity->id,
+                'post_text' => (string) ($opportunity->snippet ?: $opportunity->title),
+                'post_url' => $sourceUrl,
+                'post_author' => $opportunity->author_name,
+                'post_tone' => $opportunity->post_tone ?? null,
+                'offer_context' => $offerBrief !== '' ? $offerBrief : null,
+                'include_offer' => in_array((string) ($opportunity->draft_mode ?? ''), ['direct_solution', 'soft_pivot', 'dm_bridge'], true),
+                'variants' => 1,
+                'headless' => true,
+                'max_chars' => $platform === LinkedinCampaign::PLATFORM_X ? self::X_MAX_REPLY_CHARS : 780,
+            ]);
+
+            $draft = $this->sanitizeCommentDraft((string) ($result['draft'] ?? ''), $platform);
+            if ($draft !== '') {
+                $oppUpdates = ['ai_draft' => $draft];
+                if (! empty($result['generation_log_id']) && Schema::hasColumn($opportunity->getTable(), 'ai_generation_log_id')) {
+                    $oppUpdates['ai_generation_log_id'] = (int) $result['generation_log_id'];
+                }
+                $opportunity->update($oppUpdates);
+
+                return $draft;
+            }
+        } catch (\Throwable) {
+            // Fall back to deterministic context comment if AI provider is unavailable.
+        }
+
+        return '';
     }
 
     protected function buildLinkedinPostContextComment(Opportunity $opportunity, OpportunitySearch $search): string
