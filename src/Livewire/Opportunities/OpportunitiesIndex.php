@@ -392,9 +392,15 @@ class OpportunitiesIndex extends Component
         $campaign = $service->createCampaignForSearch($search, auth()->id());
 
         $existingOpps = Opportunity::query()
-            ->where('opportunity_search_id', $search->id)
+            ->where(function ($q) use ($search) {
+                $q->where('opportunity_search_id', $search->id)
+                    ->orWhereNull('opportunity_search_id');
+            })
             ->where('platform', $search->effectivePlatform())
-            ->whereNotIn('status', [Opportunity::STATUS_DEAD, Opportunity::STATUS_DISMISSED])
+            ->where('intent_score', '>=', $search->effectiveMinIntentScore())
+            ->whereNotIn('status', [Opportunity::STATUS_DEAD, Opportunity::STATUS_DISMISSED, Opportunity::STATUS_ACTED])
+            ->latest('id')
+            ->limit(50)
             ->get();
 
         $enrolled = 0;

@@ -82,6 +82,8 @@ class DiscoverOpportunitiesCommand extends Command
                 }
             }
 
+            $globalDiscoveredForTeam = collect();
+
             if ($keywords !== []) {
                 $selectedKeywords = $this->selectRotatingKeywords($keywords, $keywordsPerRun, $slot);
                 $workspacesScanned++;
@@ -117,6 +119,10 @@ class DiscoverOpportunitiesCommand extends Command
                                 }
                             }
                         }
+
+                        $globalDiscoveredForTeam = $globalDiscoveredForTeam->merge(
+                            $found->filter(fn ($opp) => $opp->status === Opportunity::STATUS_NEW)
+                        );
                     } catch (\Throwable $e) {
                         $workspaceErrors++;
                         $this->warn("Workspace #{$profile->id} keyword \"{$keyword}\" failed: {$e->getMessage()}");
@@ -140,15 +146,29 @@ class DiscoverOpportunitiesCommand extends Command
             }
 
             if ($hasSavedSearchesTable && $enrollmentService !== null) {
-                $dueSearches = OpportunitySearch::withoutGlobalScopes()
+                $activeSearches = OpportunitySearch::withoutGlobalScopes()
                     ->where('is_active', true)
-                    ->where('schedule', '!=', OpportunitySearch::SCHEDULE_MANUAL)
                     ->when(
                         $profile->team_id !== null,
                         fn ($q) => $q->where('team_id', $profile->team_id),
                         fn ($q) => $q->whereNull('team_id')
                     )
                     ->get();
+
+                if ($globalDiscoveredForTeam->isNotEmpty()) {
+                    foreach ($activeSearches->whereNotNull('linkedin_campaign_id') as $linkedSearch) {
+                        if ($linkedSearch->isReddit() || $linkedSearch->isHackerNews()) {
+                            continue;
+                        }
+                        try {
+                            $enrollmentService->enrollOpportunitiesForSearch($linkedSearch, $globalDiscoveredForTeam);
+                        } catch (\Throwable $e) {
+                            $this->warn("Auto-enroll for linked search #{$linkedSearch->id} failed: {$e->getMessage()}");
+                        }
+                    }
+                }
+
+                $dueSearches = $activeSearches->where('schedule', '!=', OpportunitySearch::SCHEDULE_MANUAL);
 
                 foreach ($dueSearches as $savedSearch) {
                     if (! $savedSearch->isDueToRun()) {

@@ -321,3 +321,69 @@ it('runs due saved searches in DiscoverOpportunitiesCommand even when workspace 
     expect($fakeDiscovery->calls)->toBe(1);
     expect($search->fresh()->last_run_at)->not->toBeNull();
 });
+
+test('LeadObserver auto-enroll does not steal opportunity leads into cold peer campaigns and empty ai_draft gets fallback comment', function () {
+    $prev = config('laravel-crm.auto_enroll_leads_in_campaigns');
+    config(['laravel-crm.auto_enroll_leads_in_campaigns' => true]);
+
+    try {
+        $coldPeer = LinkedinCampaign::withoutGlobalScopes()->create([
+            'external_id' => 'camp-cold-peer-hijack',
+            'team_id' => 1,
+            'name' => 'Cold Peer Campaign',
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'account_key' => 'techfusion_automata',
+            'status' => LinkedinCampaign::STATUS_PAUSED,
+            'priority' => 100,
+            'sequence_steps' => [
+                ['step' => 1, 'action' => 'connect', 'delay_hours' => 0],
+            ],
+        ]);
+
+        $search = OpportunitySearch::withoutGlobalScopes()->create([
+            'external_id' => 'search-no-hijack',
+            'team_id' => 1,
+            'name' => 'Inbound Lead Searchers',
+            'query' => 'automate inbound lead response',
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'min_intent_score' => 75,
+            'max_post_age_days' => 7,
+            'schedule' => OpportunitySearch::SCHEDULE_EVERY_6H,
+            'is_active' => true,
+        ]);
+
+        $service = app(OpportunityCampaignEnrollmentService::class);
+        $campaign = $service->createCampaignForSearch($search, 1);
+
+        $opp = Opportunity::withoutGlobalScopes()->create([
+            'external_id' => 'opp-empty-draft-no-hijack',
+            'team_id' => 1,
+            'platform' => 'linkedin',
+            'source_url' => 'https://www.linkedin.com/feed/update/urn:li:activity:7543714999131758592/',
+            'source_hash' => Opportunity::hashFor('https://www.linkedin.com/feed/update/urn:li:activity:7543714999131758592/', 1),
+            'author_name' => 'Poya Moradi',
+            'author_url' => 'https://www.linkedin.com/in/poya-moradi/',
+            'title' => 'Automating inbound lead response',
+            'snippet' => 'How do you automate inbound lead response without losing context?',
+            'intent_score' => 75,
+            'ai_draft' => '',
+            'dm_draft' => '',
+            'status' => Opportunity::STATUS_NEW,
+            'discovered_at' => now(),
+        ]);
+
+        $summary = $service->enrollOpportunitiesForSearch($search->fresh(), collect([$opp]));
+
+        expect($summary['enrolled'])->toBe(1);
+        expect(LinkedinCampaignRecipient::withoutGlobalScopes()->where('linkedin_campaign_id', $coldPeer->id)->count())->toBe(0);
+
+        $recipient = LinkedinCampaignRecipient::withoutGlobalScopes()
+            ->where('linkedin_campaign_id', $campaign->id)
+            ->firstOrFail();
+
+        expect($recipient->normalized_handle)->toBe('poya-moradi');
+        expect((string) ($recipient->metadata['comment_draft'] ?? ''))->not->toBe('');
+    } finally {
+        config(['laravel-crm.auto_enroll_leads_in_campaigns' => $prev]);
+    }
+});

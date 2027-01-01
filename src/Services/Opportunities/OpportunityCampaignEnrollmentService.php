@@ -481,6 +481,10 @@ class OpportunityCampaignEnrollmentService
                     'li_needs_profile_resolution' => $linkedinDeferredProfile,
                 ], static fn ($value) => $value !== null);
 
+                if ($commentDraft === '') {
+                    $commentDraft = $this->buildLinkedinPostContextComment($opportunity, $search);
+                }
+
                 if ($dmDraft === '') {
                     $dmDraft = $this->buildLinkedinPostContextDm($opportunity, $search);
                 }
@@ -665,6 +669,17 @@ class OpportunityCampaignEnrollmentService
         $campaign->increment('total_recipients');
 
         return $recipient;
+    }
+
+    protected function buildLinkedinPostContextComment(Opportunity $opportunity, OpportunitySearch $search): string
+    {
+        $topic = trim((string) ($opportunity->title ?: $opportunity->matched_keyword ?: $search->query ?: 'this workflow'));
+        $topic = Str::limit((string) (preg_replace('/\s+/', ' ', $topic) ?? $topic), 90, '...');
+
+        return $this->sanitizeCommentDraft(
+            "Really appreciate you breaking this down around {$topic}. The handoff and follow-up layer is usually where teams lose the most momentum — curious what part of the workflow has been the biggest bottleneck for you so far?",
+            LinkedinCampaign::PLATFORM_LINKEDIN
+        );
     }
 
     protected function buildLinkedinPostContextDm(Opportunity $opportunity, OpportunitySearch $search): string
@@ -1022,7 +1037,14 @@ class OpportunityCampaignEnrollmentService
             $leadAttrs['facebook'] = $profileUrl;
         }
 
-        return Lead::create($leadAttrs);
+        $prevAutoEnroll = config('laravel-crm.auto_enroll_leads_in_campaigns');
+        config(['laravel-crm.auto_enroll_leads_in_campaigns' => false]);
+
+        try {
+            return Lead::create($leadAttrs);
+        } finally {
+            config(['laravel-crm.auto_enroll_leads_in_campaigns' => $prevAutoEnroll]);
+        }
     }
 
     protected function backfillLeadProfile(Lead $lead, string $platform, string $profileUrl, string $normalizedHandle): void
