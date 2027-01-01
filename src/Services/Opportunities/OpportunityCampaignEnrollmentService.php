@@ -435,9 +435,13 @@ class OpportunityCampaignEnrollmentService
 
             $commentDraft = $this->sanitizeCommentDraft((string) ($opportunity->ai_draft ?? ''), $platform);
             $dmDraft = trim((string) ($opportunity->dm_draft ?? ''));
-            $connectNote = $platform === LinkedinCampaign::PLATFORM_LINKEDIN
-                ? $this->buildLinkedinConnectNote($opportunity, $search)
-                : null;
+            $connectNote = null;
+            if ($platform === LinkedinCampaign::PLATFORM_LINKEDIN) {
+                $connectNote = $this->generateAiConnectNoteForOpportunity($opportunity, $campaign, $search, $sourceUrl);
+                if ($connectNote === '') {
+                    $connectNote = $this->buildLinkedinConnectNote($opportunity, $search);
+                }
+            }
 
             $oppMeta = is_array($opportunity->metadata) ? $opportunity->metadata : [];
             $instagramMeta = [];
@@ -730,6 +734,92 @@ class OpportunityCampaignEnrollmentService
         return '';
     }
 
+    protected function generateAiConnectNoteForOpportunity(
+        Opportunity $opportunity,
+        LinkedinCampaign $campaign,
+        OpportunitySearch $search,
+        string $sourceUrl
+    ): string {
+        if (app()->runningUnitTests()) {
+            return '';
+        }
+
+        try {
+            $authorName = trim((string) ($opportunity->author_name ?? ''));
+            $firstName = trim((string) (preg_split('/\s+/', ltrim($authorName, '@'), 2)[0] ?? 'there')) ?: 'there';
+            $customTail = trim((string) ($search->connect_note_template ?? ''));
+            $tailHint = $customTail !== ''
+                ? "Naturally weave in this angle without sounding pasted or salesy: \"{$customTail}\"."
+                : 'Keep it warm, peer-to-peer, and low-pressure.';
+
+            $profile = WorkspaceProfile::withoutGlobalScope(BelongsToTeamsScope::class)
+                ->when(
+                    $campaign->team_id !== null,
+                    fn ($q) => $q->where('team_id', $campaign->team_id),
+                    fn ($q) => $q->whereNull('team_id')
+                )
+                ->first();
+
+            $offerBrief = $profile ? $profile->resolvedOfferBrief($search->offer_context) : (string) ($search->offer_context ?? '');
+
+            $result = app(VoiceDraftingEngine::class)->draft([
+                'surface' => AiGenerationLog::SURFACE_OPPORTUNITY_DM,
+                'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+                'team_id' => $campaign->team_id,
+                'account_key' => $campaign->effectiveAccountKey(),
+                'target_type' => Opportunity::class,
+                'target_id' => (int) $opportunity->id,
+                'post_text' => (string) ($opportunity->snippet ?: $opportunity->title),
+                'post_url' => $sourceUrl,
+                'post_author' => $opportunity->author_name,
+                'post_tone' => $opportunity->post_tone ?? null,
+                'offer_context' => $offerBrief !== '' ? $offerBrief : null,
+                'include_offer' => $customTail !== '',
+                'custom_instruction' => "Write ONE concise LinkedIn connection request note to {$firstName} (strictly under 250 characters, plain standard text, NO quotes, NO em-dashes, NO ellipses). NEVER copy, paste, or quote the post title or sentences verbatim. Instead, synthesize the core theme of their post into a few natural words in your own voice, mention you just commented on their post, and invite them to connect. {$tailHint}",
+                'variants' => 1,
+                'headless' => true,
+                'max_chars' => 260,
+            ]);
+
+            if (($result['model'] ?? '') === 'fallback') {
+                return '';
+            }
+
+            $raw = trim((string) ($result['draft'] ?? ''));
+            if ($raw === '') {
+                return '';
+            }
+
+            $clean = self::normalizePlainText($raw);
+            $clean = trim((string) preg_replace('#https?://\S+#i', '', $clean));
+            $clean = trim((string) preg_replace('/\s+/', ' ', $clean));
+
+            if ($clean === '') {
+                return '';
+            }
+
+            if (mb_strlen($clean, 'UTF-8') > self::LINKEDIN_CONNECT_NOTE_MAX_CHARS) {
+                $clean = rtrim(mb_substr($clean, 0, self::LINKEDIN_CONNECT_NOTE_MAX_CHARS - 1, 'UTF-8')).'…';
+            }
+
+            return $clean;
+        } catch (\Throwable) {
+            return '';
+        }
+    }
+
+    protected static function normalizePlainText(string $text): string
+    {
+        if (class_exists(\Normalizer::class)) {
+            $normalized = \Normalizer::normalize($text, \Normalizer::FORM_KC);
+            if (is_string($normalized) && $normalized !== '') {
+                $text = $normalized;
+            }
+        }
+
+        return trim((string) preg_replace('/\s+/', ' ', $text));
+    }
+
     protected function buildLinkedinPostContextComment(Opportunity $opportunity, OpportunitySearch $search): string
     {
         $topic = trim((string) ($opportunity->title ?: $opportunity->matched_keyword ?: $search->query ?: 'this workflow'));
@@ -745,16 +835,16 @@ class OpportunityCampaignEnrollmentService
     {
         $authorName = trim((string) ($opportunity->author_name ?? ''));
         $firstName = trim((string) (preg_split('/\s+/', ltrim($authorName, '@'), 2)[0] ?? 'there')) ?: 'there';
-        $topic = trim((string) ($opportunity->title ?: $opportunity->matched_keyword ?: $search->query ?: 'your post'));
-        $topic = Str::limit(preg_replace('/\s+/', ' ', $topic) ?? $topic, 80, '...');
+        $topic = self::normalizePlainText((string) ($opportunity->matched_keyword ?: $search->query ?: 'your recent post'));
+        $topic = Str::limit($topic, 60, '');
         $customTail = trim((string) ($search->connect_note_template ?? ''));
 
-        $opener = "Hi {$firstName}, thanks for connecting — really liked your post on {$topic}";
+        $opener = "Hi {$firstName}, thanks for connecting — enjoyed your take on {$topic}";
         $tail = $customTail !== ''
             ? $customTail
-            : 'happy to share a few notes here if useful.';
+            : 'happy to compare notes anytime if useful.';
 
-        return trim($opener.' — '.$tail);
+        return trim($opener.'. '.$tail);
     }
 
     public static function isValidInstagramPostUrl(string $url): bool
@@ -884,15 +974,15 @@ class OpportunityCampaignEnrollmentService
     {
         $authorName = trim((string) ($opportunity->author_name ?? ''));
         $firstName = trim((string) (preg_split('/\s+/', ltrim($authorName, '@'), 2)[0] ?? 'there')) ?: 'there';
-        $topic = trim((string) ($opportunity->title ?: $opportunity->matched_keyword ?: $search->query ?: 'your post'));
-        $topic = Str::limit(preg_replace('/\s+/', ' ', $topic) ?? $topic, 90, '...');
+        $topic = self::normalizePlainText((string) ($opportunity->matched_keyword ?: $search->query ?: 'your recent post'));
+        $topic = Str::limit($topic, 60, '');
         $customTail = trim((string) ($search->connect_note_template ?? ''));
 
-        $note = "Hi {$firstName}, just commented on your post about {$topic}";
+        $note = "Hi {$firstName}, just commented on your post about {$topic}.";
         if ($customTail !== '') {
-            $note .= ' — '.$customTail;
+            $note .= ' '.ucfirst($customTail);
         } else {
-            $note .= ' — would love to connect.';
+            $note .= ' Would love to connect.';
         }
 
         if (mb_strlen($note, 'UTF-8') > self::LINKEDIN_CONNECT_NOTE_MAX_CHARS) {
