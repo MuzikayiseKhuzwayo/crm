@@ -921,6 +921,7 @@ class LinkedinOutreachService
                     'action' => $action,
                     'action_config' => $actionConfig,
                     'step' => $taskStep,
+                    'dm_ordinal' => $action === 'dm' ? $this->resolveDmNumberForStep($campaign, $taskStep) : null,
                     'linkedin_url' => $recipient->linkedin_url,
                     'message_body' => $messageBody,
                     'person_name' => $personName,
@@ -1700,6 +1701,26 @@ class LinkedinOutreachService
                 }
 
                 $lastDmSentAt = $recipient->last_dm_sent_at ?? $now;
+                if (! empty($normalizedMetaThread)) {
+                    foreach ($normalizedMetaThread as $tm) {
+                        if (! is_array($tm)) {
+                            continue;
+                        }
+                        if (strtolower(trim((string) ($tm['direction'] ?? 'outbound'))) !== LinkedinOutreachMessage::DIRECTION_OUTBOUND) {
+                            continue;
+                        }
+                        if (! empty($tm['occurred_at'])) {
+                            try {
+                                $ts = Carbon::parse((string) $tm['occurred_at'])->utc();
+                                if ($ts->lessThanOrEqualTo($now) && $ts->greaterThan($lastDmSentAt)) {
+                                    $lastDmSentAt = $ts;
+                                }
+                            } catch (Throwable) {
+                                // ignore unparseable timestamp
+                            }
+                        }
+                    }
+                }
                 $nextStep = $this->getNextStep($campaign, $reconciledStep);
 
                 $updates = array_merge($clearLease, [
@@ -1714,9 +1735,13 @@ class LinkedinOutreachService
                 if ($nextStep !== null) {
                     $delayHours = (int) ($nextStep['delay_hours'] ?? 24);
                     $jitterSeconds = $this->computeJitterSeconds($campaign);
+                    $candidateNextAt = $lastDmSentAt->copy()->addHours($delayHours)->addSeconds($jitterSeconds);
+                    if ($candidateNextAt->lt($now)) {
+                        $candidateNextAt = $now->copy()->addHours($delayHours)->addSeconds($jitterSeconds);
+                    }
 
                     $updates['status'] = LinkedinCampaignRecipient::STATUS_IN_SEQUENCE;
-                    $updates['next_action_at'] = $lastDmSentAt->copy()->addHours($delayHours)->addSeconds($jitterSeconds);
+                    $updates['next_action_at'] = $candidateNextAt;
                 } else {
                     $updates['status'] = LinkedinCampaignRecipient::STATUS_COMPLETED;
                     $updates['completed_at'] = $now;
@@ -1979,10 +2004,18 @@ class LinkedinOutreachService
                     $inviteMeta['ig_invite_parked_at'] = $now->toIso8601String();
                 }
 
+                $pendingStep = $this->getNextStep($campaign, (int) $recipient->current_step);
+                $pendingAction = $pendingStep
+                    ? $this->normalizeStepAction((string) ($pendingStep['action'] ?? ''))
+                    : '';
+                $resolvedStep = $pendingAction === 'connect'
+                    ? max((int) $recipient->current_step, (int) ($pendingStep['step'] ?? 1))
+                    : max((int) $recipient->current_step, 1);
+
                 $recipient->update(array_merge($clearLease, [
                     'status' => LinkedinCampaignRecipient::STATUS_CONNECT_SENT,
                     'connect_sent_at' => $recipient->connect_sent_at ?? $now,
-                    'current_step' => max((int) $recipient->current_step, 1),
+                    'current_step' => $resolvedStep,
                     'next_action_at' => null,
                     'attempt_count' => 0,
                     'last_error_code' => $code,

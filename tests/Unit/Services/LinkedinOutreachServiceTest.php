@@ -3612,10 +3612,178 @@ test('claimNextTask includes all campaign DM steps in step_messages even when re
         $claimed = $service->claimNextTask(1, 'copilot-worker');
         expect($claimed)->not->toBeNull()
             ->and((int) $claimed['step'])->toBe(3)
+            ->and($claimed['dm_ordinal'])->toBe(2)
             ->and($claimed['step_messages'])->toHaveCount(3)
             ->and($claimed['step_messages'][0]['label'])->toBe('DM 1')
             ->and($claimed['step_messages'][1]['label'])->toBe('DM 2')
             ->and($claimed['step_messages'][2]['label'])->toBe('DM 3');
+    } finally {
+        Carbon::setTestNow();
+    }
+});
+
+test('failTask pending_invite on multi-step comment+connect campaign advances current_step to connect step so acceptance proceeds to DM', function () {
+    $now = Carbon::parse('2027-01-02 06:30:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    try {
+        $service = app(LinkedinOutreachService::class);
+        $campaign = LinkedinCampaign::create([
+            'team_id' => 1,
+            'name' => 'Opportunity Comment+Connect Campaign',
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'status' => LinkedinCampaign::STATUS_ACTIVE,
+            'min_delay_seconds' => 0,
+            'max_delay_seconds' => 0,
+            'active_days' => [1, 2, 3, 4, 5, 6, 7],
+            'active_start_hour' => 0,
+            'active_end_hour' => 24,
+            'sequence_steps' => [
+                ['step' => 1, 'action' => 'comment', 'body' => 'Nice post', 'delay_hours' => 0],
+                ['step' => 2, 'action' => 'connect', 'body' => 'Connect note', 'delay_hours' => 0],
+                ['step' => 3, 'action' => 'dm', 'label' => 'DM 0', 'body' => '', 'delay_hours' => 2],
+                ['step' => 4, 'action' => 'dm', 'label' => 'DM 1', 'body' => 'Pitch DM 1', 'delay_hours' => 24],
+            ],
+        ]);
+
+        $recipient = LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'linkedin_url' => 'https://www.linkedin.com/in/ronharmon1/',
+            'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+            'current_step' => 1,
+            'next_action_at' => $now->copy()->subMinute(),
+            'metadata' => ['dm_draft' => 'Hi Ron, thanks for connecting!'],
+        ]);
+
+        $claimed = $service->claimNextTask(1, 'worker-1');
+        expect($claimed)->not->toBeNull()
+            ->and($claimed['action'])->toBe('connect')
+            ->and((int) $claimed['step'])->toBe(2)
+            ->and($claimed['dm_ordinal'])->toBeNull();
+
+        $service->failTask($recipient->fresh(), $claimed['lease_token'], 'pending_invite', 'Connection invitation is already pending.');
+
+        $recipient->refresh();
+        expect($recipient->status)->toBe(LinkedinCampaignRecipient::STATUS_CONNECT_SENT)
+            ->and((int) $recipient->current_step)->toBe(2)
+            ->and($recipient->next_action_at)->toBeNull();
+
+        $sync = $service->syncInboxEvents(1, ['ronharmon1'], [], [], LinkedinCampaign::PLATFORM_LINKEDIN);
+        expect($sync['accepted'])->toBe(1);
+
+        $recipient->refresh();
+        expect($recipient->status)->toBe(LinkedinCampaignRecipient::STATUS_CONNECTED)
+            ->and((int) $recipient->current_step)->toBe(2)
+            ->and($recipient->next_action_at->equalTo($now->copy()->addHours(2)))->toBeTrue();
+
+        Carbon::setTestNow($now->copy()->addHours(3));
+        $dmTask = $service->claimNextTask(1, 'worker-1');
+        expect($dmTask)->not->toBeNull()
+            ->and($dmTask['action'])->toBe('dm')
+            ->and((int) $dmTask['step'])->toBe(3)
+            ->and($dmTask['dm_ordinal'])->toBe(1);
+    } finally {
+        Carbon::setTestNow();
+    }
+});
+
+test('failTask step_already_sent never schedules next_action_at in the past when last_dm_sent_at is stale', function () {
+    $now = Carbon::parse('2027-01-02 07:00:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    try {
+        $service = app(LinkedinOutreachService::class);
+        $campaign = LinkedinCampaign::create([
+            'team_id' => 1,
+            'name' => 'Stale Reconcile Cooldown Campaign',
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'status' => LinkedinCampaign::STATUS_ACTIVE,
+            'min_delay_seconds' => 0,
+            'max_delay_seconds' => 0,
+            'active_days' => [1, 2, 3, 4, 5, 6, 7],
+            'active_start_hour' => 0,
+            'active_end_hour' => 24,
+            'sequence_steps' => [
+                ['step' => 1, 'action' => 'connect', 'body' => 'Connect', 'delay_hours' => 0],
+                ['step' => 2, 'action' => 'dm', 'body' => 'DM 1', 'delay_hours' => 4],
+                ['step' => 3, 'action' => 'follow_up', 'body' => 'DM 2', 'delay_hours' => 72],
+                ['step' => 4, 'action' => 'follow_up', 'body' => 'DM 3', 'delay_hours' => 96],
+            ],
+        ]);
+
+        $recipient = LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'linkedin_url' => 'https://www.linkedin.com/in/adam-wayland/',
+            'status' => LinkedinCampaignRecipient::STATUS_LEASED,
+            'current_step' => 2,
+            'connected_at' => $now->copy()->subDays(15),
+            'last_dm_sent_at' => $now->copy()->subDays(11),
+            'lease_token' => 'tok-stale-reconcile',
+            'lease_expires_at' => $now->copy()->addMinutes(5),
+        ]);
+
+        $service->failTask($recipient, 'tok-stale-reconcile', 'step_already_sent', 'Already sent DM 2', [
+            'prior_outbound_count' => 3,
+            'last_outbound_snippet' => 'DM 2 text',
+            'thread_messages' => [
+                ['direction' => 'outbound', 'body' => 'Would love to connect.', 'occurred_at' => $now->copy()->subDays(22)->toIso8601String()],
+                ['direction' => 'outbound', 'body' => 'Thanks for connecting.', 'occurred_at' => $now->copy()->subDays(21)->toIso8601String()],
+                ['direction' => 'outbound', 'body' => 'DM 2 text', 'occurred_at' => $now->copy()->subDays(18)->toIso8601String()],
+            ],
+        ]);
+
+        $recipient->refresh();
+        expect($recipient->status)->toBe(LinkedinCampaignRecipient::STATUS_IN_SEQUENCE)
+            ->and((int) $recipient->current_step)->toBe(3)
+            ->and($recipient->next_action_at->greaterThanOrEqualTo($now->copy()->addHours(96)))->toBeTrue();
+    } finally {
+        Carbon::setTestNow();
+    }
+});
+
+test('claimNextTask emits dm_ordinal on DM steps even when an earlier DM step has an empty inline body', function () {
+    $now = Carbon::parse('2027-01-02 08:00:00', 'UTC');
+    Carbon::setTestNow($now);
+
+    try {
+        $service = app(LinkedinOutreachService::class);
+        $campaign = LinkedinCampaign::create([
+            'team_id' => 1,
+            'name' => 'Empty DM 0 Ordinal Campaign',
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'status' => LinkedinCampaign::STATUS_ACTIVE,
+            'active_days' => [1, 2, 3, 4, 5, 6, 7],
+            'active_start_hour' => 0,
+            'active_end_hour' => 24,
+            'sequence_steps' => [
+                ['step' => 1, 'action' => 'comment', 'body' => 'Nice post', 'delay_hours' => 0],
+                ['step' => 2, 'action' => 'connect', 'body' => 'Connect', 'delay_hours' => 0],
+                ['step' => 3, 'action' => 'dm', 'label' => 'DM 0', 'body' => '', 'delay_hours' => 2],
+                ['step' => 4, 'action' => 'dm', 'label' => 'DM 1', 'body' => 'Pitch DM 1', 'delay_hours' => 24],
+            ],
+        ]);
+
+        LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'linkedin_url' => 'https://www.linkedin.com/in/no-dm-draft-lead/',
+            'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+            'current_step' => 3,
+            'connected_at' => $now->copy()->subDays(2),
+            'last_dm_sent_at' => $now->copy()->subDays(2),
+            'next_action_at' => $now->copy()->subMinute(),
+            'metadata' => [],
+        ]);
+
+        $claimed = $service->claimNextTask(1, 'worker-1');
+        expect($claimed)->not->toBeNull()
+            ->and((int) $claimed['step'])->toBe(4)
+            ->and($claimed['dm_ordinal'])->toBe(2);
     } finally {
         Carbon::setTestNow();
     }
