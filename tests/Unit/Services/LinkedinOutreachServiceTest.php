@@ -3570,6 +3570,34 @@ test('syncInboxEvents does not misclassify legacy or pre-acceptance connect note
         $oppRecipient->refresh();
         expect((int) $oppRecipient->current_step)->toBe(2)
             ->and($oppRecipient->last_dm_sent_at)->toBeNull();
+
+        // Truncated 80-char inbox preview whose connect phrase ("Happy to connect") is cut off
+        // must still match metadata.connect_note even if timestamp is after connected_at + 5 min.
+        $truncatedNoteRecipient = LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $oppCampaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'linkedin_url' => 'https://www.linkedin.com/in/truncated-connect-note/',
+            'status' => LinkedinCampaignRecipient::STATUS_CONNECTED,
+            'current_step' => 2,
+            'connected_at' => $now->copy()->subHours(2),
+            'next_action_at' => $now->copy()->subMinute(),
+            'metadata' => [
+                'connect_note' => 'Before I started testing my own proposals, I had never clocked how much time actually slips by finding each source. Happy to connect and share ideas.',
+                'dm_draft' => 'Hi Sam, thanks for connecting — enjoyed your take on automating RFQ reviews.',
+            ],
+        ]);
+
+        $service->syncInboxEvents(1, [], [], [[
+            'slug' => 'truncated-connect-note',
+            'snippet' => 'Before I started testing my own proposals, I had never clocked how much time actua',
+            'sent_at' => $now->copy()->subMinutes(10)->toIso8601String(),
+        ]]);
+
+        $truncatedNoteRecipient->refresh();
+        expect((int) $truncatedNoteRecipient->current_step)->toBe(2)
+            ->and($truncatedNoteRecipient->status)->toBe(LinkedinCampaignRecipient::STATUS_CONNECTED)
+            ->and($truncatedNoteRecipient->last_dm_sent_at)->toBeNull();
     } finally {
         Carbon::setTestNow();
     }

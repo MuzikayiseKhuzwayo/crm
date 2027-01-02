@@ -3355,7 +3355,8 @@ class LinkedinOutreachService
                         && (int) $recipient->current_step <= $connectStepNum
                         && $recipient->last_dm_sent_at === null
                         && (
-                            $this->looksLikeConnectNoteMessage($cleanSnippet)
+                            $this->matchesStoredConnectNote($recipient, $cleanSnippet)
+                            || $this->looksLikeConnectNoteMessage($cleanSnippet)
                             || ($sentBeforeOrAtAccept && ! $this->looksLikePostConnectDmMessage($cleanSnippet))
                         );
 
@@ -4676,7 +4677,18 @@ class LinkedinOutreachService
 
         $head = mb_substr($trimmed, 0, 350, 'UTF-8');
 
-        return preg_match('/\b(?:would love to connect|love to connect|mind if i connect|glad to connect|happy to connect|open to connect(?:ing)?|worth connecting|let[\'\x{2019}]?s connect|wanted to connect|want to connect|looking forward to connecting|reaching out so i can send|connecting to share|connect with you|just commented on your post|saw you(?:\'re|\x{2019}re)?\s+(?:lead|run|driving)|saw what you(?:\'re|\x{2019}re)?\s+building|following your\s+(?:tech\s+)?leadership|noticed your\s+(?:ops|tech|procurement)?\s*(?:role|leadership))\b/iu', $head) === 1;
+        return preg_match('/\b(?:would love to connect|love to connect|mind if i connect|glad to connect|happy to connect|open to connect(?:ing)?|worth connecting|would be good to connect|good to connect|figured we should connect|wanted to stay connected|let[\'\x{2019}]?s connect|wanted to connect|want to connect|looking forward to connecting|reaching out so i can send|connecting to share|connect with you|just commented on your post|saw your post|saw you(?:\'re|\x{2019}re)?\s+(?:lead|run|driving)|saw what you(?:\'re|\x{2019}re)?\s+building|following your\s+(?:tech\s+)?leadership|noticed your\s+(?:ops|tech|procurement)?\s*(?:role|leadership))\b/iu', $head) === 1;
+    }
+
+    protected function matchesStoredConnectNote(LinkedinCampaignRecipient $recipient, string $cleanSnippet): bool
+    {
+        $meta = is_array($recipient->metadata) ? $recipient->metadata : [];
+        $storedNote = trim((string) ($meta['connect_note'] ?? ''));
+        if ($storedNote === '') {
+            return false;
+        }
+
+        return $this->matchesAnyNormalizedBody([$cleanSnippet], [$storedNote]);
     }
 
     protected function hasSubstantiveInboxSnippet(string $snippet): bool
@@ -4824,11 +4836,13 @@ class LinkedinOutreachService
         }
 
         $currentStep = (int) $recipient->current_step;
+        $connectStep = $this->findConnectStep($campaign);
+        $connectStepNum = $connectStep !== null ? max(1, (int) ($connectStep['step'] ?? 1)) : null;
         foreach ($this->sortedSteps($campaign) as $step) {
             $stepNumber = (int) ($step['step'] ?? 0);
             $isSentStep = $stepNumber > 0 && (
                 $stepNumber <= $currentStep
-                || ($stepNumber === 1 && $recipient->connect_sent_at !== null)
+                || ($connectStepNum !== null && $stepNumber === $connectStepNum && $recipient->connect_sent_at !== null)
             );
             if (! $includeFutureSteps && ! $isSentStep) {
                 continue;
