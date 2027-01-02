@@ -3470,3 +3470,153 @@ test('claimNextTask fairness ignores passive accepted and inbox_sync events so L
         Carbon::setTestNow();
     }
 });
+
+test('syncInboxEvents does not misclassify legacy or pre-acceptance connect notes as DM 1 on cold or comment-connect campaigns', function () {
+    $now = Carbon::create(2027, 1, 2, 10, 0, 0, 'UTC');
+    Carbon::setTestNow($now);
+
+    try {
+        $service = app(LinkedinOutreachService::class);
+
+        // 1. Cold campaign where connect template was later updated (so snippet won't match current step 1 template)
+        $coldCampaign = LinkedinCampaign::create([
+            'team_id' => 1,
+            'name' => 'Techfusion - Digital Transformation & IT (LinkedIn)',
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'account_key' => 'techfusion_automata',
+            'status' => LinkedinCampaign::STATUS_ACTIVE,
+            'daily_dm_limit' => 25,
+            'active_days' => [1, 2, 3, 4, 5, 6, 7],
+            'active_start_hour' => 0,
+            'active_end_hour' => 24,
+            'sequence_steps' => [
+                ['step' => 1, 'action' => 'connect', 'body' => 'Hi {{first_name}} — saw you are driving digital transformation.', 'delay_hours' => 0],
+                ['step' => 2, 'action' => 'dm', 'body' => 'Hi {{first_name}}, If we could clear your integration backlog in 14 days — interested?', 'delay_hours' => 4],
+                ['step' => 3, 'action' => 'follow_up', 'body' => 'Hi {{first_name}}, here is one sidecar sync event in the audit log.', 'delay_hours' => 72],
+            ],
+        ]);
+
+        $coldRecipient = LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $coldCampaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'linkedin_url' => 'https://www.linkedin.com/in/joao-connect-note/',
+            'status' => LinkedinCampaignRecipient::STATUS_CONNECTED,
+            'current_step' => 1,
+            'connected_at' => $now->copy()->subHours(2),
+            'next_action_at' => $now->copy()->subMinute(),
+        ]);
+
+        // Legacy connect note timestamped 8 minutes BEFORE connected_at
+        $service->syncInboxEvents(1, [], [], [[
+            'slug' => 'joao-connect-note',
+            'snippet' => 'Hi João — following your tech leadership at Alliance of Digital Finance. At Techfusion Automata, we help B2B teams automate operations.',
+            'sent_at' => $now->copy()->subHours(2)->subMinutes(8)->toIso8601String(),
+        ]]);
+
+        $coldRecipient->refresh();
+        expect((int) $coldRecipient->current_step)->toBe(1)
+            ->and($coldRecipient->last_dm_sent_at)->toBeNull();
+
+        $storedNote = LinkedinOutreachMessage::where('linkedin_campaign_recipient_id', $coldRecipient->id)->first();
+        expect($storedNote)->not->toBeNull()
+            ->and((int) $storedNote->step)->toBe(1);
+
+        // Next claimed task MUST be Step 2 (DM 1 offer), NOT Step 3 (audit log follow-up)
+        $claimed = $service->claimNextTask(1, 'worker-connect-guard');
+        expect($claimed)->not->toBeNull()
+            ->and((int) $claimed['step'])->toBe(2)
+            ->and($claimed['message_body'])->toContain('If we could clear your integration backlog');
+
+        // 2. Opportunity campaign (Step 1 comment -> Step 2 connect -> Step 3 DM 0 -> Step 4 DM 1)
+        $oppCampaign = LinkedinCampaign::create([
+            'team_id' => 1,
+            'name' => 'Opportunity: Inbound Lead Searchers',
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'account_key' => 'techfusion_automata',
+            'status' => LinkedinCampaign::STATUS_ACTIVE,
+            'daily_dm_limit' => 25,
+            'active_days' => [1, 2, 3, 4, 5, 6, 7],
+            'active_start_hour' => 0,
+            'active_end_hour' => 24,
+            'sequence_steps' => [
+                ['step' => 1, 'action' => 'comment', 'body' => '', 'delay_hours' => 0],
+                ['step' => 2, 'action' => 'connect', 'body' => '', 'delay_hours' => 0],
+                ['step' => 3, 'action' => 'dm', 'label' => 'DM 0', 'body' => '', 'delay_hours' => 2],
+                ['step' => 4, 'action' => 'dm', 'label' => 'DM 1', 'body' => 'Hi {{first_name}}, If we could get every new enquiry answered in under 60 seconds...', 'delay_hours' => 24],
+            ],
+        ]);
+
+        $oppRecipient = LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $oppCampaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'linkedin_url' => 'https://www.linkedin.com/in/opp-connect-note/',
+            'status' => LinkedinCampaignRecipient::STATUS_CONNECTED,
+            'current_step' => 2,
+            'connected_at' => $now->copy()->subHour(),
+            'next_action_at' => $now->copy()->subMinute(),
+            'metadata' => [
+                'dm_draft' => 'Hi Alex, thanks for connecting — enjoyed your post on inbound lead response.',
+            ],
+        ]);
+
+        $service->syncInboxEvents(1, [], [], [[
+            'slug' => 'opp-connect-note',
+            'snippet' => 'Just commented on your post. We build backend automation systems and would love to connect.',
+            'sent_at' => $now->copy()->subHour()->subMinutes(5)->toIso8601String(),
+        ]]);
+
+        $oppRecipient->refresh();
+        expect((int) $oppRecipient->current_step)->toBe(2)
+            ->and($oppRecipient->last_dm_sent_at)->toBeNull();
+    } finally {
+        Carbon::setTestNow();
+    }
+});
+
+test('claimNextTask includes all campaign DM steps in step_messages even when recipient is on step 3+', function () {
+    $now = Carbon::create(2027, 1, 2, 11, 0, 0, 'UTC');
+    Carbon::setTestNow($now);
+
+    try {
+        $service = app(LinkedinOutreachService::class);
+        $campaign = LinkedinCampaign::create([
+            'team_id' => 1,
+            'name' => 'Full Step Messages Campaign',
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'status' => LinkedinCampaign::STATUS_ACTIVE,
+            'active_days' => [1, 2, 3, 4, 5, 6, 7],
+            'active_start_hour' => 0,
+            'active_end_hour' => 24,
+            'sequence_steps' => [
+                ['step' => 1, 'action' => 'connect', 'body' => 'Connect', 'delay_hours' => 0],
+                ['step' => 2, 'action' => 'dm', 'label' => 'DM 1', 'body' => 'Offer DM 1', 'delay_hours' => 4],
+                ['step' => 3, 'action' => 'follow_up', 'label' => 'DM 2', 'body' => 'Proof DM 2', 'delay_hours' => 72],
+                ['step' => 4, 'action' => 'follow_up', 'label' => 'DM 3', 'body' => 'Objection DM 3', 'delay_hours' => 96],
+            ],
+        ]);
+
+        LinkedinCampaignRecipient::create([
+            'team_id' => 1,
+            'linkedin_campaign_id' => $campaign->id,
+            'platform' => LinkedinCampaign::PLATFORM_LINKEDIN,
+            'linkedin_url' => 'https://www.linkedin.com/in/step3-copilot/',
+            'status' => LinkedinCampaignRecipient::STATUS_IN_SEQUENCE,
+            'current_step' => 2,
+            'connected_at' => $now->copy()->subDays(4),
+            'last_dm_sent_at' => $now->copy()->subDays(3),
+            'next_action_at' => $now->copy()->subMinute(),
+        ]);
+
+        $claimed = $service->claimNextTask(1, 'copilot-worker');
+        expect($claimed)->not->toBeNull()
+            ->and((int) $claimed['step'])->toBe(3)
+            ->and($claimed['step_messages'])->toHaveCount(3)
+            ->and($claimed['step_messages'][0]['label'])->toBe('DM 1')
+            ->and($claimed['step_messages'][1]['label'])->toBe('DM 2')
+            ->and($claimed['step_messages'][2]['label'])->toBe('DM 3');
+    } finally {
+        Carbon::setTestNow();
+    }
+});

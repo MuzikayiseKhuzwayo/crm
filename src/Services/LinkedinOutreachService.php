@@ -870,7 +870,7 @@ class LinkedinOutreachService
 
                 $messageBody = $this->renderStepMessage($nextStep, $recipient);
                 [$personName, $companyName] = $this->resolveRecipientNames($recipient, $lead);
-                $stepMessages = $this->buildStepMessages($campaign, $recipient, $action === 'connect' ? 0 : $taskStep);
+                $stepMessages = $this->buildStepMessages($campaign, $recipient, 0);
                 $outboundCount = $this->countOutboundMessages($recipient);
                 $profileUrl = $recipient->resolvedProfileUrl();
                 $actionConfig = $this->buildActionConfig($nextStep);
@@ -3314,16 +3314,19 @@ class LinkedinOutreachService
                         continue;
                     }
 
-                    $firstStep = $this->sortedSteps($campaign)[0] ?? null;
-                    $campaignStartsWithConnect = $firstStep !== null
-                        && $this->normalizeStepAction((string) ($firstStep['action'] ?? '')) === 'connect';
-                    if (
-                        $campaignStartsWithConnect
-                        && (int) $recipient->current_step <= 1
+                    $connectStep = $this->findConnectStep($campaign);
+                    $connectStepNum = $connectStep !== null ? max(1, (int) ($connectStep['step'] ?? 1)) : null;
+                    $sentBeforeOrAtAccept = $recipient->connected_at !== null
+                        && $sentAt->lte($recipient->connected_at->copy()->addMinutes(5));
+                    $isConnectNoteOutbound = $connectStepNum !== null
+                        && (int) $recipient->current_step <= $connectStepNum
                         && $recipient->last_dm_sent_at === null
-                        && $this->looksLikeConnectNoteMessage($cleanSnippet)
-                    ) {
-                        $connectStepNum = max(1, (int) ($firstStep['step'] ?? 1));
+                        && (
+                            $this->looksLikeConnectNoteMessage($cleanSnippet)
+                            || ($sentBeforeOrAtAccept && ! $this->looksLikePostConnectDmMessage($cleanSnippet))
+                        );
+
+                    if ($isConnectNoteOutbound) {
                         $recordedNote = $this->recordMessageIfUnseen(
                             $recipient,
                             $campaign,
@@ -4553,6 +4556,23 @@ class LinkedinOutreachService
      *
      * @param  array<int, mixed>  $threadMessages
      */
+    /**
+     * @return array<string, mixed>|null
+     */
+    protected function findConnectStep(LinkedinCampaign $campaign): ?array
+    {
+        foreach ($this->sortedSteps($campaign) as $step) {
+            if ($this->normalizeStepAction((string) ($step['action'] ?? '')) === 'connect') {
+                return $step;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  array<int, mixed>  $threadMessages
+     */
     protected function hasConnectNoteEvidence(
         LinkedinCampaign $campaign,
         LinkedinCampaignRecipient $recipient,
@@ -4562,12 +4582,12 @@ class LinkedinOutreachService
             return true;
         }
 
-        $firstStep = $this->sortedSteps($campaign)[0] ?? null;
-        if ($firstStep === null || $this->normalizeStepAction((string) ($firstStep['action'] ?? '')) !== 'connect') {
+        $connectStep = $this->findConnectStep($campaign);
+        if ($connectStep === null) {
             return false;
         }
 
-        $connectStepNumber = max(1, (int) ($firstStep['step'] ?? 1));
+        $connectStepNumber = max(1, (int) ($connectStep['step'] ?? 1));
 
         $hasStoredNote = LinkedinOutreachMessage::withoutGlobalScope(BelongsToTeamsScope::class)
             ->where('linkedin_campaign_recipient_id', $recipient->id)
@@ -4597,6 +4617,19 @@ class LinkedinOutreachService
         return false;
     }
 
+    protected function looksLikePostConnectDmMessage(string $text): bool
+    {
+        $trimmed = trim($text);
+        if ($trimmed === '') {
+            return false;
+        }
+
+        $head = mb_substr($trimmed, 0, 180, 'UTF-8');
+        $normalizedHead = trim((string) preg_replace('/\s+/', ' ', mb_strtolower($head, 'UTF-8')));
+
+        return preg_match('/\b(?:thanks?\s+for\s+connecting|thank\s+you\s+for\s+connecting|thanks?\s+for\s+accepting|great\s+to\s+connect|great\s+to\s+be\s+connected|appreciate\s+(?:the\s+connection|you\s+connecting)|glad\s+we\s+connected|nice\s+to\s+connect|if\s+we\s+could)\b/i', $normalizedHead) === 1;
+    }
+
     protected function looksLikeConnectNoteMessage(string $text): bool
     {
         $trimmed = trim($text);
@@ -4604,15 +4637,13 @@ class LinkedinOutreachService
             return false;
         }
 
-        $head = mb_substr($trimmed, 0, 350, 'UTF-8');
-        $normalizedHead = trim((string) preg_replace('/\s+/', ' ', mb_strtolower($head, 'UTF-8')));
-        $introWindow = mb_substr($normalizedHead, 0, 80, 'UTF-8');
-
-        if (preg_match('/\b(?:thanks?\s+for\s+connecting|thank\s+you\s+for\s+connecting|thanks?\s+for\s+accepting|great\s+to\s+connect|great\s+to\s+be\s+connected|appreciate\s+you\s+connecting|glad\s+we\s+connected|nice\s+to\s+connect)\b/i', $introWindow) === 1) {
+        if ($this->looksLikePostConnectDmMessage($trimmed)) {
             return false;
         }
 
-        return preg_match('/\b(?:would love to connect|love to connect|mind if i connect|glad to connect|happy to connect|let[\'\x{2019}]?s connect|wanted to connect|want to connect|looking forward to connecting|reaching out so i can send|connecting to share|connect with you)\b/iu', $head) === 1;
+        $head = mb_substr($trimmed, 0, 350, 'UTF-8');
+
+        return preg_match('/\b(?:would love to connect|love to connect|mind if i connect|glad to connect|happy to connect|open to connect(?:ing)?|worth connecting|let[\'\x{2019}]?s connect|wanted to connect|want to connect|looking forward to connecting|reaching out so i can send|connecting to share|connect with you|just commented on your post|saw you(?:\'re|\x{2019}re)?\s+(?:lead|run|driving)|saw what you(?:\'re|\x{2019}re)?\s+building|following your\s+(?:tech\s+)?leadership|noticed your\s+(?:ops|tech|procurement)?\s*(?:role|leadership))\b/iu', $head) === 1;
     }
 
     protected function hasSubstantiveInboxSnippet(string $snippet): bool
